@@ -54,5 +54,6 @@ export default [
   "src/calculator/archive.js",
   "src/calculator/tokens.js",
   "src/calculator/lifecycle.js",
+  "src/ui/planner-sidebar-link.js",
   "src/userscript.js"
 ];
