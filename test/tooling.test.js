@@ -74,7 +74,9 @@ test("确定性构建、不归档，正式脚本不含本机权限或旧身份",
   const a = build(dir);
   assert.deepEqual(build(dir), a);
   const bundle = a["milky-way-idle-labyrinth-assistant.user.js"];
-  assert.doesNotMatch(bundle, /127\.0\.0\.1|586873|mwi-guild-|__mwiGuildAssistant/);
+  // The shared link reader may open the invite history database by its exact name.
+  const identities = bundle.replace('const dbName = "mwi-guild-invite-tracker";', "");
+  assert.doesNotMatch(identities, /127\.0\.0\.1|586873|mwi-guild-|__mwiGuildAssistant/);
   assert.match(bundle, /@grant +GM_xmlhttpRequest/);
   assert.match(bundle, /@sandbox +raw/);
   assert.match(bundle, /@author +dakonglong, 柆雨/);

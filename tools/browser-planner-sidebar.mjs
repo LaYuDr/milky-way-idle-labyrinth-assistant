@@ -1,3 +1,4 @@
+/* global document */
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -21,13 +22,21 @@ if (workspace)
 const scripts = await Promise.all(
   Object.entries(packages).map(async ([name, file]) => {
     const bundle = await fs.readFile(file, "utf8");
-    const parts = bundle.split(/^\/\/ (?:SOURCE: |---- ).*planner-sidebar-link\.js(?: ----)?\r?$/m);
-    assert.equal(parts.length, 2, `${name} should bundle the sidebar module once`);
-    return [name, parts[1].split(/^\/\/ (?:SOURCE: |---- )/m, 1)[0].trim()];
+    function bundled(file) {
+      const marker = new RegExp("^// (?:SOURCE: |---- ).*" + file.replaceAll(".", "\\.") + "(?: ----)?\\r?$", "m");
+      const parts = bundle.split(marker);
+      assert.equal(parts.length, 2, name + " should bundle " + file + " once");
+      return parts[1].split(/^\/\/ (?:SOURCE: |---- )/m, 1)[0].trim();
+    }
+    const codec = name === "强化助手" ? bundled("lz-string.js") : "";
+    return [name, [codec, bundled("planner-game-reader.js"), bundled("planner-sidebar-link.js")].join("\n")];
   })
 );
 
-const destinations = ["https://layu.love/#labyrinth", "https://layu.love/#simulator"];
+const destinations = [
+  "https://layu.love/?mwi_entry=labyrinth#labyrinth",
+  "https://layu.love/?mwi_entry=simulator#simulator"
+];
 const chinese = ["迷宫配装优化 LAYU", "超级战斗模拟器 LAYU"];
 const english = ["Labyrinth Gear Optimizer LAYU", "Super Combat Simulator LAYU"];
 const gameUrl = "https://www.milkywayidle.com/game";
@@ -52,7 +61,19 @@ async function openFixture(browser, url, width = 900) {
   await context.route("**/*", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: fixture
+      body:
+        new URL(route.request().url()).hostname === "layu.love"
+          ? `<!doctype html><script>
+      const id = new URL(location.href).searchParams.get('handoff');
+      addEventListener('message', e => {
+        if (e.data?.id !== id) return;
+        if (e.data.type === 'mwi-planner-offer') e.source.postMessage({type:'mwi-planner-ready',id},e.origin);
+        if (e.data.type === 'mwi-planner-delivery') {
+          window.fixtureDelivery = e.data.payload;
+          document.title = e.data.kind + ':' + e.data.payload.schema;
+        }
+      });</script>`
+          : fixture
     })
   );
   const page = await context.newPage();
@@ -97,11 +118,24 @@ try {
   for (const [name, source] of scripts) {
     const { context, page, run } = await openFixture(browser, gameUrl);
     try {
-      await run(name, source);
+      // Each copy runs in its own JS world with synthetic game state and no sync userscript.
+      await run(
+        name,
+        `globalThis.mwi = {game:{state:{character:{id:51,name:"Entry QA"},characterSkillMap:{"/skills/attack":{level:5,experience:100}},characterItemMap:{}}}};` +
+          source
+      );
       assert.equal(await page.locator(selector).count(), 0);
       await mountSidebar(page, sidebar.replace("</div>", `${gameRow}</div>`));
       await assertTopLinks(page, english, ["News"]);
-      console.log(`PASS ${name} standalone`);
+      for (const [index, link] of (await page.locator(selector).all()).entries()) {
+        const pending = page.waitForEvent("popup");
+        await link.click({ button: index === 0 ? "left" : "middle" });
+        const popup = await pending;
+        await popup.waitForFunction(() => document.title === "bundle:mwi-planner-sync-v2");
+        assert.equal(await popup.evaluate(() => globalThis.fixtureDelivery.snapshots[0]?.characterId), 51);
+        await popup.close();
+      }
+      console.log(`PASS ${name} standalone, both entries with character snapshot`);
     } finally {
       await context.close();
     }
@@ -154,7 +188,12 @@ try {
         const popup = page.waitForEvent("popup");
         await page.keyboard.press("Enter");
         const planner = await popup;
-        await planner.waitForURL(url);
+        await planner.waitForFunction(() => document.title === "bundle:mwi-planner-sync-v2");
+        const destination = new URL(planner.url());
+        assert.equal(destination.origin, new URL(url).origin);
+        assert.equal(destination.hash, new URL(url).hash);
+        assert.equal(destination.searchParams.get("mwi_entry"), destination.hash.slice(1));
+        assert.deepEqual([...destination.searchParams.keys()].sort(), ["handoff", "mwi_entry"]);
         assert.equal(await planner.evaluate(() => globalThis.opener), null);
         await planner.close();
       }
