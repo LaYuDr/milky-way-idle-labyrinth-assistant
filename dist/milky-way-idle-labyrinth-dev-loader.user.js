@@ -2,14 +2,13 @@
 // @name         A迷宫助手 开发加载器
 // @description  从本机加载迷宫助手，仅用于开发。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.22
+// @version      0.12.23
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
 // @match        https://www.milkywayidlecn.com/*
 // @match        https://test.milkywayidle.com/*
 // @match        https://test.milkywayidlecn.com/*
-// @match        https://shykai.github.io/MWICombatSimulatorTest/dist/*
 // @noframes
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest

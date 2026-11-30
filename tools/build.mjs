@@ -16,7 +16,7 @@ export function outputs(root = ROOT) {
       .filter((file) => file !== usageSource)
       .map((file) => `// SOURCE: ${file}\n${read(root, file).replaceAll("__BUILD_VERSION__", pkg.version)}`)
       .join("\n");
-  const common = `// @namespace    https://www.milkywayidle.com/\n// @version      ${pkg.version}\n// @author       dakonglong, 柆雨\n// @license      MIT\n// @match        https://www.milkywayidle.com/*\n// @match        https://www.milkywayidlecn.com/*\n// @match        https://test.milkywayidle.com/*\n// @match        https://test.milkywayidlecn.com/*\n// @match        https://shykai.github.io/MWICombatSimulatorTest/dist/*\n// @noframes\n// @run-at       document-idle\n`;
+  const common = `// @namespace    https://www.milkywayidle.com/\n// @version      ${pkg.version}\n// @author       dakonglong, 柆雨\n// @license      MIT\n// @match        https://www.milkywayidle.com/*\n// @match        https://www.milkywayidlecn.com/*\n// @match        https://test.milkywayidle.com/*\n// @match        https://test.milkywayidlecn.com/*\n// @noframes\n// @run-at       document-idle\n`;
   const channel = config.repository
     ? `// @homepageURL  ${config.repository}\n// @downloadURL  ${config.downloadURL}\n// @updateURL    ${config.updateURL}\n`
     : "";

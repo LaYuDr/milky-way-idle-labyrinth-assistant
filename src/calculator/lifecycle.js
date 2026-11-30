@@ -140,82 +140,78 @@
       }
     }
     if (options.start !== false) {
-      if (ctx.isSimulatorBridgePage()) {
-        ctx.bootstrapSimulatorBridgePage();
-      } else {
-        ctx.initializeRoomLogState();
-        ctx.startRecommendationPrefill();
-        ctx.installLiveActionRateWsHook();
-        ctx.startChallengeArchive();
-        ctx.startTokens();
-        const placementSelector = '[class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"]';
-        const owned = '[id^="mwi-labyrinth-"], .mwi-lab-route, [class^="mwi-labyrinth-calc-"]';
-        const observation = {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ["class", "style", "hidden", "aria-hidden"]
-        };
-        let placements = [],
-          anchors = [];
-        const visiblePlacements = () => {
-          // Retain hidden anchors too: an ancestor outside the labyrinth can be
-          // hidden and shown without adding/removing the map or table itself.
-          anchors = [...document.querySelectorAll(placementSelector)];
-          return anchors.filter((node) => node.getClientRects().length);
-        };
-        const nativePanel = '[class*="LabyrinthPanel_labyrinthPanel"]';
-        const relevantMutation = (record) => {
-          const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
-          if (!target || target.closest(owned)) return false;
-          const changed = [...record.addedNodes, ...record.removedNodes];
-          if (record.type === "childList" && changed.every((node) => node.nodeType === 1 && node.matches(owned)))
-            return false;
-          if (target.closest(nativePanel) || placements.some((node) => node.contains(target))) return true;
-          if (record.type === "attributes") return anchors.some((node) => target.contains(node));
-          return changed.some(
-            (node) =>
-              node.nodeType === 1 &&
-              (node.matches(`${placementSelector}, ${nativePanel}`) ||
-                node.querySelector(`${placementSelector}, ${nativePanel}`))
-          );
-        };
-        observer = new MutationObserver((records) => {
-          if (document.hidden || !records.some(relevantMutation)) return;
-          const next = visiblePlacements();
-          if (next.length === placements.length && next.every((node, i) => node === placements[i])) {
-            // Attribute observation is only for opening/closing. Keep data refreshes on the existing child-list path.
-            if (
-              (next.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) &&
-              records.some((record) => record.type === "childList")
-            )
-              ctx.schedulePanelRefresh();
-            return;
-          }
-          placements = next;
-          // Mount/close with the native page; retain the existing debounce for data calculations.
-          observer.disconnect();
-          try {
-            ctx.refreshControlPanelPlacement();
-          } finally {
-            if (!ctx.destroyed) observer.observe(document.body, observation);
-          }
-        });
-        observer.observe(document.body, observation);
-        ctx.setInterval(() => {
-          if (!document.hidden && (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning))
+      ctx.initializeRoomLogState();
+      ctx.startRecommendationPrefill();
+      ctx.installLiveActionRateWsHook();
+      ctx.startChallengeArchive();
+      ctx.startTokens();
+      const placementSelector = '[class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"]';
+      const owned = '[id^="mwi-labyrinth-"], .mwi-lab-route, [class^="mwi-labyrinth-calc-"]';
+      const observation = {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["class", "style", "hidden", "aria-hidden"]
+      };
+      let placements = [],
+        anchors = [];
+      const visiblePlacements = () => {
+        // Retain hidden anchors too: an ancestor outside the labyrinth can be
+        // hidden and shown without adding/removing the map or table itself.
+        anchors = [...document.querySelectorAll(placementSelector)];
+        return anchors.filter((node) => node.getClientRects().length);
+      };
+      const nativePanel = '[class*="LabyrinthPanel_labyrinthPanel"]';
+      const relevantMutation = (record) => {
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (!target || target.closest(owned)) return false;
+        const changed = [...record.addedNodes, ...record.removedNodes];
+        if (record.type === "childList" && changed.every((node) => node.nodeType === 1 && node.matches(owned)))
+          return false;
+        if (target.closest(nativePanel) || placements.some((node) => node.contains(target))) return true;
+        if (record.type === "attributes") return anchors.some((node) => target.contains(node));
+        return changed.some(
+          (node) =>
+            node.nodeType === 1 &&
+            (node.matches(`${placementSelector}, ${nativePanel}`) ||
+              node.querySelector(`${placementSelector}, ${nativePanel}`))
+        );
+      };
+      observer = new MutationObserver((records) => {
+        if (document.hidden || !records.some(relevantMutation)) return;
+        const next = visiblePlacements();
+        if (next.length === placements.length && next.every((node, i) => node === placements[i])) {
+          // Attribute observation is only for opening/closing. Keep data refreshes on the existing child-list path.
+          if (
+            (next.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) &&
+            records.some((record) => record.type === "childList")
+          )
             ctx.schedulePanelRefresh();
-        }, ctx.PANEL_REFRESH_POLL_MS);
-        ctx.listen(document, "visibilitychange", () => {
-          if (!document.hidden) {
-            placements = visiblePlacements();
-            ctx.schedulePanelRefresh();
-          }
-        });
-        ctx.ensureStyle();
-        ctx.refreshControlPanelPlacement();
-        placements = visiblePlacements();
-      }
+          return;
+        }
+        placements = next;
+        // Mount/close with the native page; retain the existing debounce for data calculations.
+        observer.disconnect();
+        try {
+          ctx.refreshControlPanelPlacement();
+        } finally {
+          if (!ctx.destroyed) observer.observe(document.body, observation);
+        }
+      });
+      observer.observe(document.body, observation);
+      ctx.setInterval(() => {
+        if (!document.hidden && (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning))
+          ctx.schedulePanelRefresh();
+      }, ctx.PANEL_REFRESH_POLL_MS);
+      ctx.listen(document, "visibilitychange", () => {
+        if (!document.hidden) {
+          placements = visiblePlacements();
+          ctx.schedulePanelRefresh();
+        }
+      });
+      ctx.ensureStyle();
+      ctx.refreshControlPanelPlacement();
+      placements = visiblePlacements();
     }
     return Object.freeze({ destroy, refresh: ctx.schedulePanelRefresh, context: ctx });
   }

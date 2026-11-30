@@ -600,19 +600,6 @@
       enhancing: "Enhancing"
     };
 
-    ctx.SIMULATOR_BRIDGE_URL_STORAGE_KEY = "mwi-labyrinth:calculator:simulator_bridge_url";
-
-    ctx.SIMULATOR_BRIDGE_DEFAULT_URL = "https://shykai.github.io/MWICombatSimulatorTest/dist/";
-
-    ctx.SIMULATOR_BRIDGE_LEGACY_URL_PREFIXES = [
-      "https://amvoidguy.github.io/MWICombatSimulatorTest/",
-      "https://shykai.github.io/MWICombatSimulatorTest/",
-      "https://shykai.github.io/mwisim/",
-      "https://truthligh.github.io/MWICombatSimulator/"
-    ];
-
-    ctx.SIMULATOR_BRIDGE_PAYLOAD_PARAM = "mwiLabBridge";
-
     ctx.SIMULATOR_BRIDGE_SOURCE = "mwi-labyrinth-calc-clear-rate-overlay";
 
     ctx.SIMULATOR_BRIDGE_VERSION = 1;
@@ -686,7 +673,7 @@
         castSpeed: "Cast Speed",
         maxHp: "Max HP",
         operation: "Action",
-        rightClickOpenSimulator: "Right-click to open simulator",
+        rightClickOpenSimulator: "Right-click to optimize this room",
         failureReason: "Failure Reason",
         accuracyDefault: "Accuracy",
         damageDefault: "Damage",
@@ -761,7 +748,7 @@
         readGameDataFailed: "Unable to read game data. Refresh and try again.",
         exportableCombatRoomNotFound: "Could not identify an exportable combat room.",
         skippedCannotExport: "This room is skipped and cannot be exported.",
-        simulatorExportNoLoadout: "Simulator export failed: missing usable loadout.",
+        simulatorExportNoLoadout: "This room’s loadout is unavailable. Open it in game and try again.",
         liveEnhFmt: " [Clear {chance}% | +{current}/+{target} | {left} left]",
         liveBasicFmt: " [Clear {chance}% | {left} left]",
         liveSuccessFmt: "Success {chance}%",
@@ -825,7 +812,7 @@
         castSpeed: "施法速度",
         maxHp: "最大HP",
         operation: "操作",
-        rightClickOpenSimulator: "右键打开模拟器",
+        rightClickOpenSimulator: "右键优化这间房的配装",
         failureReason: "失败原因",
         accuracyDefault: "精准度",
         damageDefault: "伤害",
@@ -900,7 +887,7 @@
         readGameDataFailed: "无法读取游戏数据，请刷新页面后重试。",
         exportableCombatRoomNotFound: "未识别到可导出的战斗房间。",
         skippedCannotExport: "该房间当前设置会跳过，无法导出模拟器。",
-        simulatorExportNoLoadout: "导出模拟器数据失败：缺少可用配装。",
+        simulatorExportNoLoadout: "未读到这间房的配装，请在游戏中查看后再试。",
         liveEnhFmt: "胜率 {chance}% · +{current}/+{target} · 剩 {left} 次",
         liveBasicFmt: "胜率 {chance}% · 剩 {left} 次",
         liveSuccessFmt: "成功率 {chance}%",
