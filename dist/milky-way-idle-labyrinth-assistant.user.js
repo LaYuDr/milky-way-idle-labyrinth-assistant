@@ -12287,7 +12287,6 @@ SOFTWARE.
         }
       };
     };
-    };
 
     ctx.getRoomFromCell = function getRoomFromCell(state, cell) {
       const roomKey = ctx.getRoomKeyFromCell(cell);
