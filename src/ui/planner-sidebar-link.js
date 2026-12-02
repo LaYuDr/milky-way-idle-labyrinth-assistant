@@ -89,7 +89,8 @@
         const upgrade = () => {
           for (const link of root.querySelectorAll("a[" + linkAttribute + "]")) {
             const route = link.getAttribute(linkAttribute);
-            if (["labyrinth", "simulator"].includes(route)) link.href = plannerUrl + "?mwi_entry=" + route + "#" + route;
+            if (["labyrinth", "simulator"].includes(route))
+              link.href = plannerUrl + "?mwi_entry=" + route + "#" + route;
           }
         };
         new MutationObserver(upgrade).observe(root, { childList: true, subtree: true });

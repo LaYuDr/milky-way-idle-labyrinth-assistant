@@ -246,7 +246,7 @@
       extraMeta = {}
     ) {
       if (!stats || !profile) return null;
-      const workerResult = statsMod.toWorkerResult(stats);
+      const workerResult = statsMod.toWorkerResult(stats, { entrySeconds: ctx.ROOM_ENTRY_SECONDS });
       if (!workerResult) return null;
       const roomLevel = Math.max(1, Math.floor(ctx.positiveNumber(room?.recommendedLevel, 1)));
       const combatExperience = root.MwiLabyrinthCombatExperience.summarize(workerResult, ctx.ROOM_ENTRY_SECONDS);

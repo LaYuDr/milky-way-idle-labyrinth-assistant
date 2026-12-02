@@ -538,7 +538,9 @@
       const failedByDeathRaw = Math.max(0, Math.floor(ctx.finiteNumber(workerResult?.failedByDeath, 0)));
       const firstRunDebug = workerResult?.firstRunDebug || null;
       const clearChance = executedTrials > 0 ? ctx.clamp01(successes / executedTrials) : 0;
-      const expectedSecondsPerClear = successes > 0 ? totalSpentSeconds / successes : Infinity;
+      const entrySeconds = Math.max(0, ctx.finiteNumber(ctx.ROOM_ENTRY_SECONDS, 1));
+      const expectedSecondsPerClear =
+        successes > 0 ? (totalSpentSeconds + executedTrials * entrySeconds) / successes : Infinity;
       const totalFailures = Math.max(0, executedTrials - successes);
       const knownFailures = Math.max(0, failedByTimeoutRaw + failedByDeathRaw);
       const failedByTimeout =

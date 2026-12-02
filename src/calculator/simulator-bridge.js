@@ -309,11 +309,13 @@
       }
       const roomLevel = Number(room.recommendedLevel);
       const characterId = Number(state?.character?.id ?? state?.characterId);
-      if (!Number.isSafeInteger(characterId) || characterId <= 0 || !Number.isInteger(roomLevel) || roomLevel < 1) return null;
+      if (!Number.isSafeInteger(characterId) || characterId <= 0 || !Number.isInteger(roomLevel) || roomLevel < 1)
+        return null;
       if (!state.characterSetting) return null;
       const playerData = ctx.buildCombatPlayerDtoForRoom(state, initClientData, room, maxEnhancementByItem);
       const info = playerData?.loadoutInfo;
-      if (!playerData?.playerDto || !(info.source === "room" || (info.source === "current" && !info.selectedLoadoutId))) return null;
+      if (!playerData?.playerDto || !(info.source === "room" || (info.source === "current" && !info.selectedLoadoutId)))
+        return null;
       const combatCrate = ctx.getCombatCrateBuffs(state, initClientData);
       const combatCrateItemHrids = Array.isArray(combatCrate?.combatCrateItemHrids)
         ? combatCrate.combatCrateItemHrids

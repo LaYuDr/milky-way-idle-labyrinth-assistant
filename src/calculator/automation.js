@@ -276,32 +276,35 @@
         NaN
       );
       if (Number.isFinite(fromCombatSkill) && fromCombatSkill > 0) {
-        return fromCombatSkill;
+        return Math.floor(fromCombatSkill);
       }
       const fromCombatDetails = ctx.finiteNumber(state?.combatUnit?.combatDetails?.combatLevel, NaN);
       if (Number.isFinite(fromCombatDetails) && fromCombatDetails > 0) {
-        return fromCombatDetails;
+        return Math.floor(fromCombatDetails);
       }
       const fromCombatUnit = ctx.finiteNumber(state?.combatUnit?.combatLevel, NaN);
       if (Number.isFinite(fromCombatUnit) && fromCombatUnit > 0) {
-        return fromCombatUnit;
+        return Math.floor(fromCombatUnit);
       }
       const fromCharacter = ctx.finiteNumber(state?.character?.combatLevel, NaN);
       if (Number.isFinite(fromCharacter) && fromCharacter > 0) {
-        return fromCharacter;
+        return Math.floor(fromCharacter);
       }
 
       const levels = ctx.getCombatSkillLevelsFromState(state);
-      const avg =
-        (ctx.finiteNumber(levels.stamina, 1) +
-          ctx.finiteNumber(levels.intelligence, 1) +
-          ctx.finiteNumber(levels.attack, 1) +
-          ctx.finiteNumber(levels.defense, 1) +
-          ctx.finiteNumber(levels.melee, 1) +
-          ctx.finiteNumber(levels.ranged, 1) +
-          ctx.finiteNumber(levels.magic, 1)) /
-        7;
-      return Math.max(0, avg);
+      const stamina = ctx.finiteNumber(levels.stamina, 1);
+      const intelligence = ctx.finiteNumber(levels.intelligence, 1);
+      const attack = ctx.finiteNumber(levels.attack, 1);
+      const defense = ctx.finiteNumber(levels.defense, 1);
+      const melee = ctx.finiteNumber(levels.melee, 1);
+      const ranged = ctx.finiteNumber(levels.ranged, 1);
+      const magic = ctx.finiteNumber(levels.magic, 1);
+      const maxAttackStyle = Math.max(melee, ranged, magic);
+      const maxPrimary = Math.max(attack, defense, melee, ranged, magic);
+      return Math.max(
+        0,
+        Math.floor(0.1 * (stamina + intelligence + attack + defense + maxAttackStyle) + 0.5 * maxPrimary)
+      );
     };
 
     ctx.getAutomationCombatCrateLevelBonus = function getAutomationCombatCrateLevelBonus(state, initClientData) {
@@ -379,7 +382,7 @@
 
       const baseCombatLevel = ctx.getAutomationCombatBaseLevel(state);
       const crateLevelBonus = ctx.getAutomationCombatCrateLevelBonus(state, initClientData);
-      return Math.max(0, baseCombatLevel + crateLevelBonus);
+      return Math.max(0, Math.floor(baseCombatLevel + crateLevelBonus));
     };
 
     ctx.computeAutomationTargetRoomLevel = function computeAutomationTargetRoomLevel(effectiveLevel, skipThreshold) {

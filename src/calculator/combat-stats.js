@@ -262,8 +262,12 @@
   function toWorkerResult(rawStats, extra = {}) {
     const stats = normalizeStats(rawStats);
     if (!stats) return null;
+    const { entrySeconds: rawEntrySeconds, ...restExtra } = extra && typeof extra === "object" ? extra : {};
+    const entrySeconds =
+      Number.isFinite(Number(rawEntrySeconds)) && Number(rawEntrySeconds) >= 0 ? Number(rawEntrySeconds) : 1;
     const clearChance = clamp01(stats.successes / stats.trials);
-    const expectedSecondsPerClear = stats.successes > 0 ? stats.totalSpentSeconds / stats.successes : Infinity;
+    const expectedSecondsPerClear =
+      stats.successes > 0 ? (stats.totalSpentSeconds + stats.trials * entrySeconds) / stats.successes : Infinity;
     return {
       trials: stats.trials,
       completedTrials: stats.trials,
@@ -280,7 +284,7 @@
       durationM2SecondsSquared: stats.durationM2SecondsSquared,
       durationSuccessComomentSeconds: stats.durationSuccessComomentSeconds,
       experienceGained: toExperienceGained(stats.xp),
-      ...extra
+      ...restExtra
     };
   }
 

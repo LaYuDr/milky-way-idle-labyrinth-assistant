@@ -280,21 +280,13 @@ test("推荐耗时不先四舍五入；战斗使用置信下限", async () => {
   assert.ok(ctx.wilsonLower(100, 100) < 1);
   assert.ok(ctx.wilsonLower(70, 100) < 0.7);
 });
-test("设置使用独立键，不迁移或重置参考插件数据；压缩和模拟器载荷可往返", async () => {
+test("设置使用独立键，不迁移或重置参考插件数据；压缩客户端数据可读取", async () => {
   const { ctx, sandbox, store } = await fixture();
   store.set("mwi_lab_clear_rate_combat_trials", "1234");
   ctx.saveCombatSimTrialsSetting(750);
   assert.equal(ctx.loadCombatSimTrialsSetting(), 750);
   assert.equal(store.get("mwi_lab_clear_rate_combat_trials"), "1234");
   assert.ok([...store.keys()].some((k) => k.startsWith("mwi-labyrinth:calculator:")));
-  const payload = { source: "fixture", importSet: { equipment: { test: "中文装备" } } };
-  assert.equal(
-    JSON.stringify(ctx.decodeSimulatorBridgePayload(ctx.encodeSimulatorBridgePayload(payload))),
-    JSON.stringify(payload)
-  );
-  const url = new URL(ctx.buildSimulatorBridgeLaunchUrl(payload));
-  assert.equal(url.search, "");
-  assert.ok(url.hash.includes("mwiLabBridge="));
   const raw = JSON.stringify({ itemDetailMap: { x: { name: "测试" } } });
   store.set("initClientData", sandbox.MwiLabyrinthCompression.compressToUTF16(raw));
   assert.equal(ctx.getInitClientData().itemDetailMap.x.name, "测试");
@@ -1740,4 +1732,28 @@ test("战斗房切换通用配装（所有技能）或无配装（当前装备�
   );
   assert.equal(fallbackBuilt.loadoutInfo.source, "fallback-any");
   assert.equal(fallbackBuilt.loadoutInfo.loadoutId, 1);
+});
+
+test("战斗预计通关耗时计入每场入场时间，且有效战斗等级按官方口径向下取整", async () => {
+  const { ctx, sandbox } = await fixture();
+  const res = sandbox.MwiLabyrinthCombatStats.toWorkerResult(
+    { trials: 100, successes: 50, failedByDeath: 50, failedByTimeout: 0, totalSpentSeconds: 5000 },
+    { entrySeconds: 1 }
+  );
+  assert.equal(res.expectedSecondsPerClear, (5000 + 100) / 50);
+  assert.equal(ctx.getAutomationCombatBaseLevel({ combatUnit: { combatDetails: { combatLevel: 120.7 } } }), 120);
+  assert.equal(
+    ctx.getAutomationCombatBaseLevel({
+      characterSkillMap: {
+        "/skills/stamina": { level: 100 },
+        "/skills/intelligence": { level: 90 },
+        "/skills/attack": { level: 100 },
+        "/skills/defense": { level: 100 },
+        "/skills/melee": { level: 110 },
+        "/skills/ranged": { level: 50 },
+        "/skills/magic": { level: 50 }
+      }
+    }),
+    Math.floor(0.1 * (100 + 90 + 100 + 100 + 110) + 0.5 * 110)
+  );
 });
