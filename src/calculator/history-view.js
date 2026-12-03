@@ -385,12 +385,12 @@
         const timeText = document.createElement("span");
         timeText.className = `${ctx.CONTROL_LOG_ITEM_CLASS}__time`;
         const durationText = ctx.formatRoomLogDurationSeconds(session);
-        if (session?.mode === "combat") {
-          timeText.textContent = durationText;
-        } else {
-          const expText = ctx.t("roomLogExpFmt", { value: ctx.formatRoomLogExperience(session?.totalExperience) });
-          timeText.textContent = `${durationText} | ${expText}`;
-        }
+        const experienceValue =
+          session?.mode === "combat" && !session.experienceRecorded
+            ? ctx.t("roomLogExpUnknown")
+            : ctx.formatRoomLogExperience(session?.totalExperience);
+        const expText = ctx.t("roomLogExpFmt", { value: experienceValue });
+        timeText.textContent = `${durationText} | ${expText}`;
         header.appendChild(titleText);
         header.appendChild(timeText);
         if (session?.incomplete || !session?.completed) {

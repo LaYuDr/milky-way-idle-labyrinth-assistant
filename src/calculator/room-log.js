@@ -48,6 +48,34 @@
       return NaN;
     };
 
+    ctx.sanitizeRoomLogCombatExperience = function sanitizeRoomLogCombatExperience(values) {
+      const entries = root.MwiLabyrinthCombatExperience.skills.map((skill) => {
+        const hrid = `/skills/${skill}`;
+        return [hrid, values?.[hrid]];
+      });
+      return entries.every(([, value]) => Number.isFinite(value) && value >= 0) ? Object.fromEntries(entries) : null;
+    };
+
+    ctx.readRoomLogCombatExperience = function readRoomLogCombatExperience(skillMap) {
+      return ctx.sanitizeRoomLogCombatExperience(
+        Object.fromEntries(
+          root.MwiLabyrinthCombatExperience.skills.map((skill) => {
+            const hrid = `/skills/${skill}`;
+            return [hrid, ctx.getSkillExperienceValue(skillMap, hrid)];
+          })
+        )
+      );
+    };
+
+    ctx.refreshCombatRoomLogExperience = function refreshCombatRoomLogExperience(session, state) {
+      const start = ctx.sanitizeRoomLogCombatExperience(session?.startCombatExperience);
+      const end = ctx.readRoomLogCombatExperience(state?.characterSkillMap);
+      if (!start || !end || Object.keys(start).some((hrid) => end[hrid] < start[hrid])) return;
+      session.actualExperienceGain = Object.keys(start).reduce((sum, hrid) => sum + end[hrid] - start[hrid], 0);
+      session.totalExperience = session.actualExperienceGain;
+      session.experienceRecorded = true;
+    };
+
     ctx.buildRoomLogContextFromSession = function buildRoomLogContextFromSession(session) {
       if (!session || typeof session !== "object") {
         return null;
@@ -123,6 +151,8 @@
           ctx.finiteNumber(session.predictedExperience, ctx.finiteNumber(session.experiencePerAction, 0))
         ),
         actualExperienceGain: Math.max(0, ctx.finiteNumber(session.actualExperienceGain, 0)),
+        startCombatExperience: ctx.sanitizeRoomLogCombatExperience(session.startCombatExperience),
+        experienceRecorded: session.experienceRecorded === true,
         startSkillExperience: Math.max(0, ctx.finiteNumber(session.startSkillExperience, 0)),
         endSkillExperience: Math.max(0, ctx.finiteNumber(session.endSkillExperience, 0)),
         totalExperience: Math.max(0, ctx.finiteNumber(session.totalExperience, 0)),
@@ -577,7 +607,9 @@
       const session = ctx.activeRoomLogSession;
       const latestState = ctx.getGameState();
       const fallbackContext = ctx.buildRoomLogContextFromSession(session);
-      if (latestState && fallbackContext) {
+      if (session.mode === "combat") {
+        ctx.refreshCombatRoomLogExperience(session, latestState);
+      } else if (latestState && fallbackContext) {
         ctx.refreshRoomLogSessionExperience(session, latestState, fallbackContext, session.lastSnapshot || null);
       }
       if (options && options.forceIncompleteReason) {
@@ -705,6 +737,8 @@
         experiencePerAction: 0,
         predictedExperience: 0,
         actualExperienceGain: 0,
+        startCombatExperience: ctx.readRoomLogCombatExperience(state?.characterSkillMap),
+        experienceRecorded: false,
         startSkillExperience: 0,
         endSkillExperience: 0,
         totalExperience: 0,
@@ -720,6 +754,7 @@
         incompleteReasons: [],
         completed: false
       };
+      ctx.refreshCombatRoomLogExperience(ctx.activeRoomLogSession, state);
       ctx.persistRoomLogStorage();
       ctx.refreshRoomLogPanelIfVisible();
       return ctx.activeRoomLogSession;
@@ -761,7 +796,10 @@
         combatRoomContext && Array.isArray(state.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0
       );
       if (isCombatRunning) {
-        ctx.ensureCombatRoomLogSession(state, combatRoomContext);
+        const session = ctx.ensureCombatRoomLogSession(state, combatRoomContext);
+        const previousExperience = session.totalExperience;
+        ctx.refreshCombatRoomLogExperience(session, state);
+        if (session.totalExperience !== previousExperience) ctx.persistRoomLogStorage();
         return;
       }
 

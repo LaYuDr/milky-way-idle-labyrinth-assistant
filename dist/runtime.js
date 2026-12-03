@@ -9665,6 +9665,7 @@ SOFTWARE.
         roomLogRateFmt: "Success {success}% / Double {double}%",
         roomLogWorkFmt: "Work {value}",
         roomLogExpFmt: "EXP {value}",
+        roomLogExpUnknown: "Not recorded",
         roomLogProgressFmt: "Progress {current}% / {target}%",
         roomLogEnhFmt: "Enh +{current}/+{target}",
         roomLogDurationFmt: "{seconds}s",
@@ -9804,6 +9805,7 @@ SOFTWARE.
         roomLogRateFmt: "成功率 {success}% / 双倍 {double}%",
         roomLogWorkFmt: "工作能力 {value}",
         roomLogExpFmt: "经验 {value}",
+        roomLogExpUnknown: "未记录",
         roomLogProgressFmt: "进度 {current}% / {target}%",
         roomLogEnhFmt: "强化 +{current}/+{target}",
         roomLogDurationFmt: "{seconds} 秒",
@@ -10844,6 +10846,34 @@ SOFTWARE.
       return NaN;
     };
 
+    ctx.sanitizeRoomLogCombatExperience = function sanitizeRoomLogCombatExperience(values) {
+      const entries = root.MwiLabyrinthCombatExperience.skills.map((skill) => {
+        const hrid = `/skills/${skill}`;
+        return [hrid, values?.[hrid]];
+      });
+      return entries.every(([, value]) => Number.isFinite(value) && value >= 0) ? Object.fromEntries(entries) : null;
+    };
+
+    ctx.readRoomLogCombatExperience = function readRoomLogCombatExperience(skillMap) {
+      return ctx.sanitizeRoomLogCombatExperience(
+        Object.fromEntries(
+          root.MwiLabyrinthCombatExperience.skills.map((skill) => {
+            const hrid = `/skills/${skill}`;
+            return [hrid, ctx.getSkillExperienceValue(skillMap, hrid)];
+          })
+        )
+      );
+    };
+
+    ctx.refreshCombatRoomLogExperience = function refreshCombatRoomLogExperience(session, state) {
+      const start = ctx.sanitizeRoomLogCombatExperience(session?.startCombatExperience);
+      const end = ctx.readRoomLogCombatExperience(state?.characterSkillMap);
+      if (!start || !end || Object.keys(start).some((hrid) => end[hrid] < start[hrid])) return;
+      session.actualExperienceGain = Object.keys(start).reduce((sum, hrid) => sum + end[hrid] - start[hrid], 0);
+      session.totalExperience = session.actualExperienceGain;
+      session.experienceRecorded = true;
+    };
+
     ctx.buildRoomLogContextFromSession = function buildRoomLogContextFromSession(session) {
       if (!session || typeof session !== "object") {
         return null;
@@ -10919,6 +10949,8 @@ SOFTWARE.
           ctx.finiteNumber(session.predictedExperience, ctx.finiteNumber(session.experiencePerAction, 0))
         ),
         actualExperienceGain: Math.max(0, ctx.finiteNumber(session.actualExperienceGain, 0)),
+        startCombatExperience: ctx.sanitizeRoomLogCombatExperience(session.startCombatExperience),
+        experienceRecorded: session.experienceRecorded === true,
         startSkillExperience: Math.max(0, ctx.finiteNumber(session.startSkillExperience, 0)),
         endSkillExperience: Math.max(0, ctx.finiteNumber(session.endSkillExperience, 0)),
         totalExperience: Math.max(0, ctx.finiteNumber(session.totalExperience, 0)),
@@ -11373,7 +11405,9 @@ SOFTWARE.
       const session = ctx.activeRoomLogSession;
       const latestState = ctx.getGameState();
       const fallbackContext = ctx.buildRoomLogContextFromSession(session);
-      if (latestState && fallbackContext) {
+      if (session.mode === "combat") {
+        ctx.refreshCombatRoomLogExperience(session, latestState);
+      } else if (latestState && fallbackContext) {
         ctx.refreshRoomLogSessionExperience(session, latestState, fallbackContext, session.lastSnapshot || null);
       }
       if (options && options.forceIncompleteReason) {
@@ -11501,6 +11535,8 @@ SOFTWARE.
         experiencePerAction: 0,
         predictedExperience: 0,
         actualExperienceGain: 0,
+        startCombatExperience: ctx.readRoomLogCombatExperience(state?.characterSkillMap),
+        experienceRecorded: false,
         startSkillExperience: 0,
         endSkillExperience: 0,
         totalExperience: 0,
@@ -11516,6 +11552,7 @@ SOFTWARE.
         incompleteReasons: [],
         completed: false
       };
+      ctx.refreshCombatRoomLogExperience(ctx.activeRoomLogSession, state);
       ctx.persistRoomLogStorage();
       ctx.refreshRoomLogPanelIfVisible();
       return ctx.activeRoomLogSession;
@@ -11557,7 +11594,10 @@ SOFTWARE.
         combatRoomContext && Array.isArray(state.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0
       );
       if (isCombatRunning) {
-        ctx.ensureCombatRoomLogSession(state, combatRoomContext);
+        const session = ctx.ensureCombatRoomLogSession(state, combatRoomContext);
+        const previousExperience = session.totalExperience;
+        ctx.refreshCombatRoomLogExperience(session, state);
+        if (session.totalExperience !== previousExperience) ctx.persistRoomLogStorage();
         return;
       }
 
@@ -17105,12 +17145,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         const timeText = document.createElement("span");
         timeText.className = `${ctx.CONTROL_LOG_ITEM_CLASS}__time`;
         const durationText = ctx.formatRoomLogDurationSeconds(session);
-        if (session?.mode === "combat") {
-          timeText.textContent = durationText;
-        } else {
-          const expText = ctx.t("roomLogExpFmt", { value: ctx.formatRoomLogExperience(session?.totalExperience) });
-          timeText.textContent = `${durationText} | ${expText}`;
-        }
+        const experienceValue =
+          session?.mode === "combat" && !session.experienceRecorded
+            ? ctx.t("roomLogExpUnknown")
+            : ctx.formatRoomLogExperience(session?.totalExperience);
+        const expText = ctx.t("roomLogExpFmt", { value: experienceValue });
+        timeText.textContent = `${durationText} | ${expText}`;
         header.appendChild(titleText);
         header.appendChild(timeText);
         if (session?.incomplete || !session?.completed) {
@@ -30072,7 +30112,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     }
   }
   const instance = Object.freeze({
-    version: "0.12.25",
+    version: "0.12.26",
     status: "ready",
     plan: core?.plan,
     destroy() {
