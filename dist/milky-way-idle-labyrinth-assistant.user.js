@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.24
+// @version      0.12.25
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -508,7 +508,7 @@
     return { dispose, report, client };
   }
   if (typeof module !== "undefined" && module.exports) module.exports = { createUsageClient, boot };
-  try { boot({"pluginId":"mwi_labyrinth","name":"迷宫助手","version":"0.12.24","endpoint":"https://ukpyedhl.cn-hk1.rainapp.top","development":false,"defaultEnabled":true,"reportOptOut":true}, {getValue: typeof GM_getValue === "function" ? GM_getValue : null,
+  try { boot({"pluginId":"mwi_labyrinth","name":"迷宫助手","version":"0.12.25","endpoint":"https://ukpyedhl.cn-hk1.rainapp.top","development":false,"defaultEnabled":true,"reportOptOut":true}, {getValue: typeof GM_getValue === "function" ? GM_getValue : null,
 setValue: typeof GM_setValue === "function" ? GM_setValue : null,
 listen: typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : null,
 unlisten: typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : null,
@@ -6303,6 +6303,17 @@ DEALINGS IN THE SOFTWARE.
 #mwi-labyrinth-planner{width:270px;padding:0;background:#24273b;border:1px solid #41465f;border-radius:6px;font-size:12px;box-shadow:none;}
 .mwi-labyrinth-map-group > #mwi-labyrinth-planner{flex-basis:270px;width:270px;}
 #mwi-labyrinth-planner .mwi-lab-launcher{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;padding:10px;border:0;background:transparent;height:42px;min-height:42px;cursor:default;}
+#mwi-labyrinth-planner .mwi-lab-launcher{gap:4px;cursor:grab;touch-action:none;user-select:none;}
+#mwi-labyrinth-planner .mwi-lab-launcher button{touch-action:manipulation;}
+#mwi-labyrinth-planner .mwi-lab-launcher strong{white-space:nowrap;}
+#mwi-labyrinth-planner[data-mwi-lab-dragging="true"] .mwi-lab-launcher{cursor:grabbing;}
+#mwi-labyrinth-planner[data-mwi-lab-floating="true"]{position:fixed;max-height:calc(100vh - 16px);display:flex;flex-direction:column;}
+#mwi-labyrinth-planner[data-mwi-lab-floating="true"] .mwi-lab-content{overflow:auto;min-height:0;}
+#mwi-labyrinth-planner .mwi-lab-map-zoom{margin-left:auto;flex-shrink:0;}
+#mwi-labyrinth-planner button.mwi-lab-panel-collapse{display:flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:24px;min-height:24px;padding:4px;background:transparent;border:0;color:var(--ml-muted);}
+#mwi-labyrinth-planner .mwi-lab-panel-collapse svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+#mwi-labyrinth-planner .mwi-lab-panel-collapse[aria-expanded="false"] svg{transform:rotate(180deg);}
+#mwi-labyrinth-planner .mwi-lab-content[hidden],#mwi-labyrinth-planner[hidden]{display:none;}
 #mwi-labyrinth-planner .mwi-lab-launcher-head{display:flex;align-items:center;gap:6px;min-width:0;}
 #mwi-labyrinth-planner .mwi-lab-launcher strong{font-size:14px;font-weight:700;color:#fff;}
 #mwi-labyrinth-planner .mwi-lab-content{padding:0 10px 10px;max-height:none;overflow:visible;display:flex;flex-direction:column;gap:12px;}
@@ -8084,6 +8095,179 @@ DEALINGS IN THE SOFTWARE.
   root.MwiLabyrinthBeaconView = { create };
 })(globalThis);
 
+// SOURCE: src/ui/panel-layout.js
+(function (root) {
+  "use strict";
+  const STORAGE_KEY = "mwi-labyrinth:panel-layout:v1";
+  function normalize(value) {
+    const position = value?.position;
+    return {
+      collapsed: value?.collapsed === true,
+      position:
+        position && Number.isFinite(position.x) && Number.isFinite(position.y) ? { x: position.x, y: position.y } : null
+    };
+  }
+  function clamp(position, size, viewport) {
+    return {
+      x: Math.max(8, Math.min(position.x, viewport.width - size.width - 8)),
+      y: Math.max(8, Math.min(position.y, viewport.height - size.height - 8))
+    };
+  }
+  function create(document, { panel, launcher, content, reposition, closePopover }) {
+    const win = document.defaultView;
+    let state = normalize(null);
+    try {
+      state = normalize(JSON.parse(win.localStorage.getItem(STORAGE_KEY)));
+    } catch {
+      /* Unavailable or damaged storage keeps the default expanded layout. */
+    }
+    let drag = null;
+    const collapse = document.createElement("button");
+    collapse.type = "button";
+    collapse.className = "mwi-lab-panel-collapse";
+    collapse.setAttribute("aria-controls", content.id);
+    collapse.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>';
+    launcher.append(collapse);
+    launcher.tabIndex = 0;
+    launcher.title = "拖动移动面板，双击恢复原位；也可用方向键移动、Home 恢复原位";
+    launcher.setAttribute("aria-label", "移动迷宫助手面板：方向键移动，Home 恢复原位");
+    function save() {
+      try {
+        win.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        collapse.title += "（位置和折叠状态仅本次有效）";
+      }
+    }
+    function sync() {
+      panel.dataset.expanded = String(!state.collapsed);
+      content.hidden = state.collapsed;
+      collapse.setAttribute("aria-expanded", String(!state.collapsed));
+      const label = state.collapsed ? "展开迷宫助手" : "收起迷宫助手";
+      collapse.setAttribute("aria-label", label);
+      collapse.title = label;
+    }
+    function floating() {
+      return Boolean(state.position) && !root.MwiLabyrinthSidebar.enabled;
+    }
+    function position() {
+      sync();
+      panel.dataset.mwiLabFloating = String(floating());
+      if (!floating()) {
+        panel.style.removeProperty("left");
+        panel.style.removeProperty("top");
+        return;
+      }
+      if (panel.parentElement !== document.body) document.body.append(panel);
+      const rect = panel.getBoundingClientRect();
+      // Clamp the rendered position without discarding the user's position on a smaller viewport.
+      const point = clamp(state.position, rect, { width: win.innerWidth, height: win.innerHeight });
+      panel.style.left = `${point.x}px`;
+      panel.style.top = `${point.y}px`;
+    }
+    function cancelDrag() {
+      if (!drag) return;
+      if (drag.moved) save();
+      drag = null;
+      delete panel.dataset.mwiLabDragging;
+    }
+    function reset() {
+      cancelDrag();
+      state.position = null;
+      save();
+      reposition();
+    }
+    const interactive = (target) => target.closest("button,input,select,a,[role=dialog]");
+    function pointerDown(event) {
+      if (
+        event.button !== 0 ||
+        event.isPrimary === false ||
+        interactive(event.target) ||
+        root.MwiLabyrinthSidebar.enabled
+      )
+        return;
+      const rect = panel.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.x, top: rect.y, moved: false };
+      event.preventDefault();
+      launcher.focus({ preventScroll: true });
+    }
+    function pointerMove(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.clientX - drag.x,
+        dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      closePopover();
+      panel.dataset.mwiLabDragging = "true";
+      state.position = clamp({ x: drag.left + dx, y: drag.top + dy }, panel.getBoundingClientRect(), {
+        width: win.innerWidth,
+        height: win.innerHeight
+      });
+      reposition();
+    }
+    function pointerUp(event) {
+      if (event.pointerId === drag?.id) cancelDrag();
+    }
+    function doubleClick(event) {
+      if (!interactive(event.target)) reset();
+    }
+    function keyDown(event) {
+      if (event.target !== launcher || root.MwiLabyrinthSidebar.enabled) return;
+      if (event.key === "Home") {
+        event.preventDefault();
+        reset();
+        return;
+      }
+      const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      const rect = panel.getBoundingClientRect(),
+        step = event.shiftKey ? 40 : 10;
+      state.position = clamp({ x: rect.x + delta[0] * step, y: rect.y + delta[1] * step }, rect, {
+        width: win.innerWidth,
+        height: win.innerHeight
+      });
+      closePopover();
+      reposition();
+      launcher.focus({ preventScroll: true });
+      save();
+    }
+    collapse.addEventListener("click", () => {
+      state.collapsed = !state.collapsed;
+      closePopover();
+      sync();
+      reposition();
+      save();
+    });
+    launcher.addEventListener("pointerdown", pointerDown);
+    launcher.addEventListener("dblclick", doubleClick);
+    launcher.addEventListener("keydown", keyDown);
+    win.addEventListener("pointermove", pointerMove);
+    win.addEventListener("pointerup", pointerUp);
+    win.addEventListener("pointercancel", pointerUp);
+    win.addEventListener("blur", cancelDrag);
+    sync();
+    return {
+      floating,
+      position,
+      cancelDrag,
+      destroy() {
+        cancelDrag();
+        launcher.removeEventListener("pointerdown", pointerDown);
+        launcher.removeEventListener("dblclick", doubleClick);
+        launcher.removeEventListener("keydown", keyDown);
+        win.removeEventListener("pointermove", pointerMove);
+        win.removeEventListener("pointerup", pointerUp);
+        win.removeEventListener("pointercancel", pointerUp);
+        win.removeEventListener("blur", cancelDrag);
+        collapse.remove();
+      }
+    };
+  }
+  const api = { STORAGE_KEY, normalize, clamp, create };
+  root.MwiLabyrinthPanelLayout = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(globalThis);
+
 // SOURCE: src/ui/planner-view.js
 (function (root) {
   "use strict";
@@ -8306,17 +8490,27 @@ DEALINGS IN THE SOFTWARE.
       anchor,
       layoutHost = null,
       frame = null;
+    const panelLayout = root.MwiLabyrinthPanelLayout.create(document, {
+      panel,
+      launcher,
+      content,
+      reposition: position,
+      closePopover: () => companionLauncher?.close?.()
+    });
     function position() {
+      if (!root.MwiLabyrinthSidebar.enabled && !anchor?.isConnected) return;
+      panelLayout.position();
       if (root.MwiLabyrinthSidebar.enabled) {
         panel.hidden = false;
-        panel.dataset.expanded = "true";
-        content.hidden = false;
         return;
       }
       if (!anchor?.isConnected || !panel.isConnected) return;
       panel.hidden = anchor.getClientRects().length === 0;
-      panel.dataset.expanded = "true";
-      content.hidden = false;
+      if (panelLayout.floating()) {
+        layoutHost.dataset.mwiLabyrinthStacked = "false";
+        return;
+      }
+      if (panel.parentElement !== layoutHost) layoutHost.prepend(panel);
       const width = anchor.getBoundingClientRect().width;
       layoutHost.dataset.mwiLabyrinthStacked = String(width + 300 > layoutHost.clientWidth);
     }
@@ -8340,8 +8534,9 @@ DEALINGS IN THE SOFTWARE.
           layoutHost.classList.add("mwi-labyrinth-map-group");
           resizeObserver?.observe(layoutHost);
           resizeObserver?.observe(grid);
+          resizeObserver?.observe(panel);
         }
-        if (layoutHost && panel.parentElement !== layoutHost) layoutHost.prepend(panel);
+        if (layoutHost && !panelLayout.floating() && panel.parentElement !== layoutHost) layoutHost.prepend(panel);
         position();
         return;
       }
@@ -8358,6 +8553,7 @@ DEALINGS IN THE SOFTWARE.
       layoutHost = null;
     }
     function detach() {
+      panelLayout.cancelDrag();
       releaseLayout();
       anchor = null;
       panel.remove();
@@ -8547,6 +8743,7 @@ DEALINGS IN THE SOFTWARE.
         clear();
         beaconView.destroy();
         companionLauncher?.destroy?.();
+        panelLayout.destroy();
         detach();
         style.remove();
         win.removeEventListener("resize", schedulePosition);
@@ -30393,7 +30590,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     }
   }
   const instance = Object.freeze({
-    version: "0.12.24",
+    version: "0.12.25",
     status: "ready",
     plan: core?.plan,
     destroy() {

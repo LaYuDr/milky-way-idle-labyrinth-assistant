@@ -102,7 +102,7 @@ try {
     await page.getByRole("button", { name: "恢复地图大小至 100%", exact: true }).click();
     await quantity.fill("4");
     await quantity.dispatchEvent("change");
-    assert.equal(await panel.locator("details,summary,[aria-expanded]").count(), 0);
+    assert.equal(await panel.locator("details,summary").count(), 0);
     await panel.locator("header.mwi-lab-launcher").click();
     assert.equal(await page.locator("#mwi-labyrinth-content").isVisible(), true);
     assert.doesNotMatch(await panel.innerText(), /收起|展开|快速联合方案|规划使用数量/);
@@ -129,7 +129,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log("通过：桌面及窄屏紧凑菜单、无折叠、精简文案、库存解锁。");
+  console.log("通过：桌面及窄屏紧凑菜单、默认展开、精简文案、库存解锁。");
 } finally {
   await browser.close();
 }

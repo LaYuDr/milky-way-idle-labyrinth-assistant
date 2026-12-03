@@ -219,17 +219,27 @@
       anchor,
       layoutHost = null,
       frame = null;
+    const panelLayout = root.MwiLabyrinthPanelLayout.create(document, {
+      panel,
+      launcher,
+      content,
+      reposition: position,
+      closePopover: () => companionLauncher?.close?.()
+    });
     function position() {
+      if (!root.MwiLabyrinthSidebar.enabled && !anchor?.isConnected) return;
+      panelLayout.position();
       if (root.MwiLabyrinthSidebar.enabled) {
         panel.hidden = false;
-        panel.dataset.expanded = "true";
-        content.hidden = false;
         return;
       }
       if (!anchor?.isConnected || !panel.isConnected) return;
       panel.hidden = anchor.getClientRects().length === 0;
-      panel.dataset.expanded = "true";
-      content.hidden = false;
+      if (panelLayout.floating()) {
+        layoutHost.dataset.mwiLabyrinthStacked = "false";
+        return;
+      }
+      if (panel.parentElement !== layoutHost) layoutHost.prepend(panel);
       const width = anchor.getBoundingClientRect().width;
       layoutHost.dataset.mwiLabyrinthStacked = String(width + 300 > layoutHost.clientWidth);
     }
@@ -253,8 +263,9 @@
           layoutHost.classList.add("mwi-labyrinth-map-group");
           resizeObserver?.observe(layoutHost);
           resizeObserver?.observe(grid);
+          resizeObserver?.observe(panel);
         }
-        if (layoutHost && panel.parentElement !== layoutHost) layoutHost.prepend(panel);
+        if (layoutHost && !panelLayout.floating() && panel.parentElement !== layoutHost) layoutHost.prepend(panel);
         position();
         return;
       }
@@ -271,6 +282,7 @@
       layoutHost = null;
     }
     function detach() {
+      panelLayout.cancelDrag();
       releaseLayout();
       anchor = null;
       panel.remove();
@@ -460,6 +472,7 @@
         clear();
         beaconView.destroy();
         companionLauncher?.destroy?.();
+        panelLayout.destroy();
         detach();
         style.remove();
         win.removeEventListener("resize", schedulePosition);

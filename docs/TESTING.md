@@ -268,3 +268,11 @@ CI 使用 Node.js 24，运行同一完整门禁，并检查构建后的工作区
 
 - `npm run check:quick -- test/combat-engine.test.js test/calculator.test.js test/floor-parallel.test.js`：完整输入命中/失效、相同并发请求去重、跨实例恢复、配装/角色/模型/游戏数据隔离、损坏样本重算、读取期间取消、缓存清除保留显示、默认各入口固定种子与升级模拟复用。
 - `node tools/browser-simulation-cache.mjs`：390/1440/1920px 离线页面使用真实 Worker/WASM 与 IndexedDB，核对刷新后新增模拟为零、内部清理接口调用后重新模拟、跨标签读写、Infinity、条数/容量/LRU、配额异常和禁用存储。截图与报告在 `.workbench/simulation-cache/`；非真实游戏验收。
+
+## 0.12.25：面板拖动与折叠
+
+- `npm run check:quick -- test/panel-layout.test.js test/tooling.test.js`：布局数据校验、坐标约束及现有构建/发布失败分支。
+- `node tools/browser-panel-layout.mjs`：1440px、390px、320px 离线浏览器矩阵，覆盖鼠标/触摸拖动、方向键和 Home、双击复位、折叠、刷新与换层恢复、缩放按钮隔离、低高度视口、隐藏地图、损坏存储与写入失败、销毁重载。截图输出到 `.workbench/calculator-browser/panel-*.png`。
+- `node tools/browser-compact-menu.mjs`：桌面与窄屏原有路线、探照灯、地图缩放、计算和日志入口回归。
+
+浏览器进程按项目约定在隔离外经审批启动；请求均以夹具响应或阻断，没有连接游戏或统计服务器。

@@ -114,6 +114,12 @@
       "path": "releases/v0.12/迷宫助手-v0.12.24.user.js",
       "sizeBytes": 2020894,
       "sha256": "79eaf3c573dbdfb839a7d9c84ce2d14e1345942d0ffca92fd05a68bac32f6b4e"
+    },
+    {
+      "version": "0.12.25",
+      "path": "releases/v0.12/迷宫助手-v0.12.25.user.js",
+      "sizeBytes": 2029073,
+      "sha256": "ae12ed1d478fec026baf217e503a6ead93e9112a83dd4a435a164782d3418b60"
     }
   ]
 }

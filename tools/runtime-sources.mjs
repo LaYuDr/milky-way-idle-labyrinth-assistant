@@ -14,6 +14,7 @@ export default [
   "src/ui/theme.js",
   "src/ui/companion-tools.js",
   "src/ui/beacon-view.js",
+  "src/ui/panel-layout.js",
   "src/ui/planner-view.js",
   "src/ui/recommendation-prefill.js",
   "src/vendor/compression.js",

@@ -32,6 +32,17 @@
 #mwi-labyrinth-planner{width:270px;padding:0;background:#24273b;border:1px solid #41465f;border-radius:6px;font-size:12px;box-shadow:none;}
 .mwi-labyrinth-map-group > #mwi-labyrinth-planner{flex-basis:270px;width:270px;}
 #mwi-labyrinth-planner .mwi-lab-launcher{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;box-sizing:border-box;padding:10px;border:0;background:transparent;height:42px;min-height:42px;cursor:default;}
+#mwi-labyrinth-planner .mwi-lab-launcher{gap:4px;cursor:grab;touch-action:none;user-select:none;}
+#mwi-labyrinth-planner .mwi-lab-launcher button{touch-action:manipulation;}
+#mwi-labyrinth-planner .mwi-lab-launcher strong{white-space:nowrap;}
+#mwi-labyrinth-planner[data-mwi-lab-dragging="true"] .mwi-lab-launcher{cursor:grabbing;}
+#mwi-labyrinth-planner[data-mwi-lab-floating="true"]{position:fixed;max-height:calc(100vh - 16px);display:flex;flex-direction:column;}
+#mwi-labyrinth-planner[data-mwi-lab-floating="true"] .mwi-lab-content{overflow:auto;min-height:0;}
+#mwi-labyrinth-planner .mwi-lab-map-zoom{margin-left:auto;flex-shrink:0;}
+#mwi-labyrinth-planner button.mwi-lab-panel-collapse{display:flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:24px;min-height:24px;padding:4px;background:transparent;border:0;color:var(--ml-muted);}
+#mwi-labyrinth-planner .mwi-lab-panel-collapse svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+#mwi-labyrinth-planner .mwi-lab-panel-collapse[aria-expanded="false"] svg{transform:rotate(180deg);}
+#mwi-labyrinth-planner .mwi-lab-content[hidden],#mwi-labyrinth-planner[hidden]{display:none;}
 #mwi-labyrinth-planner .mwi-lab-launcher-head{display:flex;align-items:center;gap:6px;min-width:0;}
 #mwi-labyrinth-planner .mwi-lab-launcher strong{font-size:14px;font-weight:700;color:#fff;}
 #mwi-labyrinth-planner .mwi-lab-content{padding:0 10px 10px;max-height:none;overflow:visible;display:flex;flex-direction:column;gap:12px;}
