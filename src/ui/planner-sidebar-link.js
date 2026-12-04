@@ -191,7 +191,7 @@
           target.searchParams.delete("mwi_clip");
           link.href = target.href;
         }
-      }, 1000);
+      }, 5000);
     }
     return copied;
   }

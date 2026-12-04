@@ -30057,7 +30057,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
           target.searchParams.delete("mwi_clip");
           link.href = target.href;
         }
-      }, 1000);
+      }, 5000);
     }
     return copied;
   }
@@ -30330,7 +30330,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     }
   }
   const instance = Object.freeze({
-    version: "0.12.27",
+    version: "0.12.28",
     status: "ready",
     plan: core?.plan,
     destroy() {
