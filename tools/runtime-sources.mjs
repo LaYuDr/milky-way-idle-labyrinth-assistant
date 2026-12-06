@@ -1,7 +1,4 @@
-export const usageSource = "src/runtime/usage-client.js";
-
 export default [
-  usageSource,
   "src/vendor/notices.js",
   "src/core.js",
   "src/tokens/model.js",

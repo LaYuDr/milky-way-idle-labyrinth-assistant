@@ -77,12 +77,11 @@ test("确定性构建、不归档，正式脚本不含本机权限或旧身份",
   // The shared link reader may open the invite history database by its exact name.
   const identities = bundle.replace('const dbName = "mwi-guild-invite-tracker";', "");
   assert.doesNotMatch(identities, /127\.0\.0\.1|586873|mwi-guild-|__mwiGuildAssistant/);
-  assert.match(bundle, /@grant +GM_xmlhttpRequest/);
   assert.match(bundle, /@sandbox +raw/);
   assert.match(bundle, /@author +dakonglong, 柆雨/);
   assert.match(bundle, /Copyright \(c\) 2026 wow121/);
   assert.match(bundle, /Rust dependency: serde 1\.0\.229/);
-  assert.match(bundle, /LAYU_USAGE_START mwi_labyrinth/);
+  assert.doesNotMatch(bundle, /GM_xmlhttpRequest|@connect\s|@antifeature\s+tracking|LAYU_USAGE_START|rainapp/);
   assert.doesNotMatch(a["runtime.js"], /LAYU_USAGE_START|USAGE_BOOTSTRAP/);
   assert.doesNotMatch(a["milky-way-idle-labyrinth-dev-loader.user.js"], /rainapp|LAYU_USAGE_START/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "releases/manifest.json"))).releases.length, 0);

@@ -68,9 +68,7 @@ try {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await context.addInitScript(() => {
-      window.__layuUsage_mwi_labyrinth = true;
-    });
+    await context.addInitScript(() => {});
     await page.goto("https://mwi-fixture.invalid/");
     const panel = page.locator("#mwi-labyrinth-planner");
     await page.locator("#mwi-labyrinth-calc-dock").waitFor();

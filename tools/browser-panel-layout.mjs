@@ -66,7 +66,6 @@ try {
     });
     await context.addInitScript((data) => {
       localStorage.setItem("initClientData", JSON.stringify(data));
-      window.__layuUsage_mwi_labyrinth = true;
     }, gameData);
     const page = await context.newPage();
     const errors = [];
