@@ -517,8 +517,16 @@
       const pending = (async () => {
         const upgradeImpact = {};
         const failedUpgrades = [];
-        await Promise.all(
-          combatUpgrades.map(async ({ key, buff, level, cost }) => {
+        const basePromise = ctx
+          .ensureCombatLevelStats(profile, roomLevel, {
+            targetTrials: trials,
+            priority: 0,
+            seed: options.seed ?? 173
+          })
+          .catch(() => null);
+        await Promise.all([
+          basePromise,
+          ...combatUpgrades.map(async ({ key, buff, level, cost }) => {
             if (cost === null) {
               upgradeImpact[key] = { level, cost: null, clearChance: null, experiencePerHour: null };
               return;
@@ -553,9 +561,18 @@
               upgradeImpact[key] = { level, cost, clearChance: null, experiencePerHour: null };
             }
           })
-        );
+        ]);
 
-        const outcome = { upgradeImpact, failedUpgrades };
+        const baseStats = await basePromise;
+        const baseResult = baseStats
+          ? ctx.buildCombatResultFromCurveStats(baseStats, profile, room, options.roomKey || "", { source: "curve" })
+          : null;
+        const outcome = {
+          upgradeImpact,
+          failedUpgrades,
+          profileHash: profile.profileHash,
+          baseResult
+        };
         if (!failedUpgrades.length) {
           upgradeImpactCache.set(cacheKey, outcome);
           if (upgradeImpactCache.size > 256) {

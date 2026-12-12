@@ -147,6 +147,11 @@
       const record = records.get(roomKey);
       if (record.combatPreview) {
         if (record.combatPreview.combatModelSignature !== ctx.COMBAT_MODEL_SIGNATURE) return false;
+        const [rx, ry] = roomKey.split(",").map(Number);
+        const monsterHrid =
+          record.combatPreview.monsterHrid || state?.characterLabyrinth?.roomData?.[ry]?.[rx]?.monsterHrid;
+        const expectedProfileHash = ctx.getLatestCombatProfileHash?.(monsterHrid);
+        if (expectedProfileHash && record.combatPreview.profileHash !== expectedProfileHash) return false;
         const impact = record.combatPreview.upgradeImpact;
         if (impact) {
           if (Object.values(impact).some((item) => item?.cost !== null && !Number.isFinite(item?.experiencePerHour))) {

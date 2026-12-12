@@ -827,6 +827,14 @@
         recommendedLevel: preview.baseCombatLevel
       };
       if (!room?.monsterHrid) return;
+      const expectedProfileHash = ctx.getLatestCombatProfileHash?.(room.monsterHrid);
+      if (preview.profileHash && expectedProfileHash && preview.profileHash !== expectedProfileHash) {
+        if (preview.roomKey) {
+          ctx.pendingAutoRecalcRoomKeys?.add(preview.roomKey);
+          ctx.scheduleAutoRecalcIfNeeded?.(state);
+        }
+        return;
+      }
       const upgradeOptions = ctx.getCombatUpgradeOptions?.(ctx.resolveLabyrinthUpgradeLevels?.()) || [];
       if (!upgradeOptions.some((u) => u.cost !== null)) {
         preview.upgradeImpact = {};
@@ -834,12 +842,32 @@
       }
       preview.upgradeImpactLoading = true;
       void ctx
-        .ensureCombatUpgradeImpactOnHover(state, initClientData, room)
+        .ensureCombatUpgradeImpactOnHover(state, initClientData, room, { roomKey: preview.roomKey })
         .then((outcome) => {
           preview.upgradeImpactLoading = false;
           if (ctx.destroyed || !outcome?.upgradeImpact) return;
           if (ctx.combatPreviewByCell.get(cell) !== preview) return;
+          if (preview.profileHash && outcome.profileHash && preview.profileHash !== outcome.profileHash) return;
+          const baseResult = outcome.baseResult;
+          if (baseResult && Number.isFinite(baseResult.clearChance)) {
+            preview.clearChance = baseResult.clearChance;
+            preview.expectedSecondsPerClear = baseResult.expectedSecondsPerClear;
+            preview.experiencePerHour = baseResult.experiencePerHour;
+            preview.experiencePerRoom = baseResult.experiencePerRoom;
+            preview.combatExperience = baseResult.combatExperience;
+            preview.failureReason = String(baseResult.combatMeta?.failureReason || "");
+            const latestState = ctx.getGameState?.() || state;
+            if (preview.roomKey) {
+              if (!ctx.isRoomResultDisplayable || ctx.isRoomResultDisplayable(latestState, preview.roomKey, cell)) {
+                ctx.upsertBadge?.(cell, baseResult.clearChance, baseResult.expectedSecondsPerClear, baseResult.debug);
+              }
+              ctx.updateRoomEstimate?.(preview.roomKey, baseResult);
+            }
+          }
           preview.upgradeImpact = outcome.upgradeImpact;
+          if (baseResult && preview.roomKey && !outcome.failedUpgrades?.length) {
+            ctx.saveRoomResult?.(ctx.getGameState?.() || state, preview.roomKey, baseResult, cell);
+          }
           renderedPreview = null;
           if (hoveredCell === cell && pointer) {
             ctx.showSkillingPreviewTooltip(cell, pointer);

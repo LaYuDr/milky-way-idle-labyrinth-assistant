@@ -390,6 +390,10 @@
       };
     };
 
+    ctx.getLatestCombatProfileHash = function getLatestCombatProfileHash(monsterHrid) {
+      return monsterHrid ? lastCombatKeys.get(String(monsterHrid)) || "" : "";
+    };
+
     ctx.resetProfileChangeTracker = function resetProfileChangeTracker() {
       lastSnapshotIdentity = "";
       lastSkillKeys = new Map();

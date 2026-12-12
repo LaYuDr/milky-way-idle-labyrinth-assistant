@@ -177,11 +177,13 @@
               } else if (room.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE && changedMonsterSet.has(room.monsterHrid)) {
                 const cell = roomCells[idx];
                 if (cell && ctx.isRoomResultDisplayable(state, roomKey, cell)) {
+                  ctx.clearCellCombatPreview?.(cell);
                   affectedCombatKeys.push(roomKey);
                 }
               }
             }
             if (affectedCombatKeys.length) {
+              ctx.hidePreviewTooltip?.();
               ctx.invalidateSavedRoomKeys?.(state, affectedCombatKeys);
               for (const key of affectedCombatKeys) ctx.pendingAutoRecalcRoomKeys?.add(key);
             }
@@ -738,6 +740,9 @@
         ctx.manualUpdateRunning = false;
         if (!ctx.destroyed && snapshot?.isStale())
           ctx.setControlStatus({ running: false, ratio: 0, message: ctx.t("pending") });
+        if (!ctx.destroyed && ctx.pendingAutoRecalcRoomKeys?.size) {
+          ctx.scheduleAutoRecalcIfNeeded(ctx.getGameState());
+        }
       }
     };
 

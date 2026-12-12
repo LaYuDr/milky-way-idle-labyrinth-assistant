@@ -122,3 +122,88 @@ test("显示中的详情随数据更新，隐藏后不弹回，已销毁或移�
   assert.equal(f.tip.style.display, "none");
   assert.equal(f.draws.length, 2);
 });
+
+test("战斗房悬停拒绝旧属性指纹混入新升级收益，并把精算后的基础胜率同步回角标与缓存", async () => {
+  const f = fixture();
+  let latestHash = "hash-lv1";
+  let hoverCalls = 0;
+  let scheduled = 0;
+  const badges = [];
+  const estimates = [];
+  const saved = [];
+  f.ctx.COMBAT_UPGRADE_ON_HOVER = true;
+  f.ctx.LABYRINTH_COMBAT_ROOM_TYPE = "/labyrinth_room_types/combat";
+  f.ctx.pendingAutoRecalcRoomKeys = new Set();
+  f.ctx.getGameState = () => ({ characterLabyrinth: {} });
+  f.ctx.getInitClientData = () => ({});
+  f.ctx.getLatestCombatProfileHash = () => latestHash;
+  f.ctx.getCombatUpgradeOptions = () => [{ key: "combat_damage", cost: 160 }];
+  f.ctx.resolveLabyrinthUpgradeLevels = () => ({});
+  f.ctx.scheduleAutoRecalcIfNeeded = () => {
+    scheduled++;
+  };
+  f.ctx.upsertBadge = (cell, p, t) => badges.push({ cell, p, t });
+  f.ctx.updateRoomEstimate = (key, res) => estimates.push({ key, clearChance: res.clearChance });
+  f.ctx.saveRoomResult = (_s, key, res) => saved.push({ key, clearChance: res.clearChance });
+  let resolveHover = null;
+  f.ctx.ensureCombatUpgradeImpactOnHover = () => {
+    hoverCalls++;
+    return new Promise((resolve) => {
+      resolveHover = resolve;
+    });
+  };
+
+  // 1. Stale preview (hash-lv0 while current is hash-lv1) must NOT run hover upgrade calc; instead queue recalc.
+  const staleTile = f.cell(
+    {
+      type: "combat",
+      monsterHrid: "/monsters/cyclops",
+      baseCombatLevel: 154,
+      profileHash: "hash-lv0",
+      roomKey: "1,1",
+      clearChance: 0.332
+    },
+    true
+  );
+  f.emit(staleTile, "mouseenter");
+  assert.equal(hoverCalls, 0);
+  assert.equal(scheduled, 1);
+  assert.equal(f.ctx.pendingAutoRecalcRoomKeys.has("1,1"), true);
+
+  // 2. Fresh preview (hash-lv1) runs hover calc and syncs refined baseResult onto preview, badge, estimate & save.
+  const freshPreview = {
+    type: "combat",
+    monsterHrid: "/monsters/cyclops",
+    baseCombatLevel: 154,
+    profileHash: "hash-lv1",
+    roomKey: "1,1",
+    clearChance: 0.332,
+    expectedSecondsPerClear: 322
+  };
+  const freshTile = f.cell(freshPreview, true);
+  f.emit(freshTile, "mouseenter");
+  assert.equal(hoverCalls, 1);
+  resolveHover({
+    profileHash: "hash-lv1",
+    failedUpgrades: [],
+    baseResult: {
+      clearChance: 0.368,
+      expectedSecondsPerClear: 295,
+      experiencePerHour: 95000,
+      experiencePerRoom: 7800,
+      combatExperience: { total: 7800 },
+      combatMeta: { failureReason: "伤害不足" },
+      debug: "refined"
+    },
+    upgradeImpact: {
+      combat_damage: { level: 3, cost: 160, clearChance: 0.389, experiencePerHour: 102900 }
+    }
+  });
+  await Promise.resolve();
+  assert.equal(freshPreview.clearChance, 0.368);
+  assert.equal(freshPreview.expectedSecondsPerClear, 295);
+  assert.equal(freshPreview.upgradeImpact.combat_damage.clearChance, 0.389);
+  assert.equal(badges.at(-1).p, 0.368);
+  assert.equal(estimates.at(-1).clearChance, 0.368);
+  assert.equal(saved.at(-1).clearChance, 0.368);
+});

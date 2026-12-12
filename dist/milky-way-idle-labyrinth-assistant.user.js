@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.30
+// @version      0.12.31
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -14522,6 +14522,14 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         recommendedLevel: preview.baseCombatLevel
       };
       if (!room?.monsterHrid) return;
+      const expectedProfileHash = ctx.getLatestCombatProfileHash?.(room.monsterHrid);
+      if (preview.profileHash && expectedProfileHash && preview.profileHash !== expectedProfileHash) {
+        if (preview.roomKey) {
+          ctx.pendingAutoRecalcRoomKeys?.add(preview.roomKey);
+          ctx.scheduleAutoRecalcIfNeeded?.(state);
+        }
+        return;
+      }
       const upgradeOptions = ctx.getCombatUpgradeOptions?.(ctx.resolveLabyrinthUpgradeLevels?.()) || [];
       if (!upgradeOptions.some((u) => u.cost !== null)) {
         preview.upgradeImpact = {};
@@ -14529,12 +14537,32 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       }
       preview.upgradeImpactLoading = true;
       void ctx
-        .ensureCombatUpgradeImpactOnHover(state, initClientData, room)
+        .ensureCombatUpgradeImpactOnHover(state, initClientData, room, { roomKey: preview.roomKey })
         .then((outcome) => {
           preview.upgradeImpactLoading = false;
           if (ctx.destroyed || !outcome?.upgradeImpact) return;
           if (ctx.combatPreviewByCell.get(cell) !== preview) return;
+          if (preview.profileHash && outcome.profileHash && preview.profileHash !== outcome.profileHash) return;
+          const baseResult = outcome.baseResult;
+          if (baseResult && Number.isFinite(baseResult.clearChance)) {
+            preview.clearChance = baseResult.clearChance;
+            preview.expectedSecondsPerClear = baseResult.expectedSecondsPerClear;
+            preview.experiencePerHour = baseResult.experiencePerHour;
+            preview.experiencePerRoom = baseResult.experiencePerRoom;
+            preview.combatExperience = baseResult.combatExperience;
+            preview.failureReason = String(baseResult.combatMeta?.failureReason || "");
+            const latestState = ctx.getGameState?.() || state;
+            if (preview.roomKey) {
+              if (!ctx.isRoomResultDisplayable || ctx.isRoomResultDisplayable(latestState, preview.roomKey, cell)) {
+                ctx.upsertBadge?.(cell, baseResult.clearChance, baseResult.expectedSecondsPerClear, baseResult.debug);
+              }
+              ctx.updateRoomEstimate?.(preview.roomKey, baseResult);
+            }
+          }
           preview.upgradeImpact = outcome.upgradeImpact;
+          if (baseResult && preview.roomKey && !outcome.failedUpgrades?.length) {
+            ctx.saveRoomResult?.(ctx.getGameState?.() || state, preview.roomKey, baseResult, cell);
+          }
           renderedPreview = null;
           if (hoveredCell === cell && pointer) {
             ctx.showSkillingPreviewTooltip(cell, pointer);
@@ -20987,18 +21015,24 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     };
 
     ctx.scheduleAutoRecalcIfNeeded = function scheduleAutoRecalcIfNeeded(state) {
-      const roomKeys = ctx.getNewCalculableRoomKeys(state);
-      if (!roomKeys.length) {
+      if (ctx.destroyed || ctx.manualUpdateRunning) {
         return;
       }
+      const roomKeys = ctx.getNewCalculableRoomKeys(state);
       for (const roomKey of roomKeys) {
         ctx.pendingAutoRecalcRoomKeys.add(roomKey);
+      }
+      if (!ctx.pendingAutoRecalcRoomKeys.size) {
+        return;
       }
       if (ctx.autoRecalcTimerId) {
         return;
       }
       ctx.autoRecalcTimerId = ctx.window.setTimeout(() => {
         ctx.autoRecalcTimerId = 0;
+        if (ctx.destroyed || ctx.manualUpdateRunning) {
+          return;
+        }
         const latestState = ctx.getGameState();
         const latestRoomKeys = ctx.getNewCalculableRoomKeys(latestState);
         for (const roomKey of latestRoomKeys) {
@@ -22641,6 +22675,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         combatMeta: {
           source: "full",
           modelSignature: ctx.COMBAT_MODEL_SIGNATURE,
+          profileHash: String(
+            options.profile?.profileHash || ctx.getLatestCombatProfileHash?.(room?.monsterHrid) || ""
+          ),
           completedTrials: executedTrials,
           roomKey: String(roomKey || ""),
           monsterHrid: String(room?.monsterHrid || ""),
@@ -23234,6 +23271,10 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       };
     };
 
+    ctx.getLatestCombatProfileHash = function getLatestCombatProfileHash(monsterHrid) {
+      return monsterHrid ? lastCombatKeys.get(String(monsterHrid)) || "" : "";
+    };
+
     ctx.resetProfileChangeTracker = function resetProfileChangeTracker() {
       lastSnapshotIdentity = "";
       lastSkillKeys = new Map();
@@ -23762,8 +23803,16 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const pending = (async () => {
         const upgradeImpact = {};
         const failedUpgrades = [];
-        await Promise.all(
-          combatUpgrades.map(async ({ key, buff, level, cost }) => {
+        const basePromise = ctx
+          .ensureCombatLevelStats(profile, roomLevel, {
+            targetTrials: trials,
+            priority: 0,
+            seed: options.seed ?? 173
+          })
+          .catch(() => null);
+        await Promise.all([
+          basePromise,
+          ...combatUpgrades.map(async ({ key, buff, level, cost }) => {
             if (cost === null) {
               upgradeImpact[key] = { level, cost: null, clearChance: null, experiencePerHour: null };
               return;
@@ -23798,9 +23847,18 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
               upgradeImpact[key] = { level, cost, clearChance: null, experiencePerHour: null };
             }
           })
-        );
+        ]);
 
-        const outcome = { upgradeImpact, failedUpgrades };
+        const baseStats = await basePromise;
+        const baseResult = baseStats
+          ? ctx.buildCombatResultFromCurveStats(baseStats, profile, room, options.roomKey || "", { source: "curve" })
+          : null;
+        const outcome = {
+          upgradeImpact,
+          failedUpgrades,
+          profileHash: profile.profileHash,
+          baseResult
+        };
         if (!failedUpgrades.length) {
           upgradeImpactCache.set(cacheKey, outcome);
           if (upgradeImpactCache.size > 256) {
@@ -24419,11 +24477,13 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
               } else if (room.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE && changedMonsterSet.has(room.monsterHrid)) {
                 const cell = roomCells[idx];
                 if (cell && ctx.isRoomResultDisplayable(state, roomKey, cell)) {
+                  ctx.clearCellCombatPreview?.(cell);
                   affectedCombatKeys.push(roomKey);
                 }
               }
             }
             if (affectedCombatKeys.length) {
+              ctx.hidePreviewTooltip?.();
               ctx.invalidateSavedRoomKeys?.(state, affectedCombatKeys);
               for (const key of affectedCombatKeys) ctx.pendingAutoRecalcRoomKeys?.add(key);
             }
@@ -24980,6 +25040,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         ctx.manualUpdateRunning = false;
         if (!ctx.destroyed && snapshot?.isStale())
           ctx.setControlStatus({ running: false, ratio: 0, message: ctx.t("pending") });
+        if (!ctx.destroyed && ctx.pendingAutoRecalcRoomKeys?.size) {
+          ctx.scheduleAutoRecalcIfNeeded(ctx.getGameState());
+        }
       }
     };
 
@@ -25689,6 +25752,11 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const record = records.get(roomKey);
       if (record.combatPreview) {
         if (record.combatPreview.combatModelSignature !== ctx.COMBAT_MODEL_SIGNATURE) return false;
+        const [rx, ry] = roomKey.split(",").map(Number);
+        const monsterHrid =
+          record.combatPreview.monsterHrid || state?.characterLabyrinth?.roomData?.[ry]?.[rx]?.monsterHrid;
+        const expectedProfileHash = ctx.getLatestCombatProfileHash?.(monsterHrid);
+        if (expectedProfileHash && record.combatPreview.profileHash !== expectedProfileHash) return false;
         const impact = record.combatPreview.upgradeImpact;
         if (impact) {
           if (Object.values(impact).some((item) => item?.cost !== null && !Number.isFinite(item?.experiencePerHour))) {
@@ -30807,7 +30875,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     }
   }
   const instance = Object.freeze({
-    version: "0.12.30",
+    version: "0.12.31",
     status: "ready",
     plan: core?.plan,
     destroy() {

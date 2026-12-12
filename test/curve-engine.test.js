@@ -651,6 +651,20 @@ test("Worker 增强垫片 + CurveEngine：批处理零拷贝、渐进两阶段�
       const hover2 = await env2.ctx.ensureCombatUpgradeImpactOnHover({}, gameData, room, { trials: 50 });
       assert.equal(stats.batchRuns, beforeHover + 1, "second hover hits cache");
       assert.equal(hover2.upgradeImpact.combat_damage.clearChance, hover1.upgradeImpact.combat_damage.clearChance);
+      assert.equal(hover1.profileHash, p2.profileHash);
+      assert.equal(hover1.baseResult.combatMeta.trials, 150);
+
+      // 4. Hovering a room with fewer curve samples (50 < 120) refines baseResult to align with upgrade trials
+      const lowRoom = {
+        roomType: "/labyrinth_room_types/combat",
+        monsterHrid: "/monsters/shadow_archer",
+        recommendedLevel: 28
+      };
+      assert.equal(env2.ctx.lookupCombatLevelSync(p2, 28, 1).trials, 50);
+      const hoverRefined = await env2.ctx.ensureCombatUpgradeImpactOnHover({}, gameData, lowRoom, { trials: 120 });
+      assert.equal(hoverRefined.profileHash, p2.profileHash);
+      assert.equal(hoverRefined.baseResult.combatMeta.trials, 120);
+      assert.equal(env2.ctx.lookupCombatLevelSync(p2, 28, 1).trials, 120);
     } finally {
       env2.ctx.disposeCurveEngine();
       env2.ctx.resetCombatSimulatorWorker();
@@ -911,4 +925,164 @@ test("combat-engine 优先级队列：P0 立即抢占 P2 排队任务；热保�
   } finally {
     ctx.resetCombatSimulatorWorker();
   }
+});
+
+test("live-progress：属性升级使已有战斗房入队后，即使无新翻开格子也会按防抖触发重算且不在运行中丢队列", () => {
+  const sandbox = {};
+  loadScript("src/calculator/live-progress.js", sandbox);
+  const timers = new Map();
+  let nextId = 0;
+  const runs = [];
+  const ctx = {
+    destroyed: false,
+    manualUpdateRunning: false,
+    AUTO_RECALC_DEBOUNCE_MS: 250,
+    autoRecalcTimerId: 0,
+    pendingAutoRecalcRoomKeys: new Set(["1,1", "2,1"]),
+    window: {
+      setTimeout(fn, delay) {
+        const id = ++nextId;
+        timers.set(id, { fn, delay });
+        return id;
+      },
+      clearTimeout: (id) => timers.delete(id)
+    },
+    getGameState: () => ({ characterLabyrinth: { roomData: [] } }),
+    runManualUpdate: (opts) => runs.push(opts)
+  };
+  sandbox.MwiLabyrinthCalculatorModules["live-progress"](ctx);
+  ctx.getNewCalculableRoomKeys = () => [];
+
+  // Running manual update must not drop pending room keys
+  ctx.manualUpdateRunning = true;
+  ctx.scheduleAutoRecalcIfNeeded(ctx.getGameState());
+  assert.equal(timers.size, 0);
+  assert.deepEqual([...ctx.pendingAutoRecalcRoomKeys], ["1,1", "2,1"]);
+
+  // Once idle, scheduleAutoRecalcIfNeeded fires even though getNewCalculableRoomKeys() is []
+  ctx.manualUpdateRunning = false;
+  ctx.scheduleAutoRecalcIfNeeded(ctx.getGameState());
+  assert.equal(timers.size, 1);
+  const [entry] = [...timers.values()];
+  timers.clear();
+  entry.fn();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].trigger, "auto-new-tiles");
+  assert.deepEqual([...runs[0].roomKeys], ["1,1", "2,1"]);
+  assert.equal(ctx.pendingAutoRecalcRoomKeys.size, 0);
+});
+
+test("controller + live-progress：迷宫战斗属性升级后自动清理旧预览并重算受影响战斗房", () => {
+  const sandbox = {
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => []
+    }
+  };
+  loadScript("src/calculator/live-progress.js", sandbox);
+  loadScript("src/calculator/controller.js", sandbox);
+  const timers = new Map();
+  let nextId = 0;
+  const runs = [];
+  const invalidated = [];
+  let tooltipHidden = 0;
+  const cell = { className: "LabyrinthPanel_roomCell", querySelector: () => null };
+  const state = {
+    characterLabyrinth: {
+      startedAt: "run1",
+      currentFloor: 3,
+      roomData: [
+        [{ roomType: "/labyrinth_room_types/combat", monsterHrid: "/monsters/cyclops", recommendedLevel: 154 }]
+      ]
+    }
+  };
+  let revision = 1;
+  let monsterHash = "hash-lv0";
+  const ctx = {
+    destroyed: false,
+    manualUpdateRunning: false,
+    inputRevision: revision,
+    AUTO_RECALC_DEBOUNCE_MS: 250,
+    autoRecalcTimerId: 0,
+    autoRecalcArmed: true,
+    autoRecalcLabyrinthSignature: "floor-sig",
+    lastCalculatedCalculableRoomEntries: new Set(["0,0|/labyrinth_room_types/combat|/monsters/cyclops||154"]),
+    pendingAutoRecalcRoomKeys: new Set(),
+    combatPreviewByCell: new WeakMap(),
+    skillingPreviewByCell: new WeakMap(),
+    latestRoomEstimateByRoomKey: new Map(),
+    LABYRINTH_COMBAT_ROOM_TYPE: "/labyrinth_room_types/combat",
+    LABYRINTH_SKILLING_ROOM_TYPE: "/labyrinth_room_types/skilling",
+    window: {
+      setTimeout(fn, delay) {
+        const id = ++nextId;
+        timers.set(id, { fn, delay });
+        return id;
+      },
+      clearTimeout: (id) => timers.delete(id)
+    },
+    storageIdentity: () => "char-1",
+    syncVisibleLabyrinthUpgradeLevelsCache() {},
+    getGameState: () => state,
+    getInitClientData: () => ({ v: 1 }),
+    refreshLiveActionRateDisplay() {},
+    syncRoomLogSessionState() {},
+    refreshAutomationEstimatePanel() {},
+    isAutomationEstimatePanelVisible: () => false,
+    getLabyrinthDisplaySignature: () => "floor-sig",
+    lastLabyrinthDisplaySignature: "floor-sig",
+    syncCompletedRoomCleanup() {},
+    pruneInvalidRoomDisplays() {},
+    findRoomGridParent: () => ({}),
+    findRoomGridCells: () => [cell],
+    ensureControlPanel: () => ({}),
+    isRoomResultDisplayable: () => true,
+    hidePreviewTooltip: () => {
+      tooltipHidden++;
+    },
+    clearCellCombatPreview: (target) => ctx.combatPreviewByCell.delete(target),
+    invalidateSavedRoomKeys: (_s, keys) => invalidated.push(...keys),
+    detectRoomProfileChanges: () => ({
+      identityChanged: false,
+      changedSkills: [],
+      changedMonsters: monsterHash === "hash-lv1" ? ["/monsters/cyclops"] : [],
+      skillProfiles: new Map(),
+      combatProfiles: new Map(),
+      maxEnhancementByItem: new Map(),
+      labyrinthUpgradeLevels: {}
+    }),
+    runManualUpdate: (opts) => runs.push(opts)
+  };
+  sandbox.MwiLabyrinthCalculatorModules["live-progress"](ctx);
+  sandbox.MwiLabyrinthCalculatorModules["controller"](ctx);
+  ctx.finiteNumber = (n, f = 0) => (Number.isFinite(Number(n)) ? Number(n) : f);
+  ctx.hashString = (s) => String(s);
+  ctx.stableStringify = (v) => JSON.stringify(v);
+  ctx.findRoomGridParent = () => ({});
+  ctx.findRoomGridCells = () => [cell];
+  ctx.getLabyrinthDisplaySignature = () => "floor-sig";
+  ctx.runManualUpdate = (opts) => runs.push(opts);
+  ctx.combatPreviewByCell.set(cell, { type: "combat", clearChance: 0.332, profileHash: "hash-lv0" });
+
+  // First refresh establishes baseline
+  ctx.refreshControlPanelPlacement();
+  assert.equal(timers.size, 0);
+  assert.equal(ctx.combatPreviewByCell.has(cell), true);
+
+  // Upgrade purchased: revision increments and cyclops hash changes
+  ctx.inputRevision = ++revision;
+  monsterHash = "hash-lv1";
+  ctx.refreshControlPanelPlacement();
+  assert.equal(ctx.combatPreviewByCell.has(cell), false);
+  assert.equal(tooltipHidden, 1);
+  assert.deepEqual(invalidated, ["0,0"]);
+  assert.equal(timers.size, 1);
+
+  const [entry] = [...timers.values()];
+  timers.clear();
+  entry.fn();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].trigger, "auto-new-tiles");
+  assert.deepEqual([...runs[0].roomKeys], ["0,0"]);
 });

@@ -324,3 +324,39 @@ test("批次取消或抛错也提交已完成房间，重置后定时器不能�
   f.ctx.flushRoomResults();
   assert.equal(f.store.size, 0);
 });
+
+test("战斗属性指纹变化后旧缓存被标记过期并触发补算，匹配新指纹后正常复用", () => {
+  const f = fixture();
+  f.ctx.COMBAT_MODEL_SIGNATURE = "sig-v1";
+  f.ctx.COMBAT_UPGRADE_ON_HOVER = true;
+  let currentHash = "hash-lv0";
+  f.ctx.getLatestCombatProfileHash = (monsterHrid) => (monsterHrid === "/monsters/cyclops" ? currentHash : "");
+  f.ctx.isCalculableRoom = (room) => ["skilling", "new", "/labyrinth_room_types/combat"].includes(room?.roomType);
+  f.state.characterLabyrinth.roomData[0][0] = {
+    roomType: "/labyrinth_room_types/combat",
+    monsterHrid: "/monsters/cyclops",
+    recommendedLevel: 154
+  };
+  f.ctx.syncRoomResultScope(f.state);
+  f.ctx.setCellCombatPreview(f.cells[0], {
+    type: "combat",
+    monsterHrid: "/monsters/cyclops",
+    combatModelSignature: "sig-v1",
+    profileHash: "hash-lv0"
+  });
+  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.332, expectedSecondsPerClear: 322 }, f.cells[0]);
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+
+  currentHash = "hash-lv1";
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
+  assert.ok(f.ctx.getNewCalculableRoomKeys(f.state).includes("0,0"));
+
+  f.ctx.setCellCombatPreview(f.cells[0], {
+    type: "combat",
+    monsterHrid: "/monsters/cyclops",
+    combatModelSignature: "sig-v1",
+    profileHash: "hash-lv1"
+  });
+  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.389, expectedSecondsPerClear: 280 }, f.cells[0]);
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+});

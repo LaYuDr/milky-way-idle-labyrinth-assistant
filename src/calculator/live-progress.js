@@ -599,18 +599,24 @@
     };
 
     ctx.scheduleAutoRecalcIfNeeded = function scheduleAutoRecalcIfNeeded(state) {
-      const roomKeys = ctx.getNewCalculableRoomKeys(state);
-      if (!roomKeys.length) {
+      if (ctx.destroyed || ctx.manualUpdateRunning) {
         return;
       }
+      const roomKeys = ctx.getNewCalculableRoomKeys(state);
       for (const roomKey of roomKeys) {
         ctx.pendingAutoRecalcRoomKeys.add(roomKey);
+      }
+      if (!ctx.pendingAutoRecalcRoomKeys.size) {
+        return;
       }
       if (ctx.autoRecalcTimerId) {
         return;
       }
       ctx.autoRecalcTimerId = ctx.window.setTimeout(() => {
         ctx.autoRecalcTimerId = 0;
+        if (ctx.destroyed || ctx.manualUpdateRunning) {
+          return;
+        }
         const latestState = ctx.getGameState();
         const latestRoomKeys = ctx.getNewCalculableRoomKeys(latestState);
         for (const roomKey of latestRoomKeys) {

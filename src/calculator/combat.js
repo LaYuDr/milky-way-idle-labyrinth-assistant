@@ -559,6 +559,9 @@
         combatMeta: {
           source: "full",
           modelSignature: ctx.COMBAT_MODEL_SIGNATURE,
+          profileHash: String(
+            options.profile?.profileHash || ctx.getLatestCombatProfileHash?.(room?.monsterHrid) || ""
+          ),
           completedTrials: executedTrials,
           roomKey: String(roomKey || ""),
           monsterHrid: String(room?.monsterHrid || ""),
