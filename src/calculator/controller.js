@@ -474,7 +474,7 @@
           const isFastCurveHit = Boolean(
             combatProfile &&
             typeof ctx.lookupCombatLevelSync === "function" &&
-            ctx.lookupCombatLevelSync(combatProfile, roomLv, Math.min(combatTrials, 250))
+            ctx.lookupCombatLevelSync(combatProfile, roomLv, combatTrials)
           );
           if (!isFastCurveHit) {
             ctx.setControlStatus({
@@ -495,7 +495,7 @@
                 labyrinthUpgradeLevels,
                 profile: combatProfile,
                 deferUpgradesToHover,
-                allowBaseCurveHit: true,
+                allowBaseCurveHit: false,
                 priority: 0,
                 ...(deferCombatUpgrades || deferUpgradesToHover ? {} : { combatUpgrades }),
                 parallel: true,

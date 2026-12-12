@@ -1,6 +1,6 @@
 {
-  "commit": "e30f758841ba28b2af117ee14e8d97764ab1c8b3",
-  "wasmSha256": "57f444599979b2f6de7a23ccb21963acbfe6948b023c0eb40cf24a5c0b62308c",
+  "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
+  "wasmSha256": "fbde7b8d0c1767312a416e5c3c064cf6153fac2ccf477af5b44d98c9c088e5cb",
   "cases": [
     {
       "params": {
@@ -36,10 +36,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 8,
+        "successes": 7,
         "failedByDeath": 0,
-        "failedByTimeout": 9,
-        "totalSpentSeconds": 1829.714274
+        "failedByTimeout": 10,
+        "totalSpentSeconds": 1836.9523809523814
       }
     },
     {
@@ -79,7 +79,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1098.731635
+        "totalSpentSeconds": 1111.0243902439033
       }
     },
     {
@@ -109,86 +109,6 @@
           "magicLevel": 100
         },
         "monsterHrid": "/monsters/pyre_hunter",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 13,
-        "failedByDeath": 0,
-        "failedByTimeout": 4,
-        "totalSpentSeconds": 1567.999983
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/pyre_hunter",
-        "mazeDifficulty": 50,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1027.512174
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/frost_sniper",
         "mazeDifficulty": 1,
         "trials": 17,
         "seed": 123,
@@ -199,7 +119,87 @@
         "successes": 10,
         "failedByDeath": 0,
         "failedByTimeout": 7,
-        "totalSpentSeconds": 1711.619034
+        "totalSpentSeconds": 1638.4761904761906
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/pyre_hunter",
+        "mazeDifficulty": 50,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 0,
+        "failedByDeath": 17,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1013.1707317073174
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/frost_sniper",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 9,
+        "failedByDeath": 0,
+        "failedByTimeout": 8,
+        "totalSpentSeconds": 1676.1904761904766
       }
     },
     {
@@ -239,7 +239,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1210.341441
+        "totalSpentSeconds": 1165.5609756097563
       }
     },
     {
@@ -279,7 +279,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 344.380947
+        "totalSpentSeconds": 353.52380952380963
       }
     },
     {
@@ -319,7 +319,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1395.999975
+        "totalSpentSeconds": 1383.024390243903
       }
     },
     {
@@ -359,7 +359,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 326.095233
+        "totalSpentSeconds": 338.28571428571433
       }
     },
     {
@@ -397,209 +397,209 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1071.048765
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/dryad",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 17,
-        "failedByDeath": 0,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 380.87827
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/dryad",
-        "mazeDifficulty": 50,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1277.853683
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/giant_scorpion",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 17,
-        "failedByDeath": 0,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1094.095221
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/giant_scorpion",
-        "mazeDifficulty": 50,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1149.365769
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/giant_mantis",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 16,
-        "failedByDeath": 0,
+        "failedByDeath": 16,
         "failedByTimeout": 1,
-        "totalSpentSeconds": 1302.4761720000001
+        "totalSpentSeconds": 1110.804878048781
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/dryad",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 17,
+        "failedByDeath": 0,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 335.23809523809524
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/dryad",
+        "mazeDifficulty": 50,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 0,
+        "failedByDeath": 17,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1321.7560975609758
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_scorpion",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 15,
+        "failedByDeath": 0,
+        "failedByTimeout": 2,
+        "totalSpentSeconds": 1328.0000000000002
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_scorpion",
+        "mazeDifficulty": 50,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 0,
+        "failedByDeath": 17,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1180.6829268292688
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_mantis",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 15,
+        "failedByDeath": 0,
+        "failedByTimeout": 2,
+        "totalSpentSeconds": 1309.7142857142862
       }
     },
     {
@@ -639,7 +639,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1296.9999050000001
+        "totalSpentSeconds": 1165.7804878048787
       }
     },
     {
@@ -676,10 +676,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 17,
+        "successes": 13,
         "failedByDeath": 0,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1192.830212
+        "failedByTimeout": 4,
+        "totalSpentSeconds": 1441.2111801242238
       }
     },
     {
@@ -717,49 +717,49 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1407.512091
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/mimic",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 14,
-        "failedByDeath": 0,
+        "failedByDeath": 14,
         "failedByTimeout": 3,
-        "totalSpentSeconds": 1457.14284
+        "totalSpentSeconds": 1522.9268292682934
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/mimic",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 15,
+        "failedByDeath": 0,
+        "failedByTimeout": 2,
+        "totalSpentSeconds": 1538.2857142857147
       }
     },
     {
@@ -799,8 +799,9 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1554.640592
+        "totalSpentSeconds": 1612.016446486926
       }
     }
-  ]
+  ],
+  "engine": "mwi-labyrinth-engine"
 }

@@ -615,7 +615,16 @@
             : (maxEnhByItem.get(parsed.itemHrid) ?? parsed.enhancementLevel);
           equipment[slot] = { itemHrid: parsed.itemHrid, enhancementLevel: Math.max(0, Math.floor(enh)) };
         }
-        const abMap = rawLoadout.abilityMap || {};
+        const rawAbMap = rawLoadout.abilityMap || {};
+        const useCurrentAbilities = rawLoadout.actionTypeHrid === "" && gameEntries(rawAbMap, true).length === 0;
+        const abMap = useCurrentAbilities ? {} : rawAbMap;
+        if (useCurrentAbilities) {
+          const rawCur = state?.characterAbilityMap ?? state?.characterAbilityDict ?? state?.characterAbilities;
+          for (const [, v] of gameEntries(rawCur, true)) {
+            const sn = Number(v?.slotNumber || 0);
+            if (sn >= 1 && sn <= 5 && v?.abilityHrid) abMap[sn] = String(v.abilityHrid);
+          }
+        }
         const abList = [];
         for (let slot = 1; slot <= 5; slot += 1) {
           const abHrid = String(abMap[slot] || abMap[String(slot)] || "");
@@ -625,7 +634,7 @@
             abList.push({ abilityHrid: abHrid, level: abilityLevelByHrid.get(abHrid) || 1 });
           }
         }
-        const rawTrigMap = rawLoadout.abilityCombatTriggersMap;
+        const rawTrigMap = useCurrentAbilities ? null : rawLoadout.abilityCombatTriggersMap;
         const rawTrigEntries = gameEntries(rawTrigMap, true);
         const triggerMap = {};
         if (rawTrigEntries.length > 0) {

@@ -183,7 +183,9 @@
 
     ctx.LABYRINTH_DESCEND_ROOM_TYPE = "/labyrinth_room_types/descend";
 
-    ctx.DEFAULT_COMBAT_SIM_TRIALS = 500;
+    ctx.DEFAULT_COMBAT_SIM_SEED = 88421001;
+
+    ctx.DEFAULT_COMBAT_SIM_TRIALS = 400;
 
     ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS = 2500;
 
@@ -226,7 +228,7 @@
       "/equipment_types/charm"
     ]);
 
-    ctx.COMBAT_MODEL_SIGNATURE = "labyrinth-clear-rate-1.8.2-e30f758841ba-completed-xp-v1";
+    ctx.COMBAT_MODEL_SIGNATURE = "mwi-labyrinth-unified-v1";
 
     ctx.COMBAT_UPGRADE_ON_HOVER = true;
 

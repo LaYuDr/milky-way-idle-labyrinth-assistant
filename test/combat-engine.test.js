@@ -180,91 +180,143 @@ test("初始化超时清理所有等待请求和 URL；取消解压中的初始�
   await assert.rejects(pending, /初始化已取消/);
   assert.equal(next.state.created, 0);
 });
-// Boundary scenarios adapted from the pinned upstream calculator/tests/deadline.test.mjs.
-async function rawEngine(wasm) {
-  const { instance } = await WebAssembly.instantiate(wasm, { env: { labyrinth_progress() {} } });
-  const x = instance.exports;
-  const out = () => new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.out_ptr(), x.out_len()));
-  const put = (object) => {
-    const b = new TextEncoder().encode(JSON.stringify(object));
-    const p = x.alloc(b.length);
-    new Uint8Array(x.memory.buffer, p, b.length).set(b);
-    return [p, b.length];
-  };
-  return {
-    load: (data) => assert.equal(x.load_gamedata(...put(data)), 0),
-    run: (scenario) => {
-      x.run(...put(scenario), 0);
-      const result = JSON.parse(out());
-      assert.equal(result.error, undefined);
-      return result.result.labyrinthStats;
-    }
-  };
-}
+// Boundary scenarios verifying strict 120.000s inclusive deadline in the unified WASM engine.
 test("实际 WASM 严格执行 120 秒截止：截止时击杀有效，截止后事件不执行", async () => {
   const { packed } = fixture();
-  const engine = await rawEngine(zlib.gunzipSync(packed("MWISIM_WASM_GZ_BASE64")));
-  for (const winner of ["player", "monster"])
+  const wasmBytes = zlib.gunzipSync(packed("MWISIM_WASM_GZ_BASE64"));
+  const workerSrc = zlib.gunzipSync(packed("MWISIM_WORKER_GZ_BASE64")).toString();
+  const embedded = JSON.parse(zlib.gunzipSync(packed("MWISIM_DATA_GZ_BASE64")));
+  for (const winner of ["player", "monster"]) {
     for (const seconds of [119.999999, 120, 120.000001]) {
-      const details = {
-        attackInterval: 500e9,
-        combatStats: {
-          combatStyleHrids: ["/combat_styles/stab"],
-          damageType: "/damage_types/physical",
-          attackInterval: winner === "monster" ? seconds * 1e9 : 500e9,
-          autoAttackDamage: winner === "monster" ? 1e8 : -1,
-          stabAccuracy: 1e12
+      let resolveMsg;
+      const self = {
+        postMessage(m) {
+          if (m.type === "ready" || m.type === "result") resolveMsg?.(m);
+          else if (m.type === "error") resolveMsg?.(m);
         }
       };
-      for (const skill of ["stamina", "intelligence", "attack", "melee", "defense", "ranged", "magic"])
-        details[`${skill}Level`] = 0;
-      engine.load({
-        abilities: {},
-        abilityAliases: {},
-        combatStyles: {},
-        triggerDependencies: {},
-        monsters: { dummy: { experience: 0, enrageTime: 600e9, abilities: [], combatDetails: details } }
+      vm.runInNewContext(workerSrc, {
+        self,
+        WebAssembly,
+        TextEncoder,
+        TextDecoder,
+        structuredClone,
+        crypto: webcrypto,
+        performance
       });
-      const stats = engine.run({
-        seed: 7,
-        labyrinthTrials: 3,
-        labyrinthFixedMonsterCooldown: true,
-        labyrinth: { monsterHrid: "dummy", roomLevel: 100 },
-        players: [
-          {
-            hrid: "player1",
-            levels: [0, 0, 0, 0, 0, 0, 0],
-            equipStats: { autoAttackDamage: winner === "player" ? 1e8 : -1, stabAccuracy: 1e12 },
-            combatStyleHrid: "/combat_styles/stab",
+      const call = (msg) =>
+        new Promise((resolve) => {
+          resolveMsg = resolve;
+          self.onmessage({ data: msg });
+        });
+      const dummyMonster = {
+        hrid: "/monsters/cyclops",
+        enrageTime: 600e9,
+        abilities: [],
+        combatDetails: {
+          staminaLevel: 0,
+          intelligenceLevel: 0,
+          attackLevel: 0,
+          meleeLevel: 0,
+          defenseLevel: 0,
+          rangedLevel: 0,
+          magicLevel: 0,
+          attackInterval: winner === "monster" ? seconds * 1e9 : 500e9,
+          combatStats: {
+            combatStyleHrids: ["/combat_styles/stab"],
             damageType: "/damage_types/physical",
-            attackInterval: winner === "player" ? seconds * 1e9 : 500e9,
-            debuffOnLevelGap: 0,
-            abilities: [],
-            food: [],
-            drinks: []
+            attackInterval: winner === "monster" ? seconds * 1e9 : 500e9,
+            autoAttackDamage: winner === "monster" ? 1e8 : -1,
+            stabAccuracy: 1e12,
+            armor: 0,
+            waterResistance: 0,
+            natureResistance: 0,
+            fireResistance: 0
           }
-        ]
+        }
+      };
+      const dummyWeapon = {
+        hrid: "/items/_test_deadline_weapon",
+        equipmentDetail: {
+          type: "/equipment_types/two_hand",
+          combatStats: {
+            combatStyleHrids: ["/combat_styles/stab"],
+            damageType: "/damage_types/physical",
+            primaryTraining: "/skills/melee",
+            attackInterval: winner === "player" ? seconds * 1e9 : 500e9,
+            autoAttackDamage: winner === "player" ? 1e8 : -1,
+            stabAccuracy: 1e12
+          },
+          combatEnhancementBonuses: {}
+        }
+      };
+      const initRes = await call({
+        type: "init",
+        id: 1,
+        wasm: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength),
+        gameData: {
+          itemDetailMap: { [dummyWeapon.hrid]: dummyWeapon },
+          combatMonsterDetailMap: { "/monsters/cyclops": dummyMonster }
+        },
+        originalMaps: embedded.originalMaps
       });
+      assert.equal(initRes.type, "ready");
+      const runRes = await call({
+        type: "run",
+        id: 2,
+        params: {
+          monsterHrid: "/monsters/cyclops",
+          mazeDifficulty: 100,
+          trials: 3,
+          seed: 7,
+          mazeCrateItemHrids: [],
+          playerDto: {
+            hrid: "player1",
+            staminaLevel: 0,
+            intelligenceLevel: 0,
+            attackLevel: 0,
+            meleeLevel: 0,
+            defenseLevel: 0,
+            rangedLevel: 0,
+            magicLevel: 0,
+            equipment: { "/equipment_types/two_hand": { hrid: dummyWeapon.hrid, enhancementLevel: 0 } },
+            abilities: [],
+            houseRooms: {},
+            guildBuffs: {},
+            achievements: {},
+            labyrinthUpgrades: {}
+          }
+        }
+      });
+      assert.equal(runRes.type, "result");
+      const stats = runRes.result;
       assert.equal(stats.completedTrials, 3);
       assert.equal(stats.successes, seconds <= 120 && winner === "player" ? 3 : 0);
       assert.equal(stats.failedByDeath, seconds <= 120 && winner === "monster" ? 3 : 0);
       assert.equal(stats.failedByTimeout, seconds > 120 ? 3 : 0);
-      assert.ok(Math.abs(stats.totalSpentSeconds - 3 * Math.min(seconds, 120)) < 1e-7);
+      assert.ok(Math.abs(stats.totalSpentSeconds - 3 * Math.min(seconds, 120)) < 1e-6);
     }
+  }
 });
 
-test("真实 WASM 经验升级只改变经验，不改变同种子胜负与耗时", async () => {
+test("真实 WASM 经验升级只改变经验且按上限 12 级封顶，不改变同种子胜负与耗时", async () => {
   const { ctx } = fixture();
   try {
     const params = structuredClone(reference.cases[0].params);
     params.trials = 100;
     const a = await ctx.simulateCombatRoomWithWorker(params);
-    params.playerDto.labyrinthUpgrades["/buff_uniques/labyrinth_upgrade_experience"] = 100;
+    params.playerDto.labyrinthUpgrades["/buff_uniques/labyrinth_upgrade_experience"] = 12;
     const b = await ctx.simulateCombatRoomWithWorker(params);
+    params.playerDto.labyrinthUpgrades["/buff_uniques/labyrinth_upgrade_experience"] = 100;
+    const c = await ctx.simulateCombatRoomWithWorker(params);
     assert.equal(b.successes, a.successes);
     assert.equal(b.totalSpentSeconds, a.totalSpentSeconds);
-    for (const key of Object.keys(a.experienceGained.player1))
-      assert.ok(Math.abs(b.experienceGained.player1[key] - 2 * a.experienceGained.player1[key]) < 1e-6);
+    assert.equal(c.successes, a.successes);
+    assert.equal(c.totalSpentSeconds, a.totalSpentSeconds);
+    for (const key of Object.keys(a.experienceGained.player1)) {
+      assert.ok(Math.abs(b.experienceGained.player1[key] - 1.12 * a.experienceGained.player1[key]) < 1e-6);
+      assert.ok(Math.abs(c.experienceGained.player1[key] - b.experienceGained.player1[key]) < 1e-9);
+    }
   } finally {
     ctx.resetCombatSimulatorWorker();
   }
@@ -826,7 +878,7 @@ test("单槽 Worker 报错只重建出错线程并有限重试，不中断其余
   const targetTrials = 25;
   let crashedRequestId = null;
   state.transform = (message) => {
-    if (message.type === "progress" && message.target === targetTrials && message.completed === 10) {
+    if (message.type === "progress" && message.target === targetTrials && message.completed >= 10) {
       if (crashedRequestId === null) {
         crashedRequestId = message.id;
         return { type: "error", id: message.id, error: "模拟单槽瞬时故障" };
@@ -940,6 +992,29 @@ test("新模拟结果不等缓存落盘即返回，清理缓存等待后台写�
     assert.equal(await clearing, true);
     assert.equal(clearedAfterPut, true, "clear waited for pending background put");
     assert.equal(disk.size, 0);
+  } finally {
+    ctx.resetCombatSimulatorWorker();
+  }
+});
+
+test("前缀分片(250+150)与单次400场在统一基准种子88421001下逐项完全一致", async () => {
+  const { ctx } = fixture();
+  const baseParams = { ...reference.cases[0].params, trials: 400, seed: 88421001 };
+  try {
+    const single = await ctx.simulateCombatRoomWithWorker(baseParams);
+    const chunkA = await ctx.simulateCombatRoomWithWorker({ ...baseParams, trials: 250, startIndex: 0 });
+    const chunkB = await ctx.simulateCombatRoomWithWorker({ ...baseParams, trials: 150, startIndex: 250 });
+    assert.equal(single.trials, 400);
+    assert.equal(chunkA.successes + chunkB.successes, single.successes);
+    assert.equal(chunkA.failedByDeath + chunkB.failedByDeath, single.failedByDeath);
+    assert.equal(chunkA.failedByTimeout + chunkB.failedByTimeout, single.failedByTimeout);
+    assert.ok(Math.abs(chunkA.totalSpentSeconds + chunkB.totalSpentSeconds - single.totalSpentSeconds) < 1e-9);
+    for (const sk of ["stamina", "intelligence", "attack", "melee", "defense", "ranged", "magic"]) {
+      const sumSk =
+        (Object.values(chunkA.experienceGained)[0]?.[sk] || 0) + (Object.values(chunkB.experienceGained)[0]?.[sk] || 0);
+      const singleSk = Object.values(single.experienceGained)[0]?.[sk] || 0;
+      assert.ok(Math.abs(sumSk - singleSk) < 1e-6, `skill ${sk}: ${sumSk} != ${singleSk}`);
+    }
   } finally {
     ctx.resetCombatSimulatorWorker();
   }

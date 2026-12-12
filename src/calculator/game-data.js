@@ -33,13 +33,18 @@
       return result;
     };
 
+    function clampLabyrinthUpgradeLevel(value, fallback = 0) {
+      const maxLevel = Math.max(1, Math.floor(ctx.finiteNumber(ctx.LABYRINTH_STAT_UPGRADE_MAX_LEVEL, 12)));
+      return Math.min(maxLevel, Math.max(0, Math.floor(ctx.finiteNumber(value, fallback))));
+    }
+
     ctx.normalizeLabyrinthUpgradeLevels = function normalizeLabyrinthUpgradeLevels(raw) {
       const result = ctx.createEmptyLabyrinthUpgradeLevels();
       if (!raw || typeof raw !== "object") {
         return result;
       }
       for (const key of ctx.LABYRINTH_UPGRADE_KEYS) {
-        result[key] = Math.max(0, Math.floor(ctx.finiteNumber(raw[key], 0)));
+        result[key] = clampLabyrinthUpgradeLevel(raw[key], 0);
       }
       return result;
     };
@@ -51,7 +56,7 @@
       }
       for (const key of ctx.LABYRINTH_UPGRADE_KEYS) {
         if (Object.prototype.hasOwnProperty.call(override, key)) {
-          result[key] = Math.max(0, Math.floor(ctx.finiteNumber(override[key], result[key])));
+          result[key] = clampLabyrinthUpgradeLevel(override[key], result[key]);
         }
       }
       return result;
@@ -89,7 +94,7 @@
         if (!Number.isFinite(Number(value))) {
           return;
         }
-        result[key] = Math.max(0, Math.floor(Number(value)));
+        result[key] = clampLabyrinthUpgradeLevel(Number(value), 0);
         matched += 1;
       };
       assign(ctx.LABYRINTH_UPGRADE_KEY_SKILL_ACTION_SPEED, info.labyrinthSkillActionSpeedLevel);
@@ -145,7 +150,7 @@
     };
 
     ctx.getLabyrinthUpgradeLevel = function getLabyrinthUpgradeLevel(levels, upgradeKey) {
-      return Math.max(0, Math.floor(ctx.finiteNumber(levels?.[upgradeKey], 0)));
+      return clampLabyrinthUpgradeLevel(levels?.[upgradeKey], 0);
     };
 
     // Local game client getUpgradeCost: skilling and combat stat upgrades use labyrinth tokens.
@@ -381,6 +386,7 @@
         return [];
       }
       return rawList
+        .slice(0, 4)
         .map((trigger) => ({
           dependencyHrid: String(trigger?.dependencyHrid || ""),
           conditionHrid: String(trigger?.conditionHrid || ""),

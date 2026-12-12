@@ -399,8 +399,12 @@
         }
         equipment[equipmentType] = {
           hrid: entry.itemHrid,
-          enhancementLevel: Math.max(0, Math.floor(ctx.finiteNumber(entry.enhancementLevel, 0)))
+          enhancementLevel: Math.min(20, Math.max(0, Math.floor(ctx.finiteNumber(entry.enhancementLevel, 0))))
         };
+      }
+      if (equipment["/equipment_types/two_hand"]) {
+        delete equipment["/equipment_types/main_hand"];
+        delete equipment["/equipment_types/off_hand"];
       }
       return equipment;
     };
@@ -422,14 +426,18 @@
         if (!ctx.shouldIncludeCombatEquipment(entry.itemHrid, equipmentType)) {
           continue;
         }
-        const enhancementLevel = Math.max(
-          0,
-          Math.floor(ctx.resolveWearableEnhancement(entry, loadout, maxEnhancementByItem))
+        const enhancementLevel = Math.min(
+          20,
+          Math.max(0, Math.floor(ctx.resolveWearableEnhancement(entry, loadout, maxEnhancementByItem)))
         );
         equipment[equipmentType] = {
           hrid: entry.itemHrid,
           enhancementLevel
         };
+      }
+      if (equipment["/equipment_types/two_hand"]) {
+        delete equipment["/equipment_types/main_hand"];
+        delete equipment["/equipment_types/off_hand"];
       }
       return equipment;
     };

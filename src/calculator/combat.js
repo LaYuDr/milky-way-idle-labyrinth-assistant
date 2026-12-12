@@ -364,7 +364,7 @@
           ? combatCrate.combatCrateItemHrids.slice()
           : [],
         trials,
-        seed: options.seed ?? 173,
+        seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001,
         reuseSimulation: options.reuseSimulation !== false,
         parallel: options.parallel
       };
@@ -470,7 +470,7 @@
         {
           ...options,
           labyrinthUpgradeLevels: ctx.resolveLabyrinthUpgradeLevels(options),
-          seed: options.seed ?? 173,
+          seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001,
           reuseSimulation: options.reuseSimulation !== false
         }
       );
@@ -667,7 +667,7 @@
           {
             ...options,
             labyrinthUpgradeLevels: ctx.resolveLabyrinthUpgradeLevels(options),
-            seed: options.seed ?? 173
+            seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001
           }
         );
         if (!curveResult) return null;
@@ -692,7 +692,7 @@
           labyrinthUpgradeLevels: ctx.resolveLabyrinthUpgradeLevels(options),
           combatUpgrades: options.combatUpgrades,
           isRunStale: options.isRunStale,
-          seed: options.seed ?? 173,
+          seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001,
           reuseSimulation: options.reuseSimulation !== false,
           parallel: options.parallel
         }

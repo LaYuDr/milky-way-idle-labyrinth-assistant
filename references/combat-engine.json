@@ -1,15 +1,19 @@
 {
-  "repository": "https://github.com/Yinhaoran1128/labyrinth-clear-rate",
-  "commit": "e30f758841ba28b2af117ee14e8d97764ab1c8b3",
-  "version": "1.8.2",
-  "scriptSha256": "663ad862424fd424f54c03cdd9861cb153309d67a553914606651f7d9484c76c",
-  "workerSha256": "119a14f9e6828dd71f6843c0a679299b1aaf4b3c81ee85b263fb3ed2c92044a4",
-  "wasmSha256": "57f444599979b2f6de7a23ccb21963acbfe6948b023c0eb40cf24a5c0b62308c",
+  "engine": "mwi-labyrinth-engine",
+  "upstreamSimulator": "MWI Combat Simulator",
+  "upstreamVersion": "3.2.2",
+  "upstreamCommit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
+  "wasmSha256": "fbde7b8d0c1767312a416e5c3c064cf6153fac2ccf477af5b44d98c9c088e5cb",
+  "workerSha256": "82dbb0027d3a2a90d2afda59f15b145fc78e9d409776613e2d1f97dbbe40edf4",
+  "experienceWorkerSha256": "82dbb0027d3a2a90d2afda59f15b145fc78e9d409776613e2d1f97dbbe40edf4",
+  "dataSha256": "ed2f2c433df5f0b31943711fb9dcb170fab532c6c1d4d910079bdc515eb73e67",
   "authors": [
+    "AmVoidGuy",
+    "shykai",
     "dakonglong",
     "wow121",
-    "Yinhr"
+    "Yinhr",
+    "柆雨"
   ],
-  "experienceWorkerSha256": "635869c4009a38d87ca4495496529625beb5f2ba8b30858f19e19a0b8487d986",
-  "workerExtension": "Expose experienceGained only; pinned WASM and battle rules unchanged."
+  "workerExtension": "Unified mwi-labyrinth-engine WASM + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
 }

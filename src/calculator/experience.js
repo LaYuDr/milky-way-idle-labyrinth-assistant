@@ -283,7 +283,7 @@
             `auto:experience:${params.entry.key}:${roomLevel}`,
             {
               includePersonalBuffs: false,
-              seed: 173,
+              seed: ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001,
               reuseSimulation: true,
               parallel: true,
               priority: 1,

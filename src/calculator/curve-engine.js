@@ -8,6 +8,7 @@
     const storeMod = root.MwiLabyrinthCurveStore;
 
     const FULL_PRECISION_STORAGE_KEY = "mwi-labyrinth:calculator:curve-full-precision:v1";
+    const DEFAULT_BASE_SEED = statsMod?.DEFAULT_BASE_SEED || 88421001;
     const DEFAULT_BASE_TRIALS = statsMod?.DEFAULT_BASE_TRIALS || 250;
     const DEFAULT_CHUNK_TRIALS = statsMod?.DEFAULT_CHUNK_TRIALS || 250;
     const DEFAULT_MAX_LEVEL = statsMod?.DEFAULT_MAX_LEVEL || 300;
@@ -293,6 +294,8 @@
           totalSpentSeconds,
           minElapsedSeconds,
           maxElapsedSeconds,
+          durationM2SecondsSquared: workerResult.durationM2SecondsSquared,
+          durationSuccessComomentSeconds: workerResult.durationSuccessComomentSeconds,
           expectedSecondsPerClearRaw: expectedSecondsPerClear,
           loadoutId: loadoutInfo.loadoutId || 0,
           loadoutName: loadoutInfo.loadout?.name || "",
@@ -350,7 +353,7 @@
       {
         targetTrials = DEFAULT_BASE_TRIALS,
         priority = 0,
-        seed = 173,
+        seed = ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         chunkSize = DEFAULT_CHUNK_TRIALS,
         progressTracker = null,
         isRunStale = null
@@ -445,7 +448,7 @@
       const stats = await ctx.ensureCombatLevelStats(profile, roomLevel, {
         targetTrials: minAcceptableTrials,
         priority: options.priority ?? 0,
-        seed: options.seed ?? 173,
+        seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         progressTracker,
         isRunStale: options.isRunStale
       });
@@ -460,7 +463,7 @@
             mazeDifficulty: roomLevel,
             mazeCrateItemHrids: profile.mazeCrateItemHrids,
             trials,
-            seed: options.seed ?? 173,
+            seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
             reuseSimulation: true,
             parallel: true
           },
@@ -521,7 +524,7 @@
           .ensureCombatLevelStats(profile, roomLevel, {
             targetTrials: trials,
             priority: 0,
-            seed: options.seed ?? 173
+            seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED
           })
           .catch(() => null);
         await Promise.all([
@@ -543,7 +546,7 @@
                 mazeCrateItemHrids: profile.mazeCrateItemHrids,
                 existingTrials: 0,
                 trials,
-                seed: options.seed ?? 173,
+                seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
                 parallel: true,
                 priority: 0
               });
@@ -603,7 +606,7 @@
         priorityLevels = null,
         priority = 2,
         batchSize = DEFAULT_BATCH_SIZE,
-        seed = 173,
+        seed = ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         cancelled = () => false,
         onBatchProgress = null
       } = {}
@@ -680,7 +683,7 @@
           const have = statsMod.readTrialsAt(entry.view, lv);
           if (have < baseN) {
             const plan = statsMod.buildChunkPlan(have, baseN, { baseSeed: seed, chunkSize: baseN });
-            for (const c of plan) hotJobs.push({ level: lv, trials: c.trials, seed: c.seed });
+            for (const c of plan) hotJobs.push({ level: lv, trials: c.trials, seed: c.seed, startIndex: c.startIndex });
           }
         }
         await runWave(hotJobs, priority, "stage1-hot");
@@ -693,7 +696,8 @@
         const have = statsMod.readTrialsAt(entry.view, lv);
         if (have < baseN) {
           const plan = statsMod.buildChunkPlan(have, baseN, { baseSeed: seed, chunkSize: baseN });
-          for (const c of plan) stage1Jobs.push({ level: lv, trials: c.trials, seed: c.seed });
+          for (const c of plan)
+            stage1Jobs.push({ level: lv, trials: c.trials, seed: c.seed, startIndex: c.startIndex });
         }
       }
       await runWave(stage1Jobs, priority, "stage1");
@@ -709,7 +713,8 @@
         for (const lv of refineLevels) {
           const have = statsMod.readTrialsAt(entry.view, lv);
           const plan = statsMod.buildChunkPlan(have, targetN, { baseSeed: seed, chunkSize: DEFAULT_CHUNK_TRIALS });
-          for (const c of plan) stage2Jobs.push({ level: lv, trials: c.trials, seed: c.seed });
+          for (const c of plan)
+            stage2Jobs.push({ level: lv, trials: c.trials, seed: c.seed, startIndex: c.startIndex });
         }
         // Use smaller batches for multi-chunk refinement so cores stay evenly balanced.
         const prevBatch = batchSize;

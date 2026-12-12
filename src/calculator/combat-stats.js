@@ -5,6 +5,7 @@
   const SKILLS = Object.freeze(["stamina", "intelligence", "attack", "melee", "defense", "ranged", "magic"]);
   const STRIDE = 16;
   const DEFAULT_MAX_LEVEL = 300;
+  const DEFAULT_BASE_SEED = 88421001;
   const DEFAULT_BASE_TRIALS = 250;
   const DEFAULT_CHUNK_TRIALS = 250;
   const DEFAULT_REFINEMENT_BUFFER = 15;
@@ -48,24 +49,31 @@
     return (h ^ (h >>> 16)) >>> 0;
   }
 
-  // Split delta trials into deterministic chunks starting from existingTrials.
-  function buildChunkPlan(existingTrials, targetTrials, { baseSeed = 173, chunkSize = DEFAULT_CHUNK_TRIALS } = {}) {
+  // Split delta trials into deterministic prefix-aligned chunks starting from existingTrials.
+  // Every chunk runs trial indices [startIndex, startIndex + trials) of deriveLabyrinthSeeds(baseSeed, targetTrials),
+  // matching 规划助手's VERIFY_BASE_SEED (88421001) bit-for-bit regardless of chunking.
+  function buildChunkPlan(
+    existingTrials,
+    targetTrials,
+    { baseSeed = DEFAULT_BASE_SEED, chunkSize = DEFAULT_CHUNK_TRIALS } = {}
+  ) {
     const current = nonNegativeInt(existingTrials);
     const target = nonNegativeInt(targetTrials);
     if (target <= current) return [];
+    const base = Number(baseSeed) >>> 0 || DEFAULT_BASE_SEED;
     const quantum = Math.max(1, Math.min(3000, nonNegativeInt(chunkSize) || DEFAULT_CHUNK_TRIALS));
     const plan = [];
     let covered = current;
     let chunkIndex = Math.floor(current / quantum);
-    // If existingTrials is not aligned on a chunk boundary, advance to the next unused chunk index.
     if (current > 0 && current % quantum !== 0) chunkIndex += 1;
     while (covered < target) {
       const remaining = target - covered;
       const trials = Math.min(quantum, remaining);
       plan.push({
         chunkIndex,
+        startIndex: covered,
         trials,
-        seed: chunkSeed(baseSeed, chunkIndex)
+        seed: base
       });
       covered += trials;
       chunkIndex += 1;
@@ -389,6 +397,7 @@
     SKILLS,
     STRIDE,
     DEFAULT_MAX_LEVEL,
+    DEFAULT_BASE_SEED,
     DEFAULT_BASE_TRIALS,
     DEFAULT_CHUNK_TRIALS,
     DEFAULT_REFINEMENT_BUFFER,
