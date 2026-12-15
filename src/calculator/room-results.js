@@ -256,6 +256,14 @@
         }
       }
       const preview = record.skillingPreview;
+      if (preview && preview.type !== "reward-only") {
+        const [rx, ry] = roomKey.split(",").map(Number);
+        const skillHrid =
+          (preview.skillId ? `/skills/${preview.skillId}` : "") ||
+          state?.characterLabyrinth?.roomData?.[ry]?.[rx]?.skillHrid;
+        const expectedSkillKey = ctx.getLatestSkillProfileKey?.(skillHrid);
+        if (expectedSkillKey && preview.profileKey !== expectedSkillKey) return false;
+      }
       // Keep older badges visible while the normal incremental calculation fills new preview fields.
       return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 1;
     };

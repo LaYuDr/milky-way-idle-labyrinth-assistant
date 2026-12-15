@@ -1603,6 +1603,15 @@ test("战斗房切换通用配装（所有技能）或无配装（当前装备�
     ]),
     characterItemMap: new Map([
       [
+        "1001::/item_locations/inventory::/items/old_sword::5",
+        {
+          itemLocationHrid: "/item_locations/inventory",
+          itemHrid: "/items/old_sword",
+          enhancementLevel: 5,
+          count: 1
+        }
+      ],
+      [
         "1001::/item_locations/inventory::/items/generic_bow::12",
         {
           itemLocationHrid: "/item_locations/inventory",
@@ -2114,4 +2123,334 @@ test("实时重开建议默认开启，支持站点开关、WS廉价预过滤、
   assert.ok(Number.isFinite(noTiming.clearChance));
   assert.equal(noTiming.restart, null);
   assert.match(noTiming.restartUnavailable, /移动耗时/);
+});
+
+test("配装包含库存缺失装备时不更换该槽位：战斗与生活均沿用当前穿戴，补齐装备后签名与计算同步更新", async () => {
+  const { ctx } = await fixture();
+  const combatRoom = {
+    roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+    monsterHrid: "/monsters/shadow_archer",
+    recommendedLevel: 120
+  };
+  const skillingRoom = {
+    roomType: ctx.LABYRINTH_SKILLING_ROOM_TYPE,
+    skillHrid: "/skills/milking",
+    recommendedLevel: 120
+  };
+  const initClientData = {
+    enhancementLevelTotalBonusMultiplierTable: { 0: 0, 5: 5, 6: 6, 8: 8, 10: 10, 12: 12 },
+    itemDetailMap: {
+      "/items/new_helm": {
+        equipmentDetail: {
+          type: "/equipment_types/head",
+          combatStats: {},
+          noncombatStats: { milkingSpeed: 0.25 },
+          noncombatEnhancementBonuses: { milkingSpeed: 0.02 }
+        }
+      },
+      "/items/old_helm": {
+        equipmentDetail: {
+          type: "/equipment_types/head",
+          combatStats: {},
+          noncombatStats: { milkingSpeed: 0.05 },
+          noncombatEnhancementBonuses: { milkingSpeed: 0.01 }
+        }
+      },
+      "/items/new_body": { equipmentDetail: { type: "/equipment_types/body", combatStats: {} } },
+      "/items/old_body": { equipmentDetail: { type: "/equipment_types/body", combatStats: {} } },
+      "/items/new_bow": {
+        equipmentDetail: {
+          type: "/equipment_types/two_hand",
+          combatStats: { combatStyleHrids: ["/combat_styles/ranged"], damageType: "/damage_types/physical" }
+        }
+      },
+      "/items/cur_staff": {
+        equipmentDetail: {
+          type: "/equipment_types/main_hand",
+          combatStats: { combatStyleHrids: ["/combat_styles/magic"], damageType: "/damage_types/fire" }
+        }
+      },
+      "/items/cur_shield": { equipmentDetail: { type: "/equipment_types/off_hand", combatStats: {} } },
+      "/items/new_sword": {
+        equipmentDetail: {
+          type: "/equipment_types/main_hand",
+          combatStats: { combatStyleHrids: ["/combat_styles/slash"], damageType: "/damage_types/physical" }
+        }
+      },
+      "/items/new_shield": { equipmentDetail: { type: "/equipment_types/off_hand", combatStats: {} } },
+      "/items/cur_twohand": {
+        equipmentDetail: {
+          type: "/equipment_types/two_hand",
+          combatStats: { combatStyleHrids: ["/combat_styles/smash"], damageType: "/damage_types/physical" }
+        }
+      },
+      "/items/new_brush": {
+        equipmentDetail: {
+          type: "/equipment_types/milking_tool",
+          noncombatStats: { milkingEfficiency: 0.3 },
+          noncombatEnhancementBonuses: { milkingEfficiency: 0.03 }
+        }
+      },
+      "/items/old_brush": {
+        equipmentDetail: {
+          type: "/equipment_types/milking_tool",
+          noncombatStats: { milkingEfficiency: 0.1 },
+          noncombatEnhancementBonuses: { milkingEfficiency: 0.01 }
+        }
+      }
+    },
+    abilityDetailMap: {},
+    labyrinthCrateDetailMap: {}
+  };
+
+  // 1. 战斗房：最高强化模式下配装有新头盔(+10)和双手弓(+10)但库存没有（含市场挂单和 count=0 干扰项）
+  const state = {
+    character: { id: 1001 },
+    characterLabyrinth: { startedAt: "2026-12-16T00:00:00Z", currentFloor: 1, roomData: [[combatRoom, skillingRoom]] },
+    characterSetting: { labyrinthLoadoutShadowArcher: 1, labyrinthLoadoutMilking: 3 },
+    characterSkillMap: new Map([
+      ["/skills/stamina", { level: 100 }],
+      ["/skills/intelligence", { level: 100 }],
+      ["/skills/attack", { level: 100 }],
+      ["/skills/melee", { level: 100 }],
+      ["/skills/defense", { level: 100 }],
+      ["/skills/ranged", { level: 100 }],
+      ["/skills/magic", { level: 100 }],
+      ["/skills/milking", { level: 100 }]
+    ]),
+    characterItemMap: new Map([
+      [
+        "1001::/item_locations/head::/items/old_helm::6",
+        { itemLocationHrid: "/item_locations/head", itemHrid: "/items/old_helm", enhancementLevel: 6, count: 1 }
+      ],
+      [
+        "1001::/item_locations/main_hand::/items/cur_staff::8",
+        { itemLocationHrid: "/item_locations/main_hand", itemHrid: "/items/cur_staff", enhancementLevel: 8, count: 1 }
+      ],
+      [
+        "1001::/item_locations/off_hand::/items/cur_shield::8",
+        { itemLocationHrid: "/item_locations/off_hand", itemHrid: "/items/cur_shield", enhancementLevel: 8, count: 1 }
+      ],
+      [
+        "1001::/item_locations/inventory::/items/new_helm::10",
+        { itemLocationHrid: "/item_locations/inventory", itemHrid: "/items/new_helm", enhancementLevel: 10, count: 0 }
+      ],
+      [
+        "1001::/item_locations/market::/items/new_bow::10",
+        { itemLocationHrid: "/item_locations/market", itemHrid: "/items/new_bow", enhancementLevel: 10, count: 1 }
+      ],
+      [
+        "1001::/item_locations/milking_tool::/items/old_brush::5",
+        {
+          itemLocationHrid: "/item_locations/milking_tool",
+          itemHrid: "/items/old_brush",
+          enhancementLevel: 5,
+          count: 1
+        }
+      ]
+    ]),
+    characterItemByLocationMap: new Map([
+      [
+        "/item_locations/head",
+        { itemLocationHrid: "/item_locations/head", itemHrid: "/items/old_helm", enhancementLevel: 6, count: 1 }
+      ],
+      [
+        "/item_locations/main_hand",
+        { itemLocationHrid: "/item_locations/main_hand", itemHrid: "/items/cur_staff", enhancementLevel: 8, count: 1 }
+      ],
+      [
+        "/item_locations/off_hand",
+        { itemLocationHrid: "/item_locations/off_hand", itemHrid: "/items/cur_shield", enhancementLevel: 8, count: 1 }
+      ],
+      [
+        "/item_locations/milking_tool",
+        {
+          itemLocationHrid: "/item_locations/milking_tool",
+          itemHrid: "/items/old_brush",
+          enhancementLevel: 5,
+          count: 1
+        }
+      ]
+    ]),
+    characterLoadoutDict: {
+      1: {
+        id: 1,
+        name: "战斗最高强化",
+        actionTypeHrid: "/action_types/combat",
+        useExactEnhancement: false,
+        wearableMap: {
+          "/item_locations/head": "1001::/item_locations/head::/items/new_helm::10",
+          "/item_locations/body": "1001::/item_locations/body::/items/new_body::10",
+          "/item_locations/two_hand": "1001::/item_locations/two_hand::/items/new_bow::10"
+        },
+        abilityMap: {}
+      },
+      2: {
+        id: 2,
+        name: "战斗精确强化",
+        actionTypeHrid: "/action_types/combat",
+        useExactEnhancement: true,
+        wearableMap: {
+          "/item_locations/body": "1001::/item_locations/body::/items/new_body::10",
+          "/item_locations/main_hand": "1001::/item_locations/main_hand::/items/new_sword::8",
+          "/item_locations/off_hand": "1001::/item_locations/off_hand::/items/new_shield::8"
+        },
+        abilityMap: {}
+      },
+      3: {
+        id: 3,
+        name: "生活挤奶",
+        actionTypeHrid: "/action_types/milking",
+        useExactEnhancement: false,
+        wearableMap: {
+          "/item_locations/head": "1001::/item_locations/head::/items/new_helm::10",
+          "/item_locations/milking_tool": "1001::/item_locations/milking_tool::/items/new_brush::10"
+        }
+      }
+    }
+  };
+  ctx.getGameState = () => state;
+
+  // 缺件时：头盔保留旧头盔(+6)，胸甲原本为空所以仍为空，双手弓缺失故保持当前主手+副手
+  const sigMissing = ctx.calculationSignature(state);
+  const profileMissing = ctx.extractCombatProfile(
+    state,
+    initClientData,
+    combatRoom.monsterHrid,
+    ctx.buildMaxEnhancementByItem(state)
+  );
+  assert.deepEqual(structuredClone(profileMissing.playerDto.equipment), {
+    "/equipment_types/head": { hrid: "/items/old_helm", enhancementLevel: 6 },
+    "/equipment_types/main_hand": { hrid: "/items/cur_staff", enhancementLevel: 8 },
+    "/equipment_types/off_hand": { hrid: "/items/cur_shield", enhancementLevel: 8 }
+  });
+  assert.deepEqual(structuredClone(ctx.getLoadoutWeaponCombatMetaForRoom(state, initClientData, combatRoom)), {
+    styleHrid: "/combat_styles/magic",
+    damageTypeHrid: "/damage_types/fire"
+  });
+
+  // 生活房缺件时：沿用旧头盔(+6)与旧挤奶刷(+5)，不计入缺失的新头盔与新刷子
+  const skillingBefore = ctx.computeRoomClearChance(
+    state,
+    initClientData,
+    skillingRoom,
+    ctx.buildMaxEnhancementByItem(state)
+  );
+  const totalsBefore = ctx.buildLoadoutNoncombatStatTotals(
+    state,
+    initClientData,
+    state.characterLoadoutDict[3],
+    ctx.buildMaxEnhancementByItem(state),
+    "/action_types/milking"
+  );
+  assert.ok(Math.abs(totalsBefore.milkingSpeed - (0.05 + 0.01 * 6)) < 1e-9);
+  assert.ok(Math.abs(totalsBefore.milkingEfficiency - (0.1 + 0.01 * 5)) < 1e-9);
+
+  // 重新弄出同强化等级(+10)的新头盔、新双手弓和新刷子：签名、配置指纹、穿戴装备和生活胜率全部真实变化
+  state.characterItemMap = new Map(state.characterItemMap);
+  state.characterItemMap.set("1001::/item_locations/inventory::/items/new_helm::10", {
+    itemLocationHrid: "/item_locations/inventory",
+    itemHrid: "/items/new_helm",
+    enhancementLevel: 10,
+    count: 1
+  });
+  state.characterItemMap.set("1001::/item_locations/inventory::/items/new_bow::10", {
+    itemLocationHrid: "/item_locations/inventory",
+    itemHrid: "/items/new_bow",
+    enhancementLevel: 10,
+    count: 1
+  });
+  state.characterItemMap.set("1001::/item_locations/inventory::/items/new_brush::10", {
+    itemLocationHrid: "/item_locations/inventory",
+    itemHrid: "/items/new_brush",
+    enhancementLevel: 10,
+    count: 1
+  });
+
+  const sigOwned = ctx.calculationSignature(state);
+  assert.notEqual(sigOwned, sigMissing);
+  const profileOwned = ctx.extractCombatProfile(
+    state,
+    initClientData,
+    combatRoom.monsterHrid,
+    ctx.buildMaxEnhancementByItem(state)
+  );
+  assert.notEqual(profileOwned.profileHash, profileMissing.profileHash);
+  assert.deepEqual(structuredClone(profileOwned.playerDto.equipment), {
+    "/equipment_types/head": { hrid: "/items/new_helm", enhancementLevel: 10 },
+    "/equipment_types/two_hand": { hrid: "/items/new_bow", enhancementLevel: 10 }
+  });
+  assert.deepEqual(structuredClone(ctx.getLoadoutWeaponCombatMetaForRoom(state, initClientData, combatRoom)), {
+    styleHrid: "/combat_styles/ranged",
+    damageTypeHrid: "/damage_types/physical"
+  });
+  const skillingAfter = ctx.computeRoomClearChance(
+    state,
+    initClientData,
+    skillingRoom,
+    ctx.buildMaxEnhancementByItem(state)
+  );
+  assert.ok(skillingAfter.clearChance > skillingBefore.clearChance);
+  assert.notEqual(skillingAfter.skillingPreview.profileKey, skillingBefore.skillingPreview.profileKey);
+
+  // 2. 精确强化模式：背包只有 +12 的新胸甲（缺少精确 +10）时仍视为缺件，当前胸甲保持旧胸甲(+5)；补齐精确 +10 后才更换且签名变化
+  state.characterSetting.labyrinthLoadoutShadowArcher = 2;
+  state.characterItemByLocationMap = new Map([
+    [
+      "/item_locations/body",
+      { itemLocationHrid: "/item_locations/body", itemHrid: "/items/old_body", enhancementLevel: 5, count: 1 }
+    ],
+    [
+      "/item_locations/two_hand",
+      { itemLocationHrid: "/item_locations/two_hand", itemHrid: "/items/cur_twohand", enhancementLevel: 6, count: 1 }
+    ]
+  ]);
+  state.characterItemMap = new Map([
+    [
+      "1001::/item_locations/body::/items/old_body::5",
+      { itemLocationHrid: "/item_locations/body", itemHrid: "/items/old_body", enhancementLevel: 5, count: 1 }
+    ],
+    [
+      "1001::/item_locations/two_hand::/items/cur_twohand::6",
+      { itemLocationHrid: "/item_locations/two_hand", itemHrid: "/items/cur_twohand", enhancementLevel: 6, count: 1 }
+    ],
+    [
+      "1001::/item_locations/inventory::/items/new_body::12",
+      { itemLocationHrid: "/item_locations/inventory", itemHrid: "/items/new_body", enhancementLevel: 12, count: 1 }
+    ]
+  ]);
+  const sigExactMissing = ctx.calculationSignature(state);
+  let exactBuilt = ctx.buildCombatPlayerDtoForRoom(
+    state,
+    initClientData,
+    combatRoom,
+    ctx.buildMaxEnhancementByItem(state)
+  );
+  // 主副手均缺失，原双手武器不被顶掉；胸甲缺少精确 +10，保持旧胸甲 +5
+  assert.deepEqual(structuredClone(exactBuilt.playerDto.equipment), {
+    "/equipment_types/body": { hrid: "/items/old_body", enhancementLevel: 5 },
+    "/equipment_types/two_hand": { hrid: "/items/cur_twohand", enhancementLevel: 6 }
+  });
+
+  // 新增精确 +10 胸甲（虽低于已有 +12）及精确 +8 盾牌（顶掉原双手武器，主手剑仍缺失故留空）
+  state.characterItemMap = new Map(state.characterItemMap);
+  state.characterItemMap.set("1001::/item_locations/inventory::/items/new_body::10", {
+    itemLocationHrid: "/item_locations/inventory",
+    itemHrid: "/items/new_body",
+    enhancementLevel: 10,
+    count: 1
+  });
+  state.characterItemMap.set("1001::/item_locations/inventory::/items/new_shield::8", {
+    itemLocationHrid: "/item_locations/inventory",
+    itemHrid: "/items/new_shield",
+    enhancementLevel: 8,
+    count: 1
+  });
+  const sigExactOwned = ctx.calculationSignature(state);
+  assert.notEqual(sigExactOwned, sigExactMissing);
+  exactBuilt = ctx.buildCombatPlayerDtoForRoom(state, initClientData, combatRoom, ctx.buildMaxEnhancementByItem(state));
+  assert.deepEqual(structuredClone(exactBuilt.playerDto.equipment), {
+    "/equipment_types/body": { hrid: "/items/new_body", enhancementLevel: 10 },
+    "/equipment_types/off_hand": { hrid: "/items/new_shield", enhancementLevel: 8 }
+  });
 });

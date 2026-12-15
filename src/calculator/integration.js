@@ -71,7 +71,16 @@
       const data = { character: identity };
       for (const key of SIGNATURE_DICT_KEYS) data[key] = state[key];
       data.levels = ctx.getContainerEntries(state.characterSkillMap).map(([key, value]) => [key, value?.level]);
-      data.equipment = ctx.buildMaxEnhancementByItem(state);
+      const ownedEquipment = ctx.buildMaxEnhancementByItem(state);
+      data.equipment =
+        ownedEquipment?._ownedByItem instanceof Map
+          ? Array.from(ownedEquipment._ownedByItem.entries())
+              .map(([itemHrid, entries]) => [
+                itemHrid,
+                entries.map((entry) => `${entry.locationHrid}|${entry.enhancementLevel}`).sort()
+              ])
+              .sort((a, b) => a[0].localeCompare(b[0]))
+          : ownedEquipment;
       data.equippedCombat = ctx
         .getCurrentEquippedCombatItems(state)
         .map((entry) => [entry.locationHrid, entry.itemHrid, entry.enhancementLevel]);

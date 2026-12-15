@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.34
+// @version      0.12.35
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -17443,6 +17443,7 @@ SOFTWARE.
       const experiencePerHour = summary().experiencePerHour;
       if (preview && typeof preview === "object") {
         preview.upgradePreviewVersion = 1;
+        if (profile?.fullProfileKey) preview.profileKey = profile.fullProfileKey;
         preview.nextSkillingSuccessCost = ctx.getLabyrinthStatUpgradeTokenCost(
           ctx.getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, ctx.LABYRINTH_UPGRADE_KEY_SKILLING_SUCCESS)
         );
@@ -18979,15 +18980,17 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         return null;
       }
       const weaponSlots = ["/item_locations/two_hand", "/item_locations/main_hand"];
-      const currentItemsByLocation = useCurrentSetup
+      const resolvedItemsByLocation = useCurrentSetup
         ? new Map(ctx.getCurrentEquippedCombatItems(state).map((item) => [item.locationHrid, item]))
-        : null;
+        : typeof ctx.resolveLoadoutWearableMap === "function"
+          ? ctx.resolveLoadoutWearableMap(state, loadout, ctx.buildMaxEnhancementByItem?.(state))
+          : null;
       const wearableMap = loadout?.wearableMap || {};
       let styleHrid = "";
       let damageTypeHrid = "";
       for (const slotKey of weaponSlots) {
-        const entry = useCurrentSetup
-          ? currentItemsByLocation.get(slotKey) || null
+        const entry = resolvedItemsByLocation
+          ? resolvedItemsByLocation.get(slotKey) || null
           : ctx.parseWearableReference(wearableMap[slotKey]);
         if (!entry || !entry.itemHrid) {
           continue;
@@ -27021,8 +27024,8 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       maxEnhancementByItem
     ) {
       const equipment = {};
-      for (const rawRef of Object.values(loadout?.wearableMap || {})) {
-        const entry = ctx.parseWearableReference(rawRef);
+      const resolvedSlots = ctx.resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem);
+      for (const entry of resolvedSlots.values()) {
         if (!entry?.itemHrid) {
           continue;
         }
@@ -27031,13 +27034,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (!ctx.shouldIncludeCombatEquipment(entry.itemHrid, equipmentType)) {
           continue;
         }
-        const enhancementLevel = Math.min(
-          20,
-          Math.max(0, Math.floor(ctx.resolveWearableEnhancement(entry, loadout, maxEnhancementByItem)))
-        );
         equipment[equipmentType] = {
           hrid: entry.itemHrid,
-          enhancementLevel
+          enhancementLevel: Math.min(20, Math.max(0, Math.floor(ctx.finiteNumber(entry.enhancementLevel, 0))))
         };
       }
       if (equipment["/equipment_types/two_hand"]) {
@@ -27241,8 +27240,14 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       };
     };
 
+    ctx.hasInventoryData = function hasInventoryData(state) {
+      const itemMap = state?.characterItemMap;
+      return Boolean(itemMap && (ctx.isMapObject(itemMap) || typeof itemMap === "object"));
+    };
+
     ctx.buildMaxEnhancementByItem = function buildMaxEnhancementByItem(state) {
       const maxByItem = new Map();
+      const ownedByItem = new Map();
       const itemMap = state?.characterItemMap;
 
       function consume(item) {
@@ -27252,12 +27257,22 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (!Number.isFinite(Number(item.count)) || Number(item.count) <= 0) {
           return;
         }
-        const itemHrid = item.itemHrid;
-        const enhancement = Math.max(0, ctx.finiteNumber(item.enhancementLevel, 0));
+        const locationHrid = String(item.itemLocationHrid || "");
+        if (locationHrid && locationHrid.includes("market")) {
+          return;
+        }
+        const itemHrid = String(item.itemHrid);
+        const enhancement = Math.min(20, Math.max(0, Math.floor(ctx.finiteNumber(item.enhancementLevel, 0))));
         const existing = maxByItem.get(itemHrid);
         if (!Number.isFinite(existing) || enhancement > existing) {
           maxByItem.set(itemHrid, enhancement);
         }
+        let entries = ownedByItem.get(itemHrid);
+        if (!entries) {
+          entries = [];
+          ownedByItem.set(itemHrid, entries);
+        }
+        entries.push({ locationHrid, enhancementLevel: enhancement });
       }
 
       if (ctx.isMapObject(itemMap)) {
@@ -27270,7 +27285,180 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         }
       }
 
+      Object.defineProperty(maxByItem, "_ownedByItem", {
+        value: ownedByItem,
+        enumerable: false,
+        configurable: true
+      });
       return maxByItem;
+    };
+
+    ctx.resolveOwnedWearableEntry = function resolveOwnedWearableEntry(
+      state,
+      slotLocationHrid,
+      entry,
+      loadout,
+      maxEnhancementByItem
+    ) {
+      if (!entry || !entry.itemHrid) {
+        return { status: "empty", entry: null };
+      }
+      if (entry.fromCurrentEquipment) {
+        return {
+          status: "owned",
+          entry: {
+            itemHrid: String(entry.itemHrid),
+            enhancementLevel: Math.min(20, Math.max(0, Math.floor(ctx.finiteNumber(entry.enhancementLevel, 0))))
+          }
+        };
+      }
+      if (!ctx.hasInventoryData(state)) {
+        return {
+          status: "owned",
+          entry: {
+            itemHrid: String(entry.itemHrid),
+            enhancementLevel: Math.min(
+              20,
+              Math.max(0, Math.floor(ctx.resolveWearableEnhancement(entry, loadout, maxEnhancementByItem)))
+            )
+          }
+        };
+      }
+      const ownedIndex =
+        maxEnhancementByItem?._ownedByItem instanceof Map
+          ? maxEnhancementByItem._ownedByItem
+          : ctx.buildMaxEnhancementByItem(state)._ownedByItem;
+      const candidates = (ownedIndex.get(String(entry.itemHrid)) || []).filter(
+        (candidate) =>
+          !candidate.locationHrid ||
+          candidate.locationHrid === "/item_locations/inventory" ||
+          candidate.locationHrid === slotLocationHrid
+      );
+      if (!candidates.length) {
+        return { status: "missing", entry: null };
+      }
+      if (loadout?.useExactEnhancement) {
+        const targetLevel = Math.min(20, Math.max(0, Math.floor(ctx.finiteNumber(entry.enhancementLevel, 0))));
+        const exact = candidates.find((candidate) => candidate.enhancementLevel === targetLevel);
+        if (!exact) {
+          return { status: "missing", entry: null };
+        }
+        return {
+          status: "owned",
+          entry: { itemHrid: String(entry.itemHrid), enhancementLevel: targetLevel }
+        };
+      }
+      let bestLevel = -1;
+      for (const candidate of candidates) {
+        if (candidate.enhancementLevel > bestLevel) {
+          bestLevel = candidate.enhancementLevel;
+        }
+      }
+      if (bestLevel < 0) {
+        return { status: "missing", entry: null };
+      }
+      return {
+        status: "owned",
+        entry: { itemHrid: String(entry.itemHrid), enhancementLevel: bestLevel }
+      };
+    };
+
+    // When a loadout slot references an item the character does not own, MWI leaves that slot unchanged.
+    ctx.resolveLoadoutWearableMap = function resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem) {
+      const resolved = new Map();
+      const wearableMap = loadout?.wearableMap;
+      if (!wearableMap || typeof wearableMap !== "object") {
+        return resolved;
+      }
+      const TWO_HAND = "/item_locations/two_hand";
+      const MAIN_HAND = "/item_locations/main_hand";
+      const OFF_HAND = "/item_locations/off_hand";
+      const HAND_SLOTS = new Set([TWO_HAND, MAIN_HAND, OFF_HAND]);
+      const ownedIndex =
+        ctx.hasInventoryData(state) && !(maxEnhancementByItem?._ownedByItem instanceof Map)
+          ? ctx.buildMaxEnhancementByItem(state)
+          : maxEnhancementByItem;
+
+      for (const [slotKey, rawRef] of Object.entries(wearableMap)) {
+        if (HAND_SLOTS.has(slotKey)) {
+          continue;
+        }
+        const parsed = ctx.parseWearableReference(rawRef);
+        if (!parsed?.itemHrid) {
+          continue;
+        }
+        const match = ctx.resolveOwnedWearableEntry(state, slotKey, parsed, loadout, ownedIndex);
+        if (match.status === "owned") {
+          resolved.set(slotKey, { locationHrid: slotKey, ...match.entry });
+        } else if (match.status === "missing") {
+          const current = ctx.getCurrentEquippedItemForLocation(state, slotKey);
+          if (current?.itemHrid) {
+            resolved.set(slotKey, { locationHrid: slotKey, ...current });
+          }
+        }
+      }
+
+      const twoHandParsed = ctx.parseWearableReference(wearableMap[TWO_HAND]);
+      const mainHandParsed = ctx.parseWearableReference(wearableMap[MAIN_HAND]);
+      const offHandParsed = ctx.parseWearableReference(wearableMap[OFF_HAND]);
+      const twoHandMatch = ctx.resolveOwnedWearableEntry(state, TWO_HAND, twoHandParsed, loadout, ownedIndex);
+      const mainHandMatch = ctx.resolveOwnedWearableEntry(state, MAIN_HAND, mainHandParsed, loadout, ownedIndex);
+      const offHandMatch = ctx.resolveOwnedWearableEntry(state, OFF_HAND, offHandParsed, loadout, ownedIndex);
+
+      if (twoHandMatch.status === "owned") {
+        resolved.set(TWO_HAND, { locationHrid: TWO_HAND, ...twoHandMatch.entry });
+      } else if (twoHandMatch.status === "missing") {
+        if (offHandMatch.status === "owned") {
+          resolved.set(OFF_HAND, { locationHrid: OFF_HAND, ...offHandMatch.entry });
+        } else {
+          const curTwo = ctx.getCurrentEquippedItemForLocation(state, TWO_HAND);
+          if (curTwo?.itemHrid) {
+            resolved.set(TWO_HAND, { locationHrid: TWO_HAND, ...curTwo });
+          } else {
+            const curMain = ctx.getCurrentEquippedItemForLocation(state, MAIN_HAND);
+            if (curMain?.itemHrid) {
+              resolved.set(MAIN_HAND, { locationHrid: MAIN_HAND, ...curMain });
+            }
+            const curOff = ctx.getCurrentEquippedItemForLocation(state, OFF_HAND);
+            if (curOff?.itemHrid) {
+              resolved.set(OFF_HAND, { locationHrid: OFF_HAND, ...curOff });
+            }
+          }
+        }
+      } else {
+        const equippedMain = mainHandMatch.status === "owned";
+        const equippedOff = offHandMatch.status === "owned";
+        if (equippedMain) {
+          resolved.set(MAIN_HAND, { locationHrid: MAIN_HAND, ...mainHandMatch.entry });
+        }
+        if (equippedOff) {
+          resolved.set(OFF_HAND, { locationHrid: OFF_HAND, ...offHandMatch.entry });
+        }
+        if (mainHandMatch.status === "missing") {
+          const curMain = ctx.getCurrentEquippedItemForLocation(state, MAIN_HAND);
+          if (curMain?.itemHrid) {
+            resolved.set(MAIN_HAND, { locationHrid: MAIN_HAND, ...curMain });
+          } else if (!equippedOff) {
+            const curTwo = ctx.getCurrentEquippedItemForLocation(state, TWO_HAND);
+            if (curTwo?.itemHrid) {
+              resolved.set(TWO_HAND, { locationHrid: TWO_HAND, ...curTwo });
+            }
+          }
+        }
+        if (offHandMatch.status === "missing") {
+          const curOff = ctx.getCurrentEquippedItemForLocation(state, OFF_HAND);
+          if (curOff?.itemHrid) {
+            resolved.set(OFF_HAND, { locationHrid: OFF_HAND, ...curOff });
+          } else if (!equippedMain && !resolved.has(TWO_HAND)) {
+            const curTwo = ctx.getCurrentEquippedItemForLocation(state, TWO_HAND);
+            if (curTwo?.itemHrid) {
+              resolved.set(TWO_HAND, { locationHrid: TWO_HAND, ...curTwo });
+            }
+          }
+        }
+      }
+
+      return resolved;
     };
 
     ctx.resolveWearableEnhancement = function resolveWearableEnhancement(entry, loadout, maxEnhancementByItem) {
@@ -27283,7 +27471,11 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (loadout?.useExactEnhancement) {
         return Math.max(0, ctx.finiteNumber(entry.enhancementLevel, 0));
       }
-      const highest = maxEnhancementByItem.get(entry.itemHrid);
+      const highest = ctx.isMapObject(maxEnhancementByItem)
+        ? maxEnhancementByItem.get(entry.itemHrid)
+        : maxEnhancementByItem && typeof maxEnhancementByItem === "object"
+          ? maxEnhancementByItem[entry.itemHrid]
+          : undefined;
       if (Number.isFinite(highest)) {
         return Math.max(0, highest);
       }
@@ -27301,6 +27493,20 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         item = locationMap.get(location) || null;
       } else if (locationMap && typeof locationMap === "object") {
         item = locationMap[location] || null;
+      } else if (state?.characterItemMap) {
+        const rawItems = ctx.isMapObject(state.characterItemMap)
+          ? state.characterItemMap.values()
+          : typeof state.characterItemMap === "object"
+            ? Object.values(state.characterItemMap)
+            : [];
+        for (const candidate of rawItems) {
+          if (String(candidate?.itemLocationHrid || "") === location && candidate?.itemHrid) {
+            if (!Number.isFinite(Number(candidate.count)) || Number(candidate.count) > 0) {
+              item = candidate;
+              break;
+            }
+          }
+        }
       }
       if (!item || !item.itemHrid) {
         return null;
@@ -27431,29 +27637,32 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       }
 
       const requiredToolSlot = ctx.getToolSlotForActionType(actionTypeHrid);
+      const resolvedSlots = ctx.resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem);
       let sawRequiredToolSlot = false;
-      for (const [slotKey, rawRef] of Object.entries(loadout.wearableMap || {})) {
+      for (const [slotKey, entry] of resolvedSlots.entries()) {
         if (!ctx.shouldUseWearableSlotForSkillingAction(slotKey, actionTypeHrid)) {
           continue;
         }
         if (requiredToolSlot && slotKey === requiredToolSlot) {
           sawRequiredToolSlot = true;
         }
-        let entry = ctx.parseWearableReference(rawRef);
-        if (!entry && requiredToolSlot && slotKey === requiredToolSlot) {
-          entry = ctx.getCurrentEquippedItemForLocation(state, requiredToolSlot);
-        }
-        ctx.addNoncombatStatsForWearableEntry(totals, state, initClientData, loadout, maxEnhancementByItem, entry);
+        ctx.addNoncombatStatsForWearableEntry(totals, state, initClientData, loadout, maxEnhancementByItem, {
+          ...entry,
+          fromCurrentEquipment: true
+        });
       }
       if (requiredToolSlot && !sawRequiredToolSlot) {
-        ctx.addNoncombatStatsForWearableEntry(
-          totals,
-          state,
-          initClientData,
-          loadout,
-          maxEnhancementByItem,
-          ctx.getCurrentEquippedItemForLocation(state, requiredToolSlot)
-        );
+        const parsedTool = ctx.parseWearableReference(loadout.wearableMap?.[requiredToolSlot]);
+        if (!parsedTool?.itemHrid) {
+          ctx.addNoncombatStatsForWearableEntry(
+            totals,
+            state,
+            initClientData,
+            loadout,
+            maxEnhancementByItem,
+            ctx.getCurrentEquippedItemForLocation(state, requiredToolSlot)
+          );
+        }
       }
 
       return totals;
@@ -28759,6 +28968,10 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         maxEnhancementByItem,
         labyrinthUpgradeLevels
       };
+    };
+
+    ctx.getLatestSkillProfileKey = function getLatestSkillProfileKey(skillHrid) {
+      return skillHrid ? lastSkillKeys.get(String(skillHrid)) || "" : "";
     };
 
     ctx.getLatestCombatProfileHash = function getLatestCombatProfileHash(monsterHrid) {
@@ -31916,7 +32129,16 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const data = { character: identity };
       for (const key of SIGNATURE_DICT_KEYS) data[key] = state[key];
       data.levels = ctx.getContainerEntries(state.characterSkillMap).map(([key, value]) => [key, value?.level]);
-      data.equipment = ctx.buildMaxEnhancementByItem(state);
+      const ownedEquipment = ctx.buildMaxEnhancementByItem(state);
+      data.equipment =
+        ownedEquipment?._ownedByItem instanceof Map
+          ? Array.from(ownedEquipment._ownedByItem.entries())
+              .map(([itemHrid, entries]) => [
+                itemHrid,
+                entries.map((entry) => `${entry.locationHrid}|${entry.enhancementLevel}`).sort()
+              ])
+              .sort((a, b) => a[0].localeCompare(b[0]))
+          : ownedEquipment;
       data.equippedCombat = ctx
         .getCurrentEquippedCombatItems(state)
         .map((entry) => [entry.locationHrid, entry.itemHrid, entry.enhancementLevel]);
@@ -32792,6 +33014,14 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         }
       }
       const preview = record.skillingPreview;
+      if (preview && preview.type !== "reward-only") {
+        const [rx, ry] = roomKey.split(",").map(Number);
+        const skillHrid =
+          (preview.skillId ? `/skills/${preview.skillId}` : "") ||
+          state?.characterLabyrinth?.roomData?.[ry]?.[rx]?.skillHrid;
+        const expectedSkillKey = ctx.getLatestSkillProfileKey?.(skillHrid);
+        if (expectedSkillKey && preview.profileKey !== expectedSkillKey) return false;
+      }
       // Keep older badges visible while the normal incremental calculation fills new preview fields.
       return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 1;
     };
@@ -37932,7 +38162,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.34",
+    version: "0.12.35",
     status: "ready",
     plan: core?.plan,
     destroy() {

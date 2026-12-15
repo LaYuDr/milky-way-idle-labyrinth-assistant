@@ -757,6 +757,7 @@
       const experiencePerHour = summary().experiencePerHour;
       if (preview && typeof preview === "object") {
         preview.upgradePreviewVersion = 1;
+        if (profile?.fullProfileKey) preview.profileKey = profile.fullProfileKey;
         preview.nextSkillingSuccessCost = ctx.getLabyrinthStatUpgradeTokenCost(
           ctx.getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, ctx.LABYRINTH_UPGRADE_KEY_SKILLING_SUCCESS)
         );

@@ -730,15 +730,17 @@
         return null;
       }
       const weaponSlots = ["/item_locations/two_hand", "/item_locations/main_hand"];
-      const currentItemsByLocation = useCurrentSetup
+      const resolvedItemsByLocation = useCurrentSetup
         ? new Map(ctx.getCurrentEquippedCombatItems(state).map((item) => [item.locationHrid, item]))
-        : null;
+        : typeof ctx.resolveLoadoutWearableMap === "function"
+          ? ctx.resolveLoadoutWearableMap(state, loadout, ctx.buildMaxEnhancementByItem?.(state))
+          : null;
       const wearableMap = loadout?.wearableMap || {};
       let styleHrid = "";
       let damageTypeHrid = "";
       for (const slotKey of weaponSlots) {
-        const entry = useCurrentSetup
-          ? currentItemsByLocation.get(slotKey) || null
+        const entry = resolvedItemsByLocation
+          ? resolvedItemsByLocation.get(slotKey) || null
           : ctx.parseWearableReference(wearableMap[slotKey]);
         if (!entry || !entry.itemHrid) {
           continue;

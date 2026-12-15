@@ -384,3 +384,36 @@ test("getRoomEvaluations 只读返回本层每格 {p, t_s, t_f, σ, queueable}�
   assert.equal(Object.keys(f.ctx.getRoomEvaluations(JSON.stringify(["a", "run1", 2]))).length, 0);
   assert.ok(f.ctx.getRoomEvaluations(floorKey)["0,0"]);
 });
+
+test("生活属性指纹变化后旧缓存被标记过期并触发补算，匹配新指纹后正常复用", () => {
+  const f = fixture();
+  let currentSkillKey = "milking|v1";
+  f.ctx.getLatestSkillProfileKey = (hrid) => (hrid === "/skills/milking" ? currentSkillKey : "");
+  f.state.characterLabyrinth.roomData[0][0] = {
+    roomType: "skilling",
+    skillHrid: "/skills/milking",
+    recommendedLevel: 120
+  };
+  f.ctx.syncRoomResultScope(f.state);
+  f.ctx.setCellSkillingPreview(f.cells[0], {
+    type: "skilling",
+    skillId: "milking",
+    upgradePreviewVersion: 1,
+    profileKey: "milking|v1"
+  });
+  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 180 }, f.cells[0]);
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+
+  currentSkillKey = "milking|v2";
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
+  assert.ok(f.ctx.getNewCalculableRoomKeys(f.state).includes("0,0"));
+
+  f.ctx.setCellSkillingPreview(f.cells[0], {
+    type: "skilling",
+    skillId: "milking",
+    upgradePreviewVersion: 1,
+    profileKey: "milking|v2"
+  });
+  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.72, expectedSecondsPerClear: 120 }, f.cells[0]);
+  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+});

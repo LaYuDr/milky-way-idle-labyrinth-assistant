@@ -402,6 +402,10 @@
       };
     };
 
+    ctx.getLatestSkillProfileKey = function getLatestSkillProfileKey(skillHrid) {
+      return skillHrid ? lastSkillKeys.get(String(skillHrid)) || "" : "";
+    };
+
     ctx.getLatestCombatProfileHash = function getLatestCombatProfileHash(monsterHrid) {
       return monsterHrid ? lastCombatKeys.get(String(monsterHrid)) || "" : "";
     };
