@@ -17,9 +17,13 @@
   root.MwiLabyrinthGameTiming = Object.freeze({ parse });
   root.MwiLabyrinthCalculatorModules["game-timing"] = (ctx) => {
     let loading = null;
+    let nextRetryAt = 0;
+    let failureCount = 0;
     ctx.gameTravelTiming = null;
     ctx.loadGameTravelTiming = () => {
+      if (ctx.gameTravelTiming) return Promise.resolve(ctx.gameTravelTiming);
       if (loading) return loading;
+      if (Date.now() < nextRetryAt) return Promise.resolve(null);
       const script = [...document.querySelectorAll("script[src]")].find((node) => {
         try {
           const url = new URL(node.src, ctx.window.location.href);
@@ -31,7 +35,7 @@
         }
       });
       if (!script) return Promise.resolve(null);
-      loading = (async () => {
+      const request = (async () => {
         const controller = new AbortController();
         const timer = ctx.setTimeout(() => controller.abort(), 10000);
         try {
@@ -40,20 +44,35 @@
             cache: "force-cache",
             signal: controller.signal
           });
-          if (!response.ok) return null;
+          if (!response.ok) {
+            failureCount = Math.min(failureCount + 1, 5);
+            nextRetryAt = Date.now() + Math.min(60000, 2000 * 2 ** (failureCount - 1));
+            return null;
+          }
           const timing = parse(await response.text());
-          if (!ctx.destroyed) {
-            ctx.gameTravelTiming = timing;
-            ctx.lastLiveActionRateToken = "";
+          if (timing) {
+            failureCount = 0;
+            nextRetryAt = 0;
+            if (!ctx.destroyed) {
+              ctx.gameTravelTiming = timing;
+              ctx.lastLiveActionRateToken = "";
+            }
+          } else {
+            failureCount = Math.min(failureCount + 1, 5);
+            nextRetryAt = Date.now() + Math.min(60000, 2000 * 2 ** (failureCount - 1));
           }
           return timing;
         } catch {
+          failureCount = Math.min(failureCount + 1, 5);
+          nextRetryAt = Date.now() + Math.min(60000, 2000 * 2 ** (failureCount - 1));
           return null;
         } finally {
           ctx.clearTimeout(timer);
+          if (loading === request && !ctx.gameTravelTiming) loading = null;
         }
       })();
-      return loading;
+      loading = request;
+      return request;
     };
   };
 })(globalThis);

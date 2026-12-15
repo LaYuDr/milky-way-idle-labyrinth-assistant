@@ -197,9 +197,13 @@
       });
     }
 
-    function sanitizeInputRecord(key, raw) {
+    function sanitizeInputRecord(key, raw, { copyBuffer = true } = {}) {
       if (!key || typeof key !== "string" || !raw || typeof raw !== "object") return null;
-      const buffer = toArrayBuffer(raw.buffer);
+      const buffer = copyBuffer
+        ? toArrayBuffer(raw.buffer)
+        : isArrayBuffer(raw.buffer)
+          ? raw.buffer
+          : toArrayBuffer(raw.buffer);
       if (!buffer) return null;
       const maxLevel = Math.floor(Number(raw.maxLevel) || 0);
       if (!Number.isSafeInteger(maxLevel) || maxLevel < 1 || buffer.byteLength !== maxLevel * STRIDE_BYTES) {
@@ -319,7 +323,11 @@
       if (isUnavailable()) return activeFlush || Promise.resolve(null);
       if (!dirtyWrites.size && !touchedKeys.size) return activeFlush || Promise.resolve(true);
 
-      const records = [...dirtyWrites.values()];
+      const records = [];
+      for (const rec of dirtyWrites.values()) {
+        const cloned = toArrayBuffer(rec.buffer);
+        if (cloned) records.push({ ...rec, buffer: cloned });
+      }
       for (const rec of records) touchedKeys.delete(rec.key);
       const touches = [...touchedKeys.entries()];
       dirtyWrites.clear();
@@ -369,7 +377,7 @@
       },
       schedulePut(key, raw) {
         if (closed) return false;
-        const record = sanitizeInputRecord(key, raw);
+        const record = sanitizeInputRecord(key, raw, { copyBuffer: false });
         if (!record || record.bytes > maxBytes) return false;
         dirtyWrites.set(key, record);
         touchedKeys.delete(key);

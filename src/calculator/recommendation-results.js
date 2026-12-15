@@ -7,6 +7,10 @@
       JSON.parse(raw, (_key, v) => (v?.mwiLabInfinity === true && Object.keys(v).length === 1 ? Infinity : v));
     let owner = null,
       lastSaved = "",
+      lastSavedOwner = null,
+      lastSavedBasis = "",
+      lastSavedVisible = null,
+      lastSavedPairs = null,
       visible = true;
     ctx.recommendationStorageError = false;
     function valid(entry) {
@@ -30,6 +34,7 @@
       if (owner !== identity) {
         owner = identity;
         lastSaved = "";
+        lastSavedPairs = null;
         visible = true;
         ctx.automationRecommendByRoomTypeKey.clear();
         ctx.automationRecommendSignatureByRoomTypeKey.clear();
@@ -63,17 +68,49 @@
     };
     ctx.persistRecommendations = () => {
       if (!owner || owner !== ctx.storageIdentity() || ctx.destroyed) return;
+      const map = ctx.automationRecommendByRoomTypeKey;
+      if (
+        !ctx.recommendationStorageError &&
+        lastSavedPairs &&
+        lastSavedOwner === owner &&
+        lastSavedBasis === ctx.automationRecommendBasis &&
+        lastSavedVisible === visible &&
+        map.size === lastSavedPairs.length
+      ) {
+        let same = true;
+        let idx = 0;
+        for (const [k, v] of map) {
+          const prev = lastSavedPairs[idx++];
+          if (!prev || prev[0] !== k || prev[1] !== v) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return;
+      }
       try {
-        const entries = [...ctx.automationRecommendByRoomTypeKey].filter(valid);
+        const entries = [...map].filter(valid);
         const raw = encode({ schema: 1, owner, basis: ctx.automationRecommendBasis, visible, entries });
-        if (raw === lastSaved) return;
+        if (raw === lastSaved) {
+          lastSavedOwner = owner;
+          lastSavedBasis = ctx.automationRecommendBasis;
+          lastSavedVisible = visible;
+          lastSavedPairs = [...map.entries()];
+          return;
+        }
         if (raw.length > 1000000) {
           ctx.recommendationStorageError = true;
           return;
         }
         ctx.storage.setItem(storageKey, raw);
         ctx.recommendationStorageError = ctx.storage.getItem(storageKey) !== raw;
-        if (!ctx.recommendationStorageError) lastSaved = raw;
+        if (!ctx.recommendationStorageError) {
+          lastSaved = raw;
+          lastSavedOwner = owner;
+          lastSavedBasis = ctx.automationRecommendBasis;
+          lastSavedVisible = visible;
+          lastSavedPairs = [...map.entries()];
+        }
       } catch {
         ctx.recommendationStorageError = true;
       }

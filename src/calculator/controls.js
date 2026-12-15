@@ -23,12 +23,17 @@
         if (distributionLabel) {
           distributionLabel.textContent = ctx.t("roomDistribution");
         }
+        const restartLabel = root.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} span`);
+        if (restartLabel) {
+          restartLabel.textContent = ctx.t("restartAdvice");
+        }
         const text = root.querySelector(`.${ctx.CONTROL_CLASS}__text`);
         if (text && !String(text.textContent || "").trim()) {
           text.textContent = ctx.t("pending");
         }
         ctx.bindControlPanelInteractions(root);
         ctx.syncRoomDistributionToggleState();
+        ctx.syncRestartAdviceToggleState?.();
         ctx.refreshRoomLogPanelIfVisible();
         return root;
       }
@@ -43,6 +48,10 @@
   <input type="checkbox" />
   <span>${ctx.t("roomDistribution")}</span>
 </label>
+<label class="${ctx.CONTROL_RESTART_TOGGLE_CLASS}">
+  <input type="checkbox" />
+  <span>${ctx.t("restartAdvice")}</span>
+</label>
 <div class="${ctx.CONTROL_CLASS}__settings">
   <span class="${ctx.CONTROL_CLASS}__settings-label">${ctx.t("combatTrials")}</span>
   <input type="number" class="${ctx.CONTROL_CLASS}__settings-input" min="${ctx.MIN_COMBAT_SIM_TRIALS}" max="${ctx.MAX_COMBAT_SIM_TRIALS}" step="1" value="${ctx.DEFAULT_COMBAT_SIM_TRIALS}" inputmode="numeric" />
@@ -55,6 +64,7 @@
 `;
       ctx.bindControlPanelInteractions(root);
       ctx.syncRoomDistributionToggleState();
+      ctx.syncRestartAdviceToggleState?.();
       ctx.refreshRoomLogPanelIfVisible();
       return root;
     };
@@ -115,6 +125,22 @@
               event.stopImmediatePropagation();
             }
             ctx.setRoomDistributionEnabled(distributionCheckbox.checked);
+          },
+          true
+        );
+      }
+
+      const restartCheckbox = root.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input[type="checkbox"]`);
+      if (restartCheckbox) {
+        restartCheckbox.checked = Boolean(ctx.restartAdviceEnabled);
+        ctx.listen(
+          restartCheckbox,
+          "change",
+          (event) => {
+            if (event && typeof event.stopImmediatePropagation === "function") {
+              event.stopImmediatePropagation();
+            }
+            ctx.setRestartAdviceEnabled?.(restartCheckbox.checked);
           },
           true
         );

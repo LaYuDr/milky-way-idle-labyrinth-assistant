@@ -30,7 +30,12 @@
       x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
       return ((x ^ (x >>> 16)) >>> 0).toString(16).padStart(8, "0");
     };
-    return mix(h1 ^ h3) + mix(h2 ^ h4) + mix(h3 ^ h1) + mix(h4 ^ h2);
+    return (
+      mix(h1 ^ h3) +
+      mix(h2 ^ h4) +
+      mix(Math.imul(h3, 0x9e3779b1) ^ (h1 >>> 16)) +
+      mix(Math.imul(h4, 0x85ebca6b) ^ (h2 >>> 16))
+    );
   }
 
   root.MwiLabyrinthCalculatorModules["profile-fingerprint"] = function (ctx) {
@@ -240,6 +245,12 @@
         .map(([k]) => k)
         .sort();
       const crates = (Array.isArray(mazeCrateItemHrids) ? mazeCrateItemHrids : []).filter(Boolean).map(String).sort();
+      const rawComm =
+        playerDto.communityBuffs && typeof playerDto.communityBuffs === "object" ? playerDto.communityBuffs : null;
+      const communityBuffs = [
+        Boolean(rawComm?.mooPass),
+        Math.min(20, Math.max(0, Math.round(Number(rawComm?.comExp) || 0)))
+      ];
 
       return {
         levels: [
@@ -257,6 +268,7 @@
         achievements,
         labyrinthUpgrades: sortNonZeroMap(playerDto.labyrinthUpgrades),
         guildBuffs: sortNonZeroMap(playerDto.guildBuffs),
+        communityBuffs,
         crates,
         debuffOnLevelGap: Number(playerDto.debuffOnLevelGap) || 0
       };

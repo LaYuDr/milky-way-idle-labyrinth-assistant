@@ -529,6 +529,11 @@
       const houseRooms = ctx.buildHouseRoomLevelMap(state);
       const achievements = ctx.buildAchievementCompletionMap(state);
 
+      const communityBuffs =
+        typeof ctx.getActiveCombatCommunityBuffs === "function"
+          ? ctx.getActiveCombatCommunityBuffs(state)
+          : { mooPass: false, comExp: 0 };
+
       const playerDto = {
         hrid: "player1",
         staminaLevel: ctx.positiveNumber(levels.stamina, 1),
@@ -546,6 +551,7 @@
         achievements,
         labyrinthUpgrades: ctx.buildSimulatorLabyrinthUpgrades(ctx.resolveLabyrinthUpgradeLevels(options)),
         guildBuffs: ctx.getActiveGuildCombatShrineLevels(state),
+        communityBuffs,
         debuffOnLevelGap: 0
       };
 

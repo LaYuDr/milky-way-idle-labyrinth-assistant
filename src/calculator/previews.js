@@ -699,6 +699,22 @@
         totalThreat: ctx.positiveNumber(details.totalThreat, 100),
         rewardPreview,
         failureReason: String(result?.combatMeta?.failureReason || ""),
+        liveCombatBaseline:
+          result?.combatMeta &&
+          Number.isFinite(Number(result.combatMeta.trials)) &&
+          Number(result.combatMeta.trials) > 0
+            ? {
+                trials: result.combatMeta.trials,
+                successes: result.combatMeta.successes,
+                failedByDeath: result.combatMeta.failedByDeath,
+                failedByTimeout: result.combatMeta.failedByTimeout,
+                totalSpentSeconds: result.combatMeta.totalSpentSeconds,
+                minElapsedSeconds: result.combatMeta.minElapsedSeconds,
+                maxElapsedSeconds: result.combatMeta.maxElapsedSeconds,
+                durationM2SecondsSquared: result.combatMeta.durationM2SecondsSquared,
+                durationSuccessComomentSeconds: result.combatMeta.durationSuccessComomentSeconds
+              }
+            : null,
         combatModelSignature: result?.combatMeta?.modelSignature || null,
         profileHash: String(result?.combatMeta?.profileHash || ""),
         roomKey: String(result?.combatMeta?.roomKey || ""),

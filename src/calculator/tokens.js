@@ -14,9 +14,14 @@
       catalogKey = "",
       catalogRevision = 0,
       domRevision = 0,
+      lastCatalogDomRevision = -1,
+      lastCatalogOwner = "",
+      lastCatalogInit = null,
+      lastCatalogLang = "",
+      lastCatalogInfoKey = "",
       catalogHost = null,
       catalogObserver = null,
-      renderScheduled = false;
+      renderFrame = null;
 
     const identity = (state) => String(state?.character?.id ?? state?.characterId ?? "");
     function session(owner) {
@@ -74,12 +79,15 @@
     }
 
     function scheduleRender() {
-      if (renderScheduled || ctx.destroyed) return;
-      renderScheduled = true;
-      Promise.resolve().then(() => {
-        renderScheduled = false;
+      if (renderFrame !== null || ctx.destroyed) return;
+      const run = () => {
+        renderFrame = null;
         if (!ctx.destroyed && !document.hidden) render();
-      });
+      };
+      renderFrame =
+        typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? window.requestAnimationFrame(run)
+          : ctx.setTimeout(run, 16);
     }
 
     const handleHostMutations = (records) => {
@@ -131,7 +139,7 @@
             subtree: true,
             characterData: true,
             attributes: true,
-            attributeFilter: ["href", "xlink:href", "src", "hidden", "style", "class"]
+            attributeFilter: ["href", "xlink:href", "src", "hidden", "class"]
           });
         }
       }
@@ -145,23 +153,39 @@
       if (!currentOwner || !view.isVisible()) return;
       const s = session(currentOwner);
       const init = ctx.getInitClientData?.();
-      const nativeNames = readNativeItemNames(init);
-      const shop = init?.labyrinthShopItemDetailMap;
-      const nextCatalogKey = JSON.stringify([
-        currentOwner,
-        document.documentElement.lang,
-        [...nativeNames.entries()],
-        M.definitions.map((entry) => currentState?.characterInfo?.[entry[2]]),
-        typeof shop?.values === "function" ? [...shop.values()] : shop
-      ]);
-      if (nextCatalogKey !== catalogKey) {
-        catalogKey = nextCatalogKey;
-        const nameOf = (id) =>
-          nativeNames.get(id) ||
-          ctx.getItemDetailByHrid?.(currentState, init, id)?.name ||
-          id.split("/").at(-1).replaceAll("_", " ");
-        catalogCache = M.catalog(currentState, init, nameOf);
-        catalogRevision++;
+      const lang = document.documentElement.lang || "";
+      const infoKey = M.definitions.map((entry) => currentState?.characterInfo?.[entry[2]] ?? "").join("|");
+      const catalogDirty =
+        !catalogCache ||
+        domRevision !== lastCatalogDomRevision ||
+        currentOwner !== lastCatalogOwner ||
+        init !== lastCatalogInit ||
+        lang !== lastCatalogLang ||
+        infoKey !== lastCatalogInfoKey;
+      if (catalogDirty) {
+        lastCatalogDomRevision = domRevision;
+        lastCatalogOwner = currentOwner;
+        lastCatalogInit = init;
+        lastCatalogLang = lang;
+        lastCatalogInfoKey = infoKey;
+        const nativeNames = readNativeItemNames(init);
+        const shop = init?.labyrinthShopItemDetailMap;
+        const nextCatalogKey = JSON.stringify([
+          currentOwner,
+          lang,
+          [...nativeNames.entries()],
+          infoKey,
+          typeof shop?.values === "function" ? [...shop.values()] : shop
+        ]);
+        if (nextCatalogKey !== catalogKey) {
+          catalogKey = nextCatalogKey;
+          const nameOf = (id) =>
+            nativeNames.get(id) ||
+            ctx.getItemDetailByHrid?.(currentState, init, id)?.name ||
+            id.split("/").at(-1).replaceAll("_", " ");
+          catalogCache = M.catalog(currentState, init, nameOf);
+          catalogRevision++;
+        }
       }
       const snapshot = M.observation(currentState);
       const data = {
@@ -344,6 +368,12 @@
     };
 
     ctx.stopTokens = () => {
+      if (renderFrame !== null) {
+        if (typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function")
+          window.cancelAnimationFrame(renderFrame);
+        else ctx.clearTimeout(renderFrame);
+        renderFrame = null;
+      }
       catalogObserver?.disconnect();
       catalogHost = null;
       view?.destroy();

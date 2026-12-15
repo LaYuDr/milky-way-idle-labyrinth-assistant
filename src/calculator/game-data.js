@@ -204,6 +204,19 @@
       );
     };
 
+    let cachedGamePage = null;
+    let cachedGamePageFiberKey = "";
+    let cachedInitClientDataCheckedAt = 0;
+    const INIT_CLIENT_DATA_TTL_MS = 5000;
+
+    if (typeof ctx.window?.addEventListener === "function" && typeof ctx.listen === "function") {
+      ctx.listen(ctx.window, "storage", (event) => {
+        if (!event || !event.key || event.key === "initClientData") {
+          cachedInitClientDataCheckedAt = 0;
+        }
+      });
+    }
+
     ctx.findGameStateFromFiber = function findGameStateFromFiber(rootFiber) {
       if (!rootFiber || typeof rootFiber !== "object") {
         return null;
@@ -211,8 +224,8 @@
       const queue = [rootFiber];
       const visited = new Set();
       let steps = 0;
-      while (queue.length > 0 && steps < 20000) {
-        const fiber = queue.shift();
+      for (let head = 0; head < queue.length && steps < 20000; head++) {
+        const fiber = queue[head];
         if (!fiber || typeof fiber !== "object" || visited.has(fiber)) {
           continue;
         }
@@ -235,9 +248,18 @@
     };
 
     ctx.getGameState = function getGameState() {
-      const gamePage = document.querySelector('[class^="GamePage"]');
+      let gamePage = cachedGamePage && cachedGamePage.isConnected ? cachedGamePage : null;
+      if (!gamePage) {
+        gamePage = document.querySelector('[class^="GamePage"]');
+        cachedGamePage = gamePage || null;
+        cachedGamePageFiberKey = "";
+      }
       if (gamePage) {
-        const reactKey = Object.keys(gamePage).find((key) => key.startsWith("__reactFiber$"));
+        let reactKey = cachedGamePageFiberKey;
+        if (!reactKey || !(reactKey in gamePage)) {
+          reactKey = Object.keys(gamePage).find((key) => key.startsWith("__reactFiber$")) || "";
+          cachedGamePageFiberKey = reactKey;
+        }
         if (reactKey) {
           const fiberNode = gamePage[reactKey];
           const directState = fiberNode?.return?.stateNode?.state || null;
@@ -259,12 +281,17 @@
     };
 
     ctx.getInitClientData = function getInitClientData() {
+      const now = Date.now();
+      if (ctx.cachedInitClientData && now - cachedInitClientDataCheckedAt < INIT_CLIENT_DATA_TTL_MS) {
+        return ctx.cachedInitClientData;
+      }
       const raw = ctx.storage.getItem("initClientData");
       if (!raw) {
         return null;
       }
 
       if (ctx.cachedInitClientData && ctx.cachedInitClientDataRaw === raw) {
+        cachedInitClientDataCheckedAt = now;
         return ctx.cachedInitClientData;
       }
 
@@ -293,6 +320,7 @@
           if (parsed && typeof parsed === "object") {
             ctx.cachedInitClientData = parsed;
             ctx.cachedInitClientDataRaw = raw;
+            cachedInitClientDataCheckedAt = now;
             return ctx.cachedInitClientData;
           }
         } catch (_error) {
@@ -419,9 +447,6 @@
     ctx.isDoubleProgressBuffApplicable = function isDoubleProgressBuffApplicable(skillId, buffTypeHrid) {
       if (buffTypeHrid === "/buff_types/gathering") {
         return ctx.isGatheringSkillId(skillId);
-      }
-      if (buffTypeHrid === "/buff_types/gourmet") {
-        return ctx.isGourmetSkillId(skillId);
       }
       return false;
     };
@@ -606,6 +631,7 @@
         const fallbackGlobalStateKeys = [
           "communityActionTypeBuffsDict",
           "houseActionTypeBuffsDict",
+          "guildActionTypeBuffsDict",
           "achievementActionTypeBuffsDict",
           "mooPassActionTypeBuffsDict"
         ];
@@ -764,14 +790,112 @@
     };
 
     ctx.getActiveGuildCombatShrineLevels = function getActiveGuildCombatShrineLevels(state) {
+      const noGuild =
+        state?.character &&
+        typeof state.character === "object" &&
+        Object.prototype.hasOwnProperty.call(state.character, "guildId") &&
+        (state.character.guildId === 0 || state.character.guildId === null);
       const activeBuffs = state?.characterGuildBuffDict || {};
-      const readLevel = (hrid) => Math.max(0, Math.floor(ctx.finiteNumber(activeBuffs?.[hrid]?.level, 0)));
+      const buildingDict =
+        state?.guildBuildingLevelDict && typeof state.guildBuildingLevelDict === "object"
+          ? state.guildBuildingLevelDict
+          : state?.guildBuildingLevelMap && typeof state.guildBuildingLevelMap === "object"
+            ? state.guildBuildingLevelMap
+            : null;
+      const readLevel = (hrid, shrineHrid) => {
+        if (noGuild) return 0;
+        const owned = Math.max(0, Math.floor(ctx.finiteNumber(activeBuffs?.[hrid]?.level, 0)));
+        if (!buildingDict) return owned;
+        const cap = Math.max(0, Math.floor(ctx.finiteNumber(buildingDict[shrineHrid], 0)));
+        return Math.min(owned, cap);
+      };
       return {
-        "/guild_buffs/force_combat": readLevel("/guild_buffs/force_combat"),
-        "/guild_buffs/rarity_combat": readLevel("/guild_buffs/rarity_combat"),
-        "/guild_buffs/scholar_combat": readLevel("/guild_buffs/scholar_combat"),
-        "/guild_buffs/spirit_combat": readLevel("/guild_buffs/spirit_combat"),
-        "/guild_buffs/tempo_combat": readLevel("/guild_buffs/tempo_combat")
+        "/guild_buffs/force_combat": readLevel("/guild_buffs/force_combat", "/guild_shrines/force"),
+        "/guild_buffs/rarity_combat": readLevel("/guild_buffs/rarity_combat", "/guild_shrines/rarity"),
+        "/guild_buffs/scholar_combat": readLevel("/guild_buffs/scholar_combat", "/guild_shrines/scholar"),
+        "/guild_buffs/spirit_combat": readLevel("/guild_buffs/spirit_combat", "/guild_shrines/spirit"),
+        "/guild_buffs/tempo_combat": readLevel("/guild_buffs/tempo_combat", "/guild_shrines/tempo")
+      };
+    };
+
+    ctx.getActiveCombatCommunityBuffs = function getActiveCombatCommunityBuffs(state) {
+      let comExp = 0;
+      const recordComExp = (lv) => {
+        const n = Math.round(ctx.finiteNumber(lv, 0));
+        if (n > comExp) comExp = Math.min(20, Math.max(0, n));
+      };
+      const now = Date.now();
+      const rawBuffs = state?.communityBuffs;
+      if (rawBuffs) {
+        const entries = Array.isArray(rawBuffs)
+          ? rawBuffs.map((v) => [v?.hrid || v?.typeHrid || "", v])
+          : ctx.getContainerEntries(rawBuffs);
+        for (const [key, item] of entries) {
+          if (!item) continue;
+          const hrid = String(item?.hrid || item?.communityBuffTypeHrid || item?.typeHrid || key || "");
+          if (hrid !== "/community_buff_types/experience") continue;
+          const exp = item?.expireTime || item?.expiresAt || item?.endTime || null;
+          if (typeof exp === "string" && exp) {
+            const ts = Date.parse(exp);
+            if (Number.isFinite(ts) && ts <= now) continue;
+          }
+          recordComExp(typeof item === "number" ? item : (item?.level ?? item?.currentLevel ?? item?.buffLevel));
+        }
+      }
+      if (
+        comExp === 0 &&
+        state?.communityActionTypeBuffsDict &&
+        typeof state.communityActionTypeBuffsDict === "object"
+      ) {
+        const combatBuffs = state.communityActionTypeBuffsDict["/action_types/combat"];
+        const lists = Array.isArray(combatBuffs)
+          ? [combatBuffs]
+          : Object.values(state.communityActionTypeBuffsDict).filter(Array.isArray);
+        for (const list of lists) {
+          for (const b of list) {
+            if (!b || typeof b !== "object") continue;
+            if (b.uniqueHrid !== "/buff_uniques/experience_community_buff" && b.typeHrid !== "/buff_types/wisdom") {
+              continue;
+            }
+            if (Number(b.level) > 0) {
+              recordComExp(b.level);
+            } else {
+              const boost = ctx.finiteNumber(b.flatBoost, 0) + ctx.finiteNumber(b.ratioBoost, 0);
+              if (boost >= 0.2 - 1e-4) {
+                recordComExp(Math.round((boost - 0.2) / 0.005) + 1);
+              }
+            }
+          }
+        }
+      }
+
+      let mooPass = null;
+      const mpDict = state?.mooPassActionTypeBuffsDict;
+      if (mpDict && typeof mpDict === "object") {
+        const vals = Object.values(mpDict);
+        mooPass = vals.some((list) => Array.isArray(list) && list.length > 0);
+      }
+      if (mooPass === null && Array.isArray(state?.mooPassBuffs)) {
+        mooPass = state.mooPassBuffs.length > 0;
+      }
+      if (mooPass === null) {
+        for (const src of [state?.characterInfo, state?.character, state]) {
+          const exp = src?.mooPassExpireTime || src?.mooPassExpiresAt;
+          if (typeof exp === "string" && exp) {
+            const ts = Date.parse(exp);
+            if (Number.isFinite(ts)) {
+              mooPass = ts > now;
+              break;
+            }
+          } else if (typeof src?.hasMooPass === "boolean") {
+            mooPass = src.hasMooPass;
+            break;
+          }
+        }
+      }
+      return {
+        mooPass: Boolean(mooPass),
+        comExp
       };
     };
 

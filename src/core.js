@@ -29,7 +29,8 @@
     if (!normalized[0].visited) throw new Error("尚未确认入口状态");
     return { size, cells: normalized };
   }
-  const bit = (i) => 1n << BigInt(i);
+  const BITS = Array.from({ length: 400 }, (_, i) => 1n << BigInt(i));
+  const bit = (i) => (i < BITS.length ? BITS[i] : 1n << BigInt(i));
   function count(mask) {
     let n = 0;
     while (mask) {
@@ -39,17 +40,62 @@
     return n;
   }
   function distances(adj, costs, source, reverse = false) {
-    const d = Array(adj.length).fill(Infinity),
-      queue = Array.isArray(source) ? [...source] : [source];
-    for (const id of queue) d[id] = 0;
-    while (queue.length) {
-      const u = queue.shift();
+    const n = adj.length;
+    const d = Array(n).fill(Infinity);
+    const starts = Array.isArray(source) ? source : [source];
+    const heapDist = [];
+    const heapNode = [];
+    const push = (dist, node) => {
+      let i = heapDist.length;
+      heapDist.push(dist);
+      heapNode.push(node);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapDist[p] <= dist) break;
+        heapDist[i] = heapDist[p];
+        heapNode[i] = heapNode[p];
+        i = p;
+      }
+      heapDist[i] = dist;
+      heapNode[i] = node;
+    };
+    const pop = () => {
+      const topNode = heapNode[0];
+      const topDist = heapDist[0];
+      const lastDist = heapDist.pop();
+      const lastNode = heapNode.pop();
+      const len = heapDist.length;
+      if (len > 0) {
+        let i = 0;
+        const half = len >> 1;
+        while (i < half) {
+          let c = (i << 1) + 1;
+          const r = c + 1;
+          if (r < len && heapDist[r] < heapDist[c]) c = r;
+          if (lastDist <= heapDist[c]) break;
+          heapDist[i] = heapDist[c];
+          heapNode[i] = heapNode[c];
+          i = c;
+        }
+        heapDist[i] = lastDist;
+        heapNode[i] = lastNode;
+      }
+      return [topDist, topNode];
+    };
+    for (const id of starts) {
+      if (d[id] > 0) {
+        d[id] = 0;
+        push(0, id);
+      }
+    }
+    while (heapDist.length) {
+      const [du, u] = pop();
+      if (du > d[u]) continue;
       for (const v of adj[u]) {
-        const w = reverse ? costs[u] : costs[v];
-        if (d[v] > d[u] + w) {
-          d[v] = d[u] + w;
-          if (w === 0) queue.unshift(v);
-          else queue.push(v);
+        const nd = du + (reverse ? costs[u] : costs[v]);
+        if (nd < d[v]) {
+          d[v] = nd;
+          push(nd, v);
         }
       }
     }
@@ -277,7 +323,9 @@
     }
     // A previous suffix may win ties, but never override connectivity, cost or better coverage.
     seed(options.preferredPath);
-    function visit(u, path, mask, opportunity) {
+    const inPath = new Uint8Array(g.nodes.length);
+    const dfsPath = [];
+    function visit(u, mask, opportunity) {
       if (states >= maxStates) {
         complete = false;
         return;
@@ -286,19 +334,30 @@
       const combined = mask | masks[u];
       const potential = opportunity | opportunities[u];
       if (u === end) {
-        consider(path, combined, potential);
+        consider(dfsPath, combined, potential);
         return;
       }
-      const candidates = next[u]
-        .filter((v) => !path.includes(v))
-        .sort(
+      const rawNext = next[u];
+      const candidates = [];
+      for (let i = 0; i < rawNext.length; i++) {
+        const v = rawNext[i];
+        if (!inPath[v]) candidates.push(v);
+      }
+      if (candidates.length > 1) {
+        candidates.sort(
           (a, b) =>
             count(opportunities[b] & ~potential) - count(opportunities[a] & ~potential) ||
             count(masks[b] & ~combined) - count(masks[a] & ~combined) ||
             a - b
         );
-      for (const v of candidates) {
-        visit(v, [...path, v], combined, potential);
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        const v = candidates[i];
+        inPath[v] = 1;
+        dfsPath.push(v);
+        visit(v, combined, potential);
+        dfsPath.pop();
+        inPath[v] = 0;
         if (!complete) break;
       }
     }
@@ -331,14 +390,20 @@
           }
     }
     for (const start of starts) {
-      if (to[start] === cost) visit(start, [start], baseline.direct, baseline.opportunity);
+      if (to[start] === cost) {
+        inPath[start] = 1;
+        dfsPath.push(start);
+        visit(start, baseline.direct, baseline.opportunity);
+        dfsPath.pop();
+        inPath[start] = 0;
+      }
     }
     // A bounded exploration still always returns a minimum-cost route.
     if (!best) {
       const queue = starts.filter((id) => to[id] === cost).map((id) => [id]),
         seen = new Set(queue.map(([id]) => id));
-      while (queue.length) {
-        const p = queue.shift(),
+      for (let head = 0; head < queue.length; head++) {
+        const p = queue[head],
           u = p.at(-1);
         if (u === end) {
           best = p;
@@ -408,5 +473,5 @@
     treasures.sort((a, b) => a.cost - b.cost || a.target - b.target);
     return { main, treasures, breakthrough, forceStatus };
   }
-  return { neighbors, normalize, plan, scoreRoute };
+  return { neighbors, normalize, plan, scoreRoute, planningOrigins };
 });

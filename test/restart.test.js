@@ -65,5 +65,9 @@ test("最后动作后使用实际剩余等待，临近结束应等待自然重�
   assert.equal(model.evaluate(0, 0, 1).saving, -1);
   assert.equal(model.evaluate(0, 0, 11), null);
   assert.equal(model.evaluate(0, 5, 1).decision, "done");
+  assert.equal(model.evaluate(0, 5, 1).commitSeconds, 0);
+  const mid = model.evaluate(3, 1);
+  assert.ok(Number.isFinite(mid.commitSeconds) && mid.commitSeconds >= mid.continueSeconds - 1e-9);
+  assert.ok(Math.abs(mid.commitSaving - (mid.commitSeconds - mid.restartSeconds)) < 1e-9);
   assert.equal(solve({ kind: "unknown", goal: 5, success: 0.7, double: 0.2, interval: 11 }), null);
 });

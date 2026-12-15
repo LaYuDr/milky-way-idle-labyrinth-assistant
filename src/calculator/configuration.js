@@ -17,19 +17,11 @@
     };
 
     ctx.getUiLanguage = function getUiLanguage() {
-      try {
-        const fromStorage = ctx.normalizeUiLanguage(ctx.storage.getItem(ctx.UI_LANGUAGE_STORAGE_KEY));
-        if (fromStorage) {
-          return fromStorage;
-        }
-      } catch (_error) {
-        // Ignore storage read errors.
-      }
       return ctx.UI_LANGUAGE_ZH;
     };
 
     ctx.isChineseUi = function isChineseUi() {
-      return ctx.getUiLanguage() === ctx.UI_LANGUAGE_ZH;
+      return true;
     };
 
     ctx.t = function t(key, vars) {
@@ -67,6 +59,7 @@
       } catch (_error) {
         // The current calculation can still use the normalized value.
       }
+      ctx.combatSimTrialsRevision = (ctx.combatSimTrialsRevision || 0) + 1;
       return normalized;
     }
 
@@ -362,6 +355,12 @@
 
     ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS = "mwi-labyrinth-calc-clear-rate-control__distribution-toggle";
 
+    ctx.CONTROL_RESTART_TOGGLE_CLASS = "mwi-labyrinth-calc-clear-rate-control__restart-toggle";
+
+    ctx.RESTART_ADVICE_STORAGE_KEY = "mwi-labyrinth:restart-advice-enabled:v1";
+
+    ctx.RESTART_OPERATION_DELAY_SECONDS = 2;
+
     ctx.CONTROL_DISTRIBUTION_STEP_CLASS = "mwi-labyrinth-calc-clear-rate-control__distribution-step";
 
     ctx.CONTROL_DISTRIBUTION_STEP_INPUT_CLASS = "mwi-labyrinth-calc-clear-rate-control__distribution-step-input";
@@ -406,7 +405,7 @@
 
     ctx.CONTROL_SCHEMA_ATTR = "data-mwi-labyrinth-calc-labyrinth-calc-clear-schema";
 
-    ctx.CONTROL_SCHEMA_VERSION = "7";
+    ctx.CONTROL_SCHEMA_VERSION = "8";
 
     ctx.CONTROL_BOUND_FLAG = "__mwiLabyrinthCalcControlBound";
 
@@ -725,6 +724,7 @@
         roomLogClear: "Clear",
         roomLogClose: "Close",
         roomDistribution: "Win Rate Distribution",
+        restartAdvice: "Live Restart Advice",
         roomDistributionStep: "Bin Width",
         roomDistributionTitleFmt: "Win rates · Floor {floor}",
         roomDistributionWaiting: "Waiting for Calculate Labyrinth",
@@ -865,6 +865,7 @@
         roomLogClear: "清空",
         roomLogClose: "关闭",
         roomDistribution: "胜率分布",
+        restartAdvice: "实时重开建议",
         roomDistributionStep: "分档",
         roomDistributionTitleFmt: "胜率分布 · {floor} 层",
         roomDistributionWaiting: "点击“计算迷宫”生成分布",

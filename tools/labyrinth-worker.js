@@ -1202,6 +1202,29 @@
     };
   }
 
+  function resolveCommunityWisdom(communityBuffs) {
+    const src = communityBuffs && typeof communityBuffs === "object" ? communityBuffs : null;
+    if (!src) return 0;
+    let total = src.mooPass ? 0.05 : 0;
+    let comExp = 0;
+    if (src.experience && typeof src.experience === "object") {
+      const lv = Number(src.experience.level ?? 0);
+      if (src.experience.enabled !== false && Number.isFinite(lv) && lv > 0) {
+        comExp = Math.min(20, Math.max(1, Math.round(lv)));
+      }
+    } else if (Array.isArray(src.buffs)) {
+      const hit = src.buffs.find((b) => b?.hrid === "/community_buff_types/experience");
+      const lv = Number(hit?.level ?? 0);
+      if (Number.isFinite(lv) && lv > 0) comExp = Math.min(20, Math.max(1, Math.round(lv)));
+    } else {
+      const lv = Number(src.comExp ?? 0);
+      const enabled = src.comExpEnabled !== undefined ? Boolean(src.comExpEnabled) : lv > 0;
+      if (enabled && Number.isFinite(lv) && lv > 0) comExp = Math.min(20, Math.max(1, Math.round(lv)));
+    }
+    if (comExp > 0) total += 0.2 + 0.005 * (comExp - 1);
+    return total;
+  }
+
   function computeXpContext(playerDto, cand, crates, shopUpgrades) {
     let coffeeHrid = "";
     if (Array.isArray(crates)) {
@@ -1214,7 +1237,7 @@
     const coffeeWisdom = LABYRINTH_COFFEE_CRATE_SPECS[coffeeHrid]?.wisdom || 0;
     const expSpec = COMBAT_LABYRINTH_SHOP_UPGRADES[4];
     const expShopLv = readShopUpgradeLevel(shopUpgrades, expSpec);
-    let wisdom = coffeeWisdom + expShopLv * expSpec.perLevel;
+    let wisdom = coffeeWisdom + expShopLv * expSpec.perLevel + resolveCommunityWisdom(playerDto?.communityBuffs);
 
     const addWisdom = (buffs, level) => {
       if (!(level > 0)) return;

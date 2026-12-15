@@ -73,6 +73,13 @@
     }
     const fresh = (low + high) / 2,
       values = table(fresh, true);
+    const commit = [new Float64Array(goal + 1).fill(tail + retry + fresh)];
+    commit[0][goal] = 0;
+    for (let n = 1; n <= count; n++) {
+      const row = new Float64Array(goal + 1);
+      for (let x = 0; x < goal; x++) row[x] = interval + sums(commit[n - 1], x);
+      commit.push(row);
+    }
     const result = {
       fresh,
       baseline,
@@ -94,13 +101,24 @@
         )
           return null;
         if (x === goal)
-          return { decision: "done", saving: 0, continueSeconds: 0, restartSeconds: restart + fresh, chance: 1 };
+          return {
+            decision: "done",
+            saving: 0,
+            commitSaving: 0,
+            continueSeconds: 0,
+            commitSeconds: 0,
+            restartSeconds: restart + fresh,
+            chance: 1
+          };
         const keep = n === 0 ? wait + retry + fresh : wait + sums(values[n - 1], x);
+        const commitSeconds = n === 0 ? wait + retry + fresh : wait + sums(commit[n - 1], x);
         const reset = restart + fresh;
         return {
           decision: keep > reset + 1e-7 ? "restart" : "continue",
           saving: keep - reset,
+          commitSaving: commitSeconds - reset,
           continueSeconds: keep,
+          commitSeconds,
           restartSeconds: reset,
           chance: probability[n][x]
         };

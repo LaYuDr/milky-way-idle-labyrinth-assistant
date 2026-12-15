@@ -19,9 +19,29 @@
     const curveStore = storeMod?.create({ indexedDB: ctx.window?.indexedDB }) || null;
     const combatCurves = new Map(); // curveKey -> CurveEntry
     const hydratingCurves = new Map(); // curveKey -> Promise<CurveEntry>
-    const inFlightLevels = new Map(); // `${curveKey}:${level}:${targetTrials}` -> Promise<stats>
+    const inFlightLevels = new Map(); // `${curveKey}:${level}` -> Promise<void>
     const upgradeImpactCache = new Map(); // upgradeCacheKey -> { upgradeImpact, failedUpgrades }
     const upgradeInFlight = new Map(); // upgradeCacheKey -> Promise
+
+    async function acquireLevelLocks(entryKey, levels) {
+      const unique = [...new Set(levels)].sort((a, b) => a - b);
+      while (unique.some((lv) => inFlightLevels.has(`${entryKey}:${lv}`))) {
+        const blocker = unique.find((lv) => inFlightLevels.has(`${entryKey}:${lv}`));
+        await inFlightLevels.get(`${entryKey}:${blocker}`);
+        if (ctx.destroyed) return null;
+      }
+      let releaseGate;
+      const gate = new Promise((resolve) => {
+        releaseGate = resolve;
+      });
+      for (const lv of unique) inFlightLevels.set(`${entryKey}:${lv}`, gate);
+      return () => {
+        for (const lv of unique) {
+          if (inFlightLevels.get(`${entryKey}:${lv}`) === gate) inFlightLevels.delete(`${entryKey}:${lv}`);
+        }
+        releaseGate();
+      };
+    }
 
     let backgroundRunId = 0;
     let backgroundRunning = false;
@@ -143,9 +163,12 @@
       return entry;
     }
 
-    function persistCurveEntry(entry) {
+    function persistCurveEntry(entry, { throttleMs = 0 } = {}) {
       if (!curveStore || !entry?.key || !entry.characterId) return;
-      entry.updatedAt = Date.now();
+      const now = Date.now();
+      if (throttleMs > 0 && entry._lastPersistAt && now - entry._lastPersistAt < throttleMs) return;
+      entry._lastPersistAt = now;
+      entry.updatedAt = now;
       entry.completedLevels = countCompletedLevels(entry.view, entry.maxLevel);
       curveStore.schedulePut(entry.key, {
         characterId: entry.characterId,
@@ -374,20 +397,20 @@
       const existingTrials = existing ? existing.trials : 0;
       if (existingTrials > 0) progressTracker?.add(existingTrials);
 
-      const dedupeKey = `${entry.key}:${lv}:${goal}`;
-      if (inFlightLevels.has(dedupeKey)) {
-        const res = await inFlightLevels.get(dedupeKey);
-        if (res) {
+      const releaseLock = await acquireLevelLocks(entry.key, [lv]);
+      if (!releaseLock) return null;
+      try {
+        if (isRunStale?.() || ctx.destroyed) return null;
+        const latestBefore = statsMod.readLevel(entry.view, lv);
+        const startIndex = latestBefore ? latestBefore.trials : 0;
+        if (startIndex >= goal) {
           const remaining = Math.max(0, goal - existingTrials);
           if (remaining > 0) progressTracker?.add(remaining);
+          return latestBefore;
         }
-        return res;
-      }
-
-      const pending = (async () => {
-        const latestBefore = statsMod.readLevel(entry.view, lv);
-        const already = latestBefore ? latestBefore.trials : 0;
-        if (already >= goal) return latestBefore;
+        if (startIndex > existingTrials) {
+          progressTracker?.add(startIndex - existingTrials);
+        }
 
         const deltaStats = await ctx.simulateCombatChunkedWithWorker(
           {
@@ -395,7 +418,7 @@
             monsterHrid: profile.monsterHrid,
             mazeDifficulty: lv,
             mazeCrateItemHrids: profile.mazeCrateItemHrids,
-            existingTrials: already,
+            existingTrials: startIndex,
             trials: goal,
             seed,
             chunkSize,
@@ -405,15 +428,13 @@
           progressTracker
         );
         if (!deltaStats || ctx.destroyed) return statsMod.readLevel(entry.view, lv);
+        if (statsMod.readTrialsAt(entry.view, lv) !== startIndex) return statsMod.readLevel(entry.view, lv);
         const merged = statsMod.mergeIntoLevel(entry.view, lv, deltaStats);
         persistCurveEntry(entry);
         return merged;
-      })().finally(() => {
-        if (inFlightLevels.get(dedupeKey) === pending) inFlightLevels.delete(dedupeKey);
-      });
-
-      inFlightLevels.set(dedupeKey, pending);
-      return pending;
+      } finally {
+        releaseLock();
+      }
     };
 
     // High-level room query for combat rooms (used by map badges, automation, distribution).
@@ -646,19 +667,48 @@
               const idx = cursor++;
               if (idx >= batches.length) return;
               const batch = batches[idx];
-              const rows = await ctx.simulateCombatBatchWithWorker({
-                playerDto: profile.playerDto,
-                monsterHrid: profile.monsterHrid,
-                mazeCrateItemHrids: profile.mazeCrateItemHrids,
-                jobs: batch,
-                parallel: true,
-                priority: wavePriority
-              });
-              if (ctx.destroyed) return;
-              for (const row of rows) {
-                if (row?.stats) statsMod.mergeIntoLevel(entry.view, row.level, row.stats);
+              const releaseLock = await acquireLevelLocks(
+                entry.key,
+                batch.map((job) => job.level)
+              );
+              if (!releaseLock) return;
+              let mergedAny = false;
+              try {
+                if (cancelled() || ctx.destroyed) return;
+                const expectedTrials = new Map();
+                const runnable = [];
+                for (const job of batch) {
+                  let expected = expectedTrials.get(job.level);
+                  if (expected === undefined) expected = statsMod.readTrialsAt(entry.view, job.level);
+                  if (job.startIndex === expected) {
+                    runnable.push(job);
+                    expectedTrials.set(job.level, expected + job.trials);
+                  }
+                }
+                if (!runnable.length) continue;
+                const rows = await ctx.simulateCombatBatchWithWorker({
+                  playerDto: profile.playerDto,
+                  monsterHrid: profile.monsterHrid,
+                  mazeCrateItemHrids: profile.mazeCrateItemHrids,
+                  jobs: runnable,
+                  parallel: true,
+                  priority: wavePriority
+                });
+                if (ctx.destroyed) return;
+                for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+                  const row = rows[rIdx];
+                  const job = runnable[rIdx];
+                  if (row?.stats && job && statsMod.readTrialsAt(entry.view, row.level) === job.startIndex) {
+                    statsMod.mergeIntoLevel(entry.view, row.level, row.stats);
+                    mergedAny = true;
+                  }
+                }
+              } finally {
+                releaseLock();
               }
-              persistCurveEntry(entry);
+              if (mergedAny) {
+                persistCurveEntry(entry, { throttleMs: 1000 });
+              }
               onBatchProgress?.({
                 stage: stageName,
                 completedLevels: countCompletedLevels(entry.view, hi),
@@ -687,6 +737,7 @@
           }
         }
         await runWave(hotJobs, priority, "stage1-hot");
+        persistCurveEntry(entry);
         if (cancelled() || ctx.destroyed) return entry;
       }
 
@@ -701,6 +752,7 @@
         }
       }
       await runWave(stage1Jobs, priority, "stage1");
+      persistCurveEntry(entry);
       if (cancelled() || ctx.destroyed) return entry;
 
       // Stage 2: refine transition levels +/-15 buffer & anomaly points (or all levels in fullPrecision mode).

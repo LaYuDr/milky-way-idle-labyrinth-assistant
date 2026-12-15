@@ -4,9 +4,9 @@
   "upstreamVersion": "3.2.2",
   "upstreamCommit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
   "wasmSha256": "fbde7b8d0c1767312a416e5c3c064cf6153fac2ccf477af5b44d98c9c088e5cb",
-  "workerSha256": "82dbb0027d3a2a90d2afda59f15b145fc78e9d409776613e2d1f97dbbe40edf4",
-  "experienceWorkerSha256": "82dbb0027d3a2a90d2afda59f15b145fc78e9d409776613e2d1f97dbbe40edf4",
-  "dataSha256": "ed2f2c433df5f0b31943711fb9dcb170fab532c6c1d4d910079bdc515eb73e67",
+  "workerSha256": "d41269e7ef9f4847190adedcba417380993df662a413682457431849a8eaf7e6",
+  "experienceWorkerSha256": "d41269e7ef9f4847190adedcba417380993df662a413682457431849a8eaf7e6",
+  "dataSha256": "bdb2410268ef419f28504dc9cbd0c4a1a1454b3d4d451ddffeb342b82ef652e7",
   "authors": [
     "AmVoidGuy",
     "shykai",

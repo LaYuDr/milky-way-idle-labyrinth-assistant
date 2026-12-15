@@ -35,15 +35,13 @@
               : level || icon
                 ? "challenge"
                 : "unknown";
+      const failed = Boolean(element.querySelector('[class*="LabyrinthPanel_roomFailCount"]'));
       cells[id] = {
         type,
         visited,
         revealed,
-        entered:
-          visited ||
-          Boolean(
-            element.querySelector('[class*="LabyrinthPanel_roomEntered"], [class*="LabyrinthPanel_roomFailCount"]')
-          ),
+        entered: visited || failed || Boolean(element.querySelector('[class*="LabyrinthPanel_roomEntered"]')),
+        failed,
         passable: visited || ["start", "exit", "treasure"].includes(type) ? true : level.trim() ? !blocked : null,
         label: level.trim(),
         resource
@@ -66,14 +64,15 @@
     const hovering = hoverId >= 0;
     // Native supplies are in bottomArea, a sibling of activeRun, not inside the map wrapper.
     const scope = grid.closest?.('[class*="LabyrinthPanel_activeRun"]')?.parentElement || document;
-    const beaconMode = [...(scope.querySelectorAll?.('[class*="LabyrinthPanel_supplyWithButton"]') || [])].some(
-      (supply) =>
-        [...supply.querySelectorAll("use,image,img")].some((icon) =>
-          /(?:#|\/)[a-z_]+_beacon(?:\.|$)/.test(
-            icon.getAttribute("href") || icon.getAttribute("xlink:href") || icon.getAttribute("src") || ""
-          )
-        ) && [...supply.querySelectorAll("button")].some((button) => button.textContent.trim() === "X")
-    );
+    const hasSupplyCancel = (pattern) =>
+      [...(scope.querySelectorAll?.('[class*="LabyrinthPanel_supplyWithButton"]') || [])].some(
+        (supply) =>
+          [...supply.querySelectorAll("use,image,img")].some((icon) =>
+            pattern.test(icon.getAttribute("href") || icon.getAttribute("xlink:href") || icon.getAttribute("src") || "")
+          ) && [...supply.querySelectorAll("button")].some((button) => button.textContent.trim() === "X")
+      );
+    const beaconMode = hasSupplyCancel(/(?:#|\/)[a-z_]+_beacon(?:\.|$)/);
+    const shroudMode = hasSupplyCancel(/(?:#|\/)[a-z_]+_shroud(?:\.|$)/);
     // The native cancel button identifies beacon mode even before hovering a room.
     // Native preview already excludes revealed rooms and the exit. Filter again defensively.
     let beaconPreviewCount = null;
@@ -106,6 +105,7 @@
       floorKey,
       beaconPreviewCount,
       beaconMode,
+      shroudMode,
       beaconHover: beaconMode && hovering ? hoverId : null
     };
   }

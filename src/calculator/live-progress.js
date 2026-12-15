@@ -126,12 +126,163 @@
       return actionName.querySelector("div[class*='Header_displayName']") || actionName;
     };
 
+    ctx.LIVE_COMBAT_STALE_MS = 3000;
+    ctx.latestLiveRoomEstimate = null;
+    ctx.lastLiveRoomProgressOverride = null;
+    ctx.liveCombatProfileCache = { key: "", profile: null };
+    ctx.liveCombatPendingEnsureKeys = new Set();
+    ctx.liveCombatRefreshTimerId = 0;
+    ctx.liveLabyrinthContextActive = false;
+    ctx.liveServerClockOffsetMs = null;
+    ctx.liveCombatHealth = {
+      battleId: "",
+      localStartMs: NaN,
+      lastPacketLocalMs: NaN,
+      lastWsBattleId: "",
+      lastHpKey: "",
+      wsAnchored: false,
+      gate: root.MwiLabyrinthLiveCombat?.createRestartGate?.() || null
+    };
+    ctx.liveSkillingHealth = {
+      timeoutAt: "",
+      actionCounter: -1,
+      anchoredDeadlineMs: NaN,
+      lastPacketLocalMs: NaN,
+      wsAnchored: false
+    };
+
+    ctx.resetLiveCombatGate = function resetLiveCombatGate(key = "") {
+      if (ctx.liveCombatHealth.gate && root.MwiLabyrinthLiveCombat?.resetRestartGate) {
+        root.MwiLabyrinthLiveCombat.resetRestartGate(ctx.liveCombatHealth.gate, key);
+      }
+    };
+
+    ctx.resetLiveRoomHealth = function resetLiveRoomHealth() {
+      ctx.liveLabyrinthContextActive = false;
+      ctx.liveServerClockOffsetMs = null;
+      ctx.liveCombatHealth.battleId = "";
+      ctx.liveCombatHealth.localStartMs = NaN;
+      ctx.liveCombatHealth.lastPacketLocalMs = NaN;
+      ctx.liveCombatHealth.lastWsBattleId = "";
+      ctx.liveCombatHealth.lastHpKey = "";
+      ctx.liveCombatHealth.wsAnchored = false;
+      ctx.resetLiveCombatGate("");
+      ctx.liveSkillingHealth.timeoutAt = "";
+      ctx.liveSkillingHealth.actionCounter = -1;
+      ctx.liveSkillingHealth.anchoredDeadlineMs = NaN;
+      ctx.liveSkillingHealth.lastPacketLocalMs = NaN;
+      ctx.liveSkillingHealth.wsAnchored = false;
+    };
+
+    ctx.recordLiveSkillingPacket = function recordLiveSkillingPacket(msg, nowMs = Date.now()) {
+      if (!msg || typeof msg !== "object") return;
+      const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+      ctx.liveLabyrinthContextActive = true;
+      const timeoutAt = String(msg.timeoutAt || "");
+      const timeoutAtMs = Date.parse(timeoutAt);
+      const isEnhancing = msg.targetLevel !== null && msg.targetLevel !== undefined;
+      const fallbackActionMs = (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) * 1000;
+      const actionTimeMs = Math.max(1, ctx.finiteNumber(msg.actionTimeMs, fallbackActionMs));
+      const actionCounter = Math.max(0, Math.floor(ctx.finiteNumber(msg.actionCounter, 0)));
+      const expectedRemainingMs = Math.max(0, ctx.ROOM_DURATION_SECONDS * 1000 - actionCounter * actionTimeMs);
+      const prev = ctx.liveSkillingHealth;
+      const sameRun = Boolean(timeoutAt && prev.timeoutAt === timeoutAt);
+      const counterChanged = !sameRun || actionCounter !== prev.actionCounter;
+      const rawRemainingMs = Number.isFinite(timeoutAtMs) ? timeoutAtMs - now : NaN;
+      const obviousClockSkew =
+        Number.isFinite(rawRemainingMs) &&
+        (rawRemainingMs > expectedRemainingMs + 500 || rawRemainingMs < expectedRemainingMs - actionTimeMs - 500);
+
+      if (counterChanged && (sameRun || actionCounter === 0 || obviousClockSkew || !Number.isFinite(timeoutAtMs))) {
+        // Anchor room deadline to local receipt moment to cancel client/server clock skew.
+        const anchoredDeadlineMs = now + expectedRemainingMs;
+        if (Number.isFinite(timeoutAtMs)) {
+          ctx.liveServerClockOffsetMs = anchoredDeadlineMs - timeoutAtMs;
+        }
+        prev.timeoutAt = timeoutAt;
+        prev.actionCounter = actionCounter;
+        prev.anchoredDeadlineMs = anchoredDeadlineMs;
+        prev.lastPacketLocalMs = now;
+        prev.wsAnchored = true;
+        return;
+      }
+
+      if (sameRun) {
+        prev.lastPacketLocalMs = now;
+        return;
+      }
+
+      prev.timeoutAt = timeoutAt;
+      prev.actionCounter = actionCounter;
+      prev.anchoredDeadlineMs = Number.isFinite(timeoutAtMs)
+        ? timeoutAtMs + (Number.isFinite(ctx.liveServerClockOffsetMs) ? ctx.liveServerClockOffsetMs : 0)
+        : NaN;
+      prev.lastPacketLocalMs = now;
+      prev.wsAnchored = Number.isFinite(ctx.liveServerClockOffsetMs);
+    };
+
+    ctx.getAnchoredSkillingRemainingSeconds = function getAnchoredSkillingRemainingSeconds(
+      progress,
+      nowMs = Date.now()
+    ) {
+      if (!progress || typeof progress !== "object") return NaN;
+      const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+      const timeoutAt = String(progress.timeoutAt || "");
+      if (
+        timeoutAt &&
+        ctx.liveSkillingHealth.timeoutAt === timeoutAt &&
+        Number.isFinite(ctx.liveSkillingHealth.anchoredDeadlineMs)
+      ) {
+        return (ctx.liveSkillingHealth.anchoredDeadlineMs - now) / 1000;
+      }
+      const deadlineMs = Date.parse(timeoutAt);
+      if (!Number.isFinite(deadlineMs)) return NaN;
+      const offset = Number.isFinite(ctx.liveServerClockOffsetMs) ? ctx.liveServerClockOffsetMs : 0;
+      return (deadlineMs + offset - now) / 1000;
+    };
+
+    ctx.recordLiveCombatPacket = function recordLiveCombatPacket(msg, nowMs = Date.now()) {
+      if (!msg || typeof msg !== "object") return;
+      const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+      const packetBattleId = msg.battleId !== null && msg.battleId !== undefined ? String(msg.battleId) : "";
+      const health = ctx.liveCombatHealth;
+      if (msg.type === "new_battle") {
+        const serverStartMs = Date.parse(msg.combatStartTime);
+        if (packetBattleId) health.lastWsBattleId = packetBattleId;
+        health.battleId = packetBattleId;
+        health.localStartMs = now;
+        health.lastPacketLocalMs = now;
+        health.lastHpKey = "";
+        health.wsAnchored = true;
+        if (Number.isFinite(serverStartMs)) {
+          ctx.liveServerClockOffsetMs = now - serverStartMs;
+        }
+        ctx.resetLiveCombatGate(packetBattleId);
+        return;
+      }
+      if (msg.type === "battle_updated" || msg.type === "battle_consumable_ability_updated") {
+        if (packetBattleId) {
+          health.lastWsBattleId = packetBattleId;
+          if (!health.battleId || health.battleId === packetBattleId) {
+            health.battleId = packetBattleId;
+            health.lastPacketLocalMs = now;
+          }
+        } else {
+          health.lastPacketLocalMs = now;
+        }
+      }
+    };
+
     ctx.clearLiveActionRateDisplay = function clearLiveActionRateDisplay() {
       const existing = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
       if (existing) {
         existing.remove();
       }
       ctx.lastLiveActionRateToken = "";
+      ctx.latestLiveRoomEstimate = null;
+      ctx.lastLiveRoomProgressOverride = null;
+      ctx.resetLiveCombatGate("");
+      ctx.syncLiveRoomPanelCard?.(null);
     };
 
     ctx.upsertLiveActionRateDisplay = function upsertLiveActionRateDisplay(text, title, adviceState = "unavailable") {
@@ -291,51 +442,595 @@
       return parts.join(" | ");
     };
 
+    ctx.readLiveCombatHpSnapshot = function readLiveCombatHpSnapshot(state) {
+      const monsters = Array.isArray(state?.labyrinthBattleMonsters) ? state.labyrinthBattleMonsters : [];
+      if (!monsters.length) return null;
+      let monsterCur = 0;
+      let monsterMax = 0;
+      const monsterHrids = [];
+      for (const unit of monsters) {
+        if (!unit) continue;
+        const hrid = String(unit.combatMonsterHrid || unit.monsterHrid || unit.hrid || "");
+        if (hrid && !monsterHrids.includes(hrid)) monsterHrids.push(hrid);
+        const cur = Number(unit.currentHitpoints ?? unit.combatDetails?.currentHitpoints);
+        const max = Number(unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints);
+        if (Number.isFinite(cur)) monsterCur += Math.max(0, cur);
+        if (Number.isFinite(max)) monsterMax += Math.max(0, max);
+      }
+      if (!(monsterMax > 0)) return null;
+      const characterId = state?.character?.id;
+      const players = Array.isArray(state?.battlePlayers) ? state.battlePlayers : [];
+      const player =
+        state?.combatUnitInBattle ||
+        (characterId != null ? players.find((p) => p?.character?.id === characterId) : null) ||
+        players[0] ||
+        null;
+      const playerCur = Number(player?.currentHitpoints ?? player?.combatDetails?.currentHitpoints);
+      const playerMax = Number(player?.maxHitpoints ?? player?.combatDetails?.maxHitpoints);
+      const playerHpRatio =
+        Number.isFinite(playerCur) && Number.isFinite(playerMax) && playerMax > 0
+          ? ctx.clamp01(playerCur / playerMax)
+          : 1;
+      return {
+        monsterHrid: monsterHrids[0] || "",
+        monsterHrids,
+        monsterCurrentHp: monsterCur,
+        monsterMaxHp: monsterMax,
+        remainingHpRatio: ctx.clamp01(monsterCur / monsterMax),
+        playerCurrentHp: Number.isFinite(playerCur) ? Math.max(0, playerCur) : null,
+        playerMaxHp: Number.isFinite(playerMax) ? Math.max(0, playerMax) : null,
+        playerHpRatio
+      };
+    };
+
+    function isValidLiveCombatBaselineStats(raw) {
+      if (!raw || typeof raw !== "object") return false;
+      const trials = Number(raw.trials ?? raw.completedTrials);
+      const successes = Number(raw.successes);
+      const totalSpentSeconds = Number(raw.totalSpentSeconds);
+      return (
+        Number.isFinite(trials) &&
+        trials >= 1 &&
+        Number.isFinite(successes) &&
+        successes >= 0 &&
+        successes <= trials + 1e-6 &&
+        Number.isFinite(totalSpentSeconds) &&
+        totalSpentSeconds > 0
+      );
+    }
+
+    let cachedLiveUserTrials = { owner: "", rev: -1, value: 250, at: 0 };
+    function getCachedLiveCombatTrials() {
+      const owner = ctx.storageIdentity?.() || "";
+      const rev = ctx.combatSimTrialsRevision || 0;
+      const now = Date.now();
+      if (
+        cachedLiveUserTrials.owner === owner &&
+        cachedLiveUserTrials.rev === rev &&
+        now - cachedLiveUserTrials.at < 2000
+      ) {
+        return cachedLiveUserTrials.value;
+      }
+      const value = Math.max(1, Math.floor(ctx.finiteNumber(ctx.loadCombatSimTrialsSetting?.(), 250)));
+      cachedLiveUserTrials = { owner, rev, value, at: now };
+      return value;
+    }
+
+    ctx.resolveLiveCombatBaseline = function resolveLiveCombatBaseline(state, room, roomKey) {
+      if (!state || !room || room.roomType !== ctx.LABYRINTH_COMBAT_ROOM_TYPE || !room.monsterHrid) {
+        return { stats: null, loading: false };
+      }
+      const roomLevel = Math.max(1, Math.floor(ctx.finiteNumber(room.recommendedLevel, 0)));
+      const minPriorTrials = root.MwiLabyrinthLiveCombat?.MIN_PRIOR_TRIALS || 200;
+      const userTrials = getCachedLiveCombatTrials();
+      const lookupMinTrials = Math.min(minPriorTrials, userTrials);
+      const initClientData = ctx.getInitClientData?.();
+      let profile = null;
+      if (initClientData && typeof ctx.extractCombatProfile === "function") {
+        const cacheKey = `${ctx.storageIdentity?.() || ""}|${room.monsterHrid}|${ctx.inputRevision || 0}`;
+        if (ctx.liveCombatProfileCache.key === cacheKey) {
+          profile = ctx.liveCombatProfileCache.profile;
+        } else {
+          try {
+            const maxEnhancementByItem = ctx.buildMaxEnhancementByItem?.(state) || new Map();
+            profile = ctx.extractCombatProfile(state, initClientData, room.monsterHrid, maxEnhancementByItem) || null;
+          } catch {
+            profile = null;
+          }
+          ctx.liveCombatProfileCache = { key: cacheKey, profile };
+        }
+        if (profile && typeof ctx.lookupCombatLevelSync === "function") {
+          const curveStats = ctx.lookupCombatLevelSync(profile, roomLevel, lookupMinTrials);
+          if (isValidLiveCombatBaselineStats(curveStats)) {
+            return { stats: curveStats, loading: false, source: "curve" };
+          }
+        }
+      }
+
+      const saved = ctx.getSavedRoomResult?.(state, roomKey);
+      const savedBaseline = saved?.combatPreview?.liveCombatBaseline;
+      const savedMonster = String(saved?.combatPreview?.monsterHrid || "");
+      if (isValidLiveCombatBaselineStats(savedBaseline) && (!savedMonster || savedMonster === room.monsterHrid)) {
+        return { stats: savedBaseline, loading: false, source: "saved" };
+      }
+
+      // Never fabricate trials, spent time, or variance from summary/estimate fallbacks.
+      if (profile && typeof ctx.ensureCombatLevelStats === "function") {
+        const pendingKey = `${profile.profileHash}|${roomLevel}`;
+        if (!ctx.liveCombatPendingEnsureKeys.has(pendingKey)) {
+          ctx.liveCombatPendingEnsureKeys.add(pendingKey);
+          const targetTrials = Math.max(minPriorTrials, Math.min(250, userTrials));
+          void ctx
+            .ensureCombatLevelStats(profile, roomLevel, { targetTrials, priority: 1 })
+            .then(() => {
+              if (ctx.destroyed) return;
+              ctx.lastLiveActionRateToken = "";
+              ctx.refreshLiveActionRateDisplay(ctx.getGameState?.());
+            })
+            .catch(() => {
+              // Keep live progress resilient if worker calculation fails or cancels.
+            })
+            .finally(() => {
+              ctx.liveCombatPendingEnsureKeys.delete(pendingKey);
+            });
+        }
+        return { stats: null, loading: true };
+      }
+
+      return { stats: null, loading: false };
+    };
+
+    ctx.computeLabyrinthLiveCombatEstimate = function computeLabyrinthLiveCombatEstimate(state) {
+      if (!state?.characterLabyrinth) return null;
+      const nowMs = Date.now();
+      const hp = ctx.readLiveCombatHpSnapshot(state);
+      if (!hp) return null;
+      const roomKey = ctx.getCurrentPathRoomKey(state);
+      const room = roomKey ? ctx.getRoomAtKey(state, roomKey) : null;
+      const combatContext = ctx.getCurrentCombatRoomContext?.(state) || null;
+      const roomMonsterHrid = room?.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE ? String(room.monsterHrid || "") : "";
+      const battleMonsterHrid = String(hp.monsterHrid || "");
+      const stateBattleId = state?.battleId !== null && state?.battleId !== undefined ? String(state.battleId) : "";
+      const roomName =
+        combatContext?.skillName ||
+        (roomMonsterHrid ? ctx.getCombatMonsterDisplayName?.(roomMonsterHrid, ctx.getInitClientData?.()) : "") ||
+        ctx.t("roomLogModeCombat");
+      const roomLevel =
+        combatContext?.recommendedLevel || Math.max(0, Math.floor(ctx.finiteNumber(room?.recommendedLevel, 0)));
+      const liveCombatMod = root.MwiLabyrinthLiveCombat;
+      const isDryad = Boolean(liveCombatMod?.isDryadMonsterHrid?.(roomMonsterHrid || battleMonsterHrid));
+
+      // Maintain per-battle freshness and clock anchor state.
+      const health = ctx.liveCombatHealth;
+      const hpKey = `${Math.round(hp.monsterCurrentHp)}/${Math.round(hp.monsterMaxHp)}/${Math.round(hp.playerHpRatio * 100)}`;
+      const gateKey = `${stateBattleId}|${roomKey}|${roomMonsterHrid}`;
+      if (stateBattleId !== health.battleId) {
+        health.battleId = stateBattleId;
+        health.localStartMs = NaN;
+        health.wsAnchored = false;
+        health.lastPacketLocalMs = nowMs;
+        health.lastHpKey = hpKey;
+        ctx.resetLiveCombatGate(gateKey);
+      } else if (!Number.isFinite(health.lastPacketLocalMs)) {
+        health.lastPacketLocalMs = nowMs;
+        health.lastHpKey = hpKey;
+      } else if (hpKey !== health.lastHpKey) {
+        health.lastHpKey = hpKey;
+        health.lastPacketLocalMs = nowMs;
+      }
+
+      const staleMs = Math.max(0, nowMs - health.lastPacketLocalMs);
+      const staleSeconds = staleMs / 1000;
+      const isStale = staleMs > ctx.LIVE_COMBAT_STALE_MS;
+
+      // Resolve battle start time using local receipt anchor (immune to client/server clock skew).
+      let startMs = NaN;
+      if (health.wsAnchored && Number.isFinite(health.localStartMs)) {
+        startMs = health.localStartMs;
+      } else {
+        const parsedStart = Date.parse(state.combatStartTime);
+        const offset = Number.isFinite(ctx.liveServerClockOffsetMs) ? ctx.liveServerClockOffsetMs : 0;
+        startMs = Number.isFinite(parsedStart) ? parsedStart + offset : NaN;
+      }
+      const hasValidTimer = Number.isFinite(startMs);
+      const elapsedSeconds = hasValidTimer
+        ? Math.max(0, Math.min(ctx.ROOM_DURATION_SECONDS, (nowMs - startMs) / 1000))
+        : 0;
+      const remainingSeconds = hasValidTimer ? Math.max(0, ctx.ROOM_DURATION_SECONDS - elapsedSeconds) : NaN;
+
+      const commonFields = {
+        mode: "combat",
+        isCombat: true,
+        roomKey,
+        roomName,
+        roomLevel,
+        monsterHrid: roomMonsterHrid,
+        battleMonsterHrid,
+        battleId: stateBattleId,
+        isDryad,
+        remainingHpRatio: hp.remainingHpRatio,
+        playerHpRatio: hp.playerHpRatio,
+        monsterCurrentHp: hp.monsterCurrentHp,
+        monsterMaxHp: hp.monsterMaxHp,
+        elapsedSeconds,
+        remainingSeconds,
+        staleSeconds,
+        wsAnchored: health.wsAnchored
+      };
+
+      // Consistency guard: battle monster hrid must match path head room monsterHrid.
+      const monsterMismatch =
+        !roomMonsterHrid ||
+        (battleMonsterHrid && battleMonsterHrid !== roomMonsterHrid) ||
+        hp.monsterHrids.some((hrid) => hrid && hrid !== roomMonsterHrid);
+      if (monsterMismatch) {
+        ctx.resetLiveCombatGate(gateKey);
+        return {
+          ...commonFields,
+          loading: false,
+          dataHealth: "mismatch",
+          confidenceLevel: "unavailable",
+          clearChance: null,
+          freshChance: null,
+          restart: null,
+          restartUnavailable: "战斗怪物与当前路径头房间不一致，已撤下建议"
+        };
+      }
+
+      // Consistency guard: battleId must match latest WS battleId when known.
+      if (health.lastWsBattleId && stateBattleId && health.lastWsBattleId !== stateBattleId) {
+        ctx.resetLiveCombatGate(gateKey);
+        return {
+          ...commonFields,
+          loading: false,
+          dataHealth: "mismatch",
+          confidenceLevel: "unavailable",
+          clearChance: null,
+          freshChance: null,
+          restart: null,
+          restartUnavailable: "战斗编号与实时数据包不一致，等待状态同步"
+        };
+      }
+
+      const baseline = ctx.resolveLiveCombatBaseline(state, room, roomKey);
+      if (!baseline.stats || !liveCombatMod) {
+        return {
+          ...commonFields,
+          loading: baseline.loading,
+          dataHealth: isStale ? "stale" : "fresh",
+          confidenceLevel: "unavailable",
+          clearChance: null,
+          freshChance: null,
+          restart: null,
+          restartUnavailable: baseline.loading
+            ? "正在补算本房开局模拟数据..."
+            : "缺少本房开局模拟数据，无法估算实时胜率"
+        };
+      }
+
+      if (!hasValidTimer) {
+        const calibrated = liveCombatMod.calibrateFromStats(baseline.stats, ctx.ROOM_DURATION_SECONDS);
+        return {
+          ...commonFields,
+          loading: false,
+          dataHealth: isStale ? "stale" : "fresh",
+          confidenceLevel: calibrated?.lowConfidence || isDryad ? "low" : "normal",
+          trials: calibrated?.stats?.trials || 0,
+          lowConfidence: Boolean(calibrated?.lowConfidence),
+          dominantFailure: calibrated?.dominantFailure || "",
+          elapsedSeconds: 0,
+          remainingSeconds: NaN,
+          clearChance: calibrated ? calibrated.freshChance : null,
+          freshChance: calibrated ? calibrated.freshChance : null,
+          restart: null,
+          restartUnavailable: "缺少有效战斗计时，暂不建议撤离重开"
+        };
+      }
+
+      const effectiveTiming = ctx.getEffectiveRestartTiming?.();
+      if (isStale || !ctx.restartAdviceEnabled || !effectiveTiming) {
+        if (isStale || !ctx.restartAdviceEnabled) ctx.resetLiveCombatGate(gateKey);
+        const calibrated = liveCombatMod.calibrateFromStats(baseline.stats, ctx.ROOM_DURATION_SECONDS);
+        if (!calibrated) return null;
+        const liveChance =
+          hp.remainingHpRatio <= 0
+            ? 1
+            : hp.playerHpRatio <= 0
+              ? 0
+              : liveCombatMod.clearProbability(
+                  hp.remainingHpRatio,
+                  remainingSeconds,
+                  calibrated.drift,
+                  calibrated.sigma,
+                  calibrated.deathHazard
+                );
+        const isDeathDominated = calibrated.dominantFailure === "death";
+        return {
+          ...commonFields,
+          loading: false,
+          dataHealth: isStale ? "stale" : "fresh",
+          confidenceLevel: calibrated.lowConfidence || isDeathDominated || isDryad ? "low" : "normal",
+          trials: calibrated.stats.trials,
+          lowConfidence: calibrated.lowConfidence,
+          dominantFailure: calibrated.dominantFailure,
+          clearChance: liveChance,
+          freshChance: calibrated.freshChance,
+          baselineSource: baseline.source,
+          restart: null,
+          restartUnavailable: isStale
+            ? `战斗数据已停更 ${Math.floor(staleSeconds)} 秒（>3 秒），已撤下建议`
+            : !ctx.restartAdviceEnabled
+              ? "已关闭实时重开建议，仅显示实时胜率"
+              : "正在等待游戏移动耗时，暂不建议撤离重开"
+        };
+      }
+
+      const model = liveCombatMod.solveCombatRestart(baseline.stats, {
+        duration: ctx.ROOM_DURATION_SECONDS,
+        restart: effectiveTiming.restart,
+        retry: effectiveTiming.retry
+      });
+      if (!model) return null;
+      const rawEval = model.evaluate({
+        remainingHpRatio: hp.remainingHpRatio,
+        remainingSeconds,
+        elapsedSeconds,
+        playerHpRatio: hp.playerHpRatio,
+        monsterHrid: roomMonsterHrid
+      });
+      if (!rawEval) return null;
+      const evaluation = liveCombatMod.applyRestartGate(health.gate, rawEval, nowMs, gateKey);
+
+      let restartUnavailable = "";
+      if (evaluation.decision === "unavailable") {
+        restartUnavailable = "开局胜率过低（Wilson 上限 <1%），撤离重开无益";
+      } else if (evaluation.decision === "ended") {
+        restartUnavailable = "角色已阵亡，等待本场结算";
+      } else if (evaluation.suppressedReason === "low_confidence") {
+        restartUnavailable = `先验样本仅 ${evaluation.trials} 场（<${liveCombatMod.MIN_PRIOR_TRIALS} 场），低置信，仅显示胜率`;
+      } else if (evaluation.suppressedReason === "death_dominated") {
+        restartUnavailable = "死亡主导房（未计己方血量），仅显示胜率，不触发重开";
+      } else if (evaluation.suppressedReason === "dryad_heal") {
+        restartUnavailable = "怪物会回血，估算偏差较大；仅在超时必败时提示重开";
+      }
+
+      return {
+        ...commonFields,
+        loading: false,
+        dataHealth: "fresh",
+        confidenceLevel: evaluation.confidenceLevel,
+        trials: evaluation.trials,
+        lowConfidence: evaluation.lowConfidence,
+        dominantFailure: evaluation.dominantFailure,
+        clearChance: evaluation.liveChance,
+        freshChance: evaluation.freshChance,
+        baselineSource: baseline.source,
+        restart: evaluation,
+        restartUnavailable
+      };
+    };
+
+    ctx.buildLabyrinthLiveCombatToken = function buildLabyrinthLiveCombatToken(state) {
+      const hp = ctx.readLiveCombatHpSnapshot(state);
+      if (!hp) return "";
+      const roomKey = ctx.getCurrentPathRoomKey(state);
+      const room = roomKey ? ctx.getRoomAtKey(state, roomKey) : null;
+      const nowMs = Date.now();
+      const staleMs = Number.isFinite(ctx.liveCombatHealth.lastPacketLocalMs)
+        ? Math.max(0, nowMs - ctx.liveCombatHealth.lastPacketLocalMs)
+        : 0;
+      return JSON.stringify([
+        "combat",
+        state?.battleId || "",
+        ctx.liveCombatHealth.lastWsBattleId || "",
+        roomKey,
+        room?.monsterHrid || "",
+        hp.monsterHrid || "",
+        state?.combatStartTime || "",
+        Math.round(hp.monsterCurrentHp),
+        Math.round(hp.monsterMaxHp),
+        Math.round(hp.playerHpRatio * 100),
+        Math.floor(nowMs / 1000),
+        Math.floor(staleMs / 1000),
+        staleMs > ctx.LIVE_COMBAT_STALE_MS ? 1 : 0,
+        ctx.restartAdviceEnabled ? ctx.gameTravelTiming : null
+      ]);
+    };
+
+    ctx.scheduleLiveCombatRefresh = function scheduleLiveCombatRefresh() {
+      if (ctx.destroyed || ctx.liveCombatRefreshTimerId) return;
+      ctx.liveCombatRefreshTimerId = ctx.setTimeout(() => {
+        ctx.liveCombatRefreshTimerId = 0;
+        if (ctx.destroyed) return;
+        const state = ctx.getGameState?.();
+        if (state) ctx.refreshLiveActionRateDisplay(state);
+      }, 60);
+    };
+
     ctx.refreshLiveActionRateDisplay = function refreshLiveActionRateDisplay(state, roomProgressOverride = null) {
+      const resolvedState = state && typeof state === "object" ? state : ctx.getGameState?.() || null;
+      if (resolvedState && typeof resolvedState === "object") {
+        ctx.liveLabyrinthContextActive = Boolean(
+          resolvedState.characterLabyrinth || resolvedState.labyrinthRoomProgress
+        );
+      }
       const roomProgress =
-        roomProgressOverride || (state && typeof state === "object" ? state.labyrinthRoomProgress || null : null);
-      const progressToken =
-        ctx.buildLabyrinthLiveProgressToken(roomProgress) +
-        (roomProgress && ctx.restartAdviceEnabled
-          ? `|${Math.floor(Date.now() / 1000)}|${JSON.stringify(ctx.gameTravelTiming)}`
-          : "");
-      if (!progressToken) {
-        ctx.clearLiveActionRateDisplay();
+        roomProgressOverride ||
+        (resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null);
+      if (roomProgress) {
+        ctx.lastLiveRoomProgressOverride = roomProgressOverride || roomProgress;
+        ctx.liveLabyrinthContextActive = true;
+        if (ctx.restartAdviceEnabled && !ctx.gameTravelTiming) void ctx.loadGameTravelTiming?.();
+        const pathRoomKey = resolvedState ? ctx.getCurrentPathRoomKey(resolvedState) : "";
+        const pathRoom = pathRoomKey ? ctx.getRoomAtKey(resolvedState, pathRoomKey) : null;
+        const progressToken =
+          ctx.buildLabyrinthLiveProgressToken(roomProgress) +
+          `|${pathRoomKey}|${pathRoom?.roomType || ""}|${pathRoom?.skillHrid || ""}` +
+          (ctx.restartAdviceEnabled
+            ? `|${Math.floor(Date.now() / 1000)}|${JSON.stringify(ctx.gameTravelTiming)}`
+            : "|off");
+        if (!progressToken) {
+          ctx.clearLiveActionRateDisplay();
+          return;
+        }
+        const existing = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
+        if (
+          progressToken === ctx.lastLiveActionRateToken &&
+          existing?.parentElement === ctx.getLiveActionRateHost() &&
+          ctx.latestLiveRoomEstimate &&
+          !ctx.latestLiveRoomEstimate.isCombat
+        ) {
+          ctx.syncLiveRoomPanelCard?.(ctx.latestLiveRoomEstimate);
+          return;
+        }
+        const estimate = ctx.computeLabyrinthLiveSkillingEstimate(roomProgress);
+        if (!estimate) {
+          ctx.clearLiveActionRateDisplay();
+          return;
+        }
+        const skillingContext = resolvedState ? ctx.getCurrentSkillingRoomContext?.(resolvedState) : null;
+        estimate.mode = estimate.isEnhancing ? "enhancing" : "skilling";
+        estimate.roomKey = skillingContext?.roomKey || pathRoomKey || "";
+        estimate.roomName = skillingContext?.skillName || (estimate.isEnhancing ? "强化" : "生活");
+        estimate.roomLevel = skillingContext?.recommendedLevel || 0;
+        const anchoredRemaining = ctx.getAnchoredSkillingRemainingSeconds(roomProgress, Date.now());
+        estimate.remainingSeconds = Number.isFinite(anchoredRemaining) ? Math.max(0, anchoredRemaining) : NaN;
+        estimate.wsAnchored = Boolean(
+          ctx.liveSkillingHealth.wsAnchored && ctx.liveSkillingHealth.timeoutAt === String(roomProgress.timeoutAt || "")
+        );
+        estimate.staleSeconds = Number.isFinite(ctx.liveSkillingHealth.lastPacketLocalMs)
+          ? Math.max(0, (Date.now() - ctx.liveSkillingHealth.lastPacketLocalMs) / 1000)
+          : 0;
+        // Cross-check path head room type when labyrinth roomData is available.
+        if (pathRoom && resolvedState?.characterLabyrinth?.roomData) {
+          const expectedEnhancing = pathRoom.skillHrid === "/skills/enhancing";
+          const roomMismatch =
+            pathRoom.roomType !== ctx.LABYRINTH_SKILLING_ROOM_TYPE ||
+            (Boolean(pathRoom.skillHrid) && expectedEnhancing !== Boolean(estimate.isEnhancing));
+          if (roomMismatch) {
+            estimate.dataHealth = "mismatch";
+            estimate.restart = null;
+            estimate.restartUnavailable = "当前进度与路径头房间不一致，已撤下建议";
+          } else {
+            estimate.dataHealth = "fresh";
+          }
+        } else {
+          estimate.dataHealth = "fresh";
+        }
+        ctx.latestLiveRoomEstimate = estimate;
+        const text = ctx.formatLabyrinthLiveEstimateText(estimate);
+        const title = ctx.formatLabyrinthLiveEstimateTitle(estimate);
+        const adviceState = ctx.getRestartAdviceState(estimate);
+        const rendered = ctx.upsertLiveActionRateDisplay(text, title, adviceState);
+        ctx.syncLiveRoomPanelCard?.(estimate);
+        if (rendered) {
+          ctx.lastLiveActionRateToken = progressToken;
+        }
         return;
       }
-      const existing = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
-      if (progressToken === ctx.lastLiveActionRateToken && existing?.parentElement === ctx.getLiveActionRateHost()) {
+
+      if (
+        resolvedState?.characterLabyrinth &&
+        Array.isArray(resolvedState.labyrinthBattleMonsters) &&
+        resolvedState.labyrinthBattleMonsters.length > 0
+      ) {
+        if (ctx.restartAdviceEnabled && !ctx.gameTravelTiming) void ctx.loadGameTravelTiming?.();
+        const combatToken = ctx.buildLabyrinthLiveCombatToken(resolvedState);
+        if (!combatToken) {
+          ctx.clearLiveActionRateDisplay();
+          return;
+        }
+        const existing = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
+        if (
+          combatToken === ctx.lastLiveActionRateToken &&
+          existing?.parentElement === ctx.getLiveActionRateHost() &&
+          ctx.latestLiveRoomEstimate?.isCombat
+        ) {
+          ctx.syncLiveRoomPanelCard?.(ctx.latestLiveRoomEstimate);
+          return;
+        }
+        const estimate = ctx.computeLabyrinthLiveCombatEstimate(resolvedState);
+        if (!estimate) {
+          ctx.clearLiveActionRateDisplay();
+          return;
+        }
+        ctx.latestLiveRoomEstimate = estimate;
+        const text = ctx.formatLabyrinthLiveEstimateText(estimate);
+        const title = ctx.formatLabyrinthLiveEstimateTitle(estimate);
+        const adviceState = ctx.getRestartAdviceState(estimate);
+        const rendered = ctx.upsertLiveActionRateDisplay(text, title, adviceState);
+        ctx.syncLiveRoomPanelCard?.(estimate);
+        if (rendered) {
+          ctx.lastLiveActionRateToken = combatToken;
+        }
         return;
       }
-      const estimate = ctx.computeLabyrinthLiveSkillingEstimate(roomProgress);
-      if (!estimate) {
-        ctx.clearLiveActionRateDisplay();
-        return;
-      }
-      const text = ctx.formatLabyrinthLiveEstimateText(estimate);
-      const title = ctx.formatLabyrinthLiveEstimateTitle(estimate);
-      const rendered = ctx.upsertLiveActionRateDisplay(text, title, ctx.getRestartAdviceState(estimate));
-      if (rendered) {
-        ctx.lastLiveActionRateToken = progressToken;
-      }
+
+      ctx.clearLiveActionRateDisplay();
     };
 
     ctx.handleLiveActionRateWsMessage = function handleLiveActionRateWsMessage(rawData) {
       if (typeof rawData !== "string") {
         return;
       }
-      if (!rawData.includes('"labyrinth_room_progress"')) {
+      if (rawData.includes('"labyrinth_updated"')) {
+        try {
+          const msg = JSON.parse(rawData);
+          if (msg && msg.type === "labyrinth_updated") {
+            ctx.liveLabyrinthContextActive = Boolean(msg.characterLabyrinth);
+            if (!ctx.liveLabyrinthContextActive) {
+              ctx.resetLiveCombatGate("");
+            }
+          }
+        } catch (_error) {
+          // Ignore malformed message payloads.
+        }
         return;
       }
-      try {
-        const msg = JSON.parse(rawData);
-        if (!msg || msg.type !== "labyrinth_room_progress") {
-          return;
+      if (rawData.includes('"labyrinth_room_progress"')) {
+        try {
+          const msg = JSON.parse(rawData);
+          if (!msg || msg.type !== "labyrinth_room_progress") {
+            return;
+          }
+          ctx.recordLiveSkillingPacket(msg, Date.now());
+          ctx.refreshLiveActionRateDisplay(null, msg);
+          ctx.handleRoomLogProgressMessage(msg);
+        } catch (_error) {
+          // Ignore malformed message payloads.
         }
-        ctx.refreshLiveActionRateDisplay(null, msg);
-        ctx.handleRoomLogProgressMessage(msg);
-      } catch (_error) {
-        // Ignore malformed message payloads.
+        return;
+      }
+      if (rawData.includes('"new_battle"')) {
+        try {
+          const msg = JSON.parse(rawData);
+          if (!msg || msg.type !== "new_battle") return;
+          if (!ctx.liveLabyrinthContextActive) {
+            ctx.liveLabyrinthContextActive = Boolean(ctx.getGameState?.()?.characterLabyrinth);
+          }
+          if (!ctx.liveLabyrinthContextActive) return;
+          ctx.recordLiveCombatPacket(msg, Date.now());
+          ctx.scheduleLiveCombatRefresh();
+        } catch (_error) {
+          // Ignore malformed message payloads.
+        }
+        return;
+      }
+      // Cheap pre-filter: never traverse React fiber via getGameState() on battle_updated ticks.
+      if (!ctx.liveLabyrinthContextActive) {
+        return;
+      }
+      if (rawData.includes('"battle_updated"') || rawData.includes('"battle_consumable_ability_updated"')) {
+        try {
+          const msg = JSON.parse(rawData);
+          if (!msg || (msg.type !== "battle_updated" && msg.type !== "battle_consumable_ability_updated")) {
+            return;
+          }
+          ctx.recordLiveCombatPacket(msg, Date.now());
+          ctx.scheduleLiveCombatRefresh();
+        } catch (_error) {
+          // Ignore malformed message payloads.
+        }
       }
     };
 
@@ -348,10 +1043,17 @@
         return;
       }
       const originalGetter = descriptor.get;
+      const seenMessages = new WeakSet();
       try {
         const getter = function () {
           const data = originalGetter.call(this);
-          if (!ctx.destroyed && this.currentTarget instanceof WebSocket && typeof data === "string") {
+          if (
+            !ctx.destroyed &&
+            this.currentTarget instanceof WebSocket &&
+            typeof data === "string" &&
+            !seenMessages.has(this)
+          ) {
+            seenMessages.add(this);
             ctx.observeArchiveMessage?.(data, this);
             ctx.observeTokenMessage?.(data, this);
             ctx.handleLiveActionRateWsMessage(data);
@@ -377,6 +1079,10 @@
         return true;
       }
       return Array.isArray(state.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0;
+    };
+
+    ctx.isLiveLabyrinthChallengeActive = function isLiveLabyrinthChallengeActive(state) {
+      return ctx.isRoomChallengeRunning(state || ctx.getGameState?.());
     };
 
     ctx.clearSingleRoomDisplay = function clearSingleRoomDisplay(state, roomKey) {
@@ -705,6 +1411,16 @@
       chanceNode.textContent = `${shownPercent}%`;
       etaNode.textContent = ctx.formatEtaText(expectedSeconds, shownPercent);
       badge.style.backgroundColor = ctx.getBadgeColor(probability);
+      badge.dataset.tier =
+        probability >= 0.95
+          ? "5"
+          : probability >= 0.8
+            ? "4"
+            : probability >= 0.6
+              ? "3"
+              : probability >= 0.4
+                ? "2"
+                : "1";
       badge.title = details;
     };
 

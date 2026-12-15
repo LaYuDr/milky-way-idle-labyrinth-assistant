@@ -1,13 +1,28 @@
 (function (root) {
   "use strict";
   const DB_NAME = "mwi-labyrinth:challenge-archive:v1";
-  function create({ indexedDB = root.indexedDB, onStatus = () => {} } = {}) {
+  function create({ indexedDB = root.indexedDB, onStatus = () => {}, progressDebounceMs = 1200 } = {}) {
     let connection = null,
       opening = null,
       draining = null,
+      progressTimer = null,
       closed = false;
     const queue = [];
     const status = { pending: 0, lastSavedAt: null, error: "" };
+    function clearProgressTimer() {
+      if (progressTimer !== null) {
+        clearTimeout(progressTimer);
+        progressTimer = null;
+      }
+    }
+    function scheduleProgressFlush() {
+      if (closed || progressTimer !== null) return;
+      progressTimer = setTimeout(() => {
+        progressTimer = null;
+        if (!closed && !status.error && queue.length) void flush();
+      }, progressDebounceMs);
+      if (typeof progressTimer?.unref === "function") progressTimer.unref();
+    }
     function report(error = "") {
       status.pending = queue.length;
       status.error = error;
@@ -87,6 +102,7 @@
       });
     }
     function flush() {
+      clearProgressTimer();
       if (draining) return draining;
       if (closed) return Promise.resolve(false);
       draining = (async () => {
@@ -120,14 +136,27 @@
     return Object.freeze({
       append(observation) {
         if (closed) return false;
+        const prev = queue.length > 0 ? queue[queue.length - 1] : null;
+        const sameFloor =
+          !prev ||
+          (prev.identity === observation?.identity &&
+            prev.startedAt === observation?.startedAt &&
+            prev.floor === observation?.floor);
         queue.push(observation);
         report(status.error);
-        if (!status.error) void flush();
+        if (!status.error) {
+          if (observation?.kind === "progress" && sameFloor && queue.length < 32) {
+            scheduleProgressFlush();
+          } else {
+            void flush();
+          }
+        }
         return true;
       },
       flush,
       status: () => ({ ...status, pending: queue.length }),
       async close() {
+        clearProgressTimer();
         const saved = await flush();
         closed = true;
         connection?.close();

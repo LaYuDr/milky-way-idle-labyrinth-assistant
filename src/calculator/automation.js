@@ -13,15 +13,27 @@
       );
     };
 
+    let cachedPanelEl = null;
+    let cachedPanelFiberKey = "";
+    let cachedPanelInstance = null;
+
     ctx.findLabyrinthPanelInstanceFromFiber = function findLabyrinthPanelInstanceFromFiber(rootFiber) {
       if (!rootFiber || typeof rootFiber !== "object") {
         return null;
       }
+      // Check bounded ancestor chain first without letting BFS escape into the whole application tree.
+      let ancestor = rootFiber;
+      for (let depth = 0; ancestor && typeof ancestor === "object" && depth < 16; depth++) {
+        if (ctx.isLabyrinthPanelInstance(ancestor.stateNode)) {
+          return ancestor.stateNode;
+        }
+        ancestor = ancestor.return;
+      }
       const queue = [rootFiber];
       const visited = new Set();
       let steps = 0;
-      while (queue.length > 0 && steps < 12000) {
-        const fiber = queue.shift();
+      for (let head = 0; head < queue.length && steps < 12000; head++) {
+        const fiber = queue[head];
         if (!fiber || typeof fiber !== "object" || visited.has(fiber)) {
           continue;
         }
@@ -38,24 +50,35 @@
         if (fiber.sibling) {
           queue.push(fiber.sibling);
         }
-        if (fiber.return) {
-          queue.push(fiber.return);
-        }
       }
       return null;
     };
 
     ctx.getLabyrinthPanelInstance = function getLabyrinthPanelInstance() {
-      const panelElement = document.querySelector('div[class*="LabyrinthPanel_labyrinthPanel"]');
+      let panelElement = cachedPanelEl && cachedPanelEl.isConnected ? cachedPanelEl : null;
+      if (panelElement && ctx.isLabyrinthPanelInstance(cachedPanelInstance)) {
+        return cachedPanelInstance;
+      }
+      if (!panelElement) {
+        panelElement = document.querySelector('div[class*="LabyrinthPanel_labyrinthPanel"]');
+        cachedPanelEl = panelElement || null;
+        cachedPanelFiberKey = "";
+        cachedPanelInstance = null;
+      }
       if (!panelElement) {
         return null;
       }
-      const reactKey = Object.keys(panelElement).find((key) => key.startsWith("__reactFiber$"));
+      let reactKey = cachedPanelFiberKey;
+      if (!reactKey || !(reactKey in panelElement)) {
+        reactKey = Object.keys(panelElement).find((key) => key.startsWith("__reactFiber$")) || "";
+        cachedPanelFiberKey = reactKey;
+      }
       if (!reactKey) {
         return null;
       }
       const fiberNode = panelElement[reactKey];
-      return ctx.findLabyrinthPanelInstanceFromFiber(fiberNode);
+      cachedPanelInstance = ctx.findLabyrinthPanelInstanceFromFiber(fiberNode);
+      return cachedPanelInstance;
     };
 
     ctx.getAutomationEstimateTable = function getAutomationEstimateTable() {
@@ -278,17 +301,38 @@
       if (Number.isFinite(fromCombatSkill) && fromCombatSkill > 0) {
         return Math.floor(fromCombatSkill);
       }
-      const fromCombatDetails = ctx.finiteNumber(state?.combatUnit?.combatDetails?.combatLevel, NaN);
-      if (Number.isFinite(fromCombatDetails) && fromCombatDetails > 0) {
-        return Math.floor(fromCombatDetails);
+      if (state?.characterSkillMap) {
+        const hasAnyCombatSkill = Object.values(ctx.COMBAT_SKILL_HRID_BY_KEY).some(
+          (hrid) => ctx.getSkillLevel(state.characterSkillMap, hrid) > 0
+        );
+        if (hasAnyCombatSkill) {
+          const levels = ctx.getCombatSkillLevelsFromState(state);
+          const stamina = ctx.finiteNumber(levels.stamina, 1);
+          const intelligence = ctx.finiteNumber(levels.intelligence, 1);
+          const attack = ctx.finiteNumber(levels.attack, 1);
+          const defense = ctx.finiteNumber(levels.defense, 1);
+          const melee = ctx.finiteNumber(levels.melee, 1);
+          const ranged = ctx.finiteNumber(levels.ranged, 1);
+          const magic = ctx.finiteNumber(levels.magic, 1);
+          const maxAttackStyle = Math.max(melee, ranged, magic);
+          const maxPrimary = Math.max(attack, defense, melee, ranged, magic);
+          return Math.max(
+            0,
+            Math.floor(0.1 * (stamina + intelligence + attack + defense + maxAttackStyle) + 0.5 * maxPrimary)
+          );
+        }
+      }
+      const fromCharacter = ctx.finiteNumber(state?.character?.combatLevel, NaN);
+      if (Number.isFinite(fromCharacter) && fromCharacter > 0) {
+        return Math.floor(fromCharacter);
       }
       const fromCombatUnit = ctx.finiteNumber(state?.combatUnit?.combatLevel, NaN);
       if (Number.isFinite(fromCombatUnit) && fromCombatUnit > 0) {
         return Math.floor(fromCombatUnit);
       }
-      const fromCharacter = ctx.finiteNumber(state?.character?.combatLevel, NaN);
-      if (Number.isFinite(fromCharacter) && fromCharacter > 0) {
-        return Math.floor(fromCharacter);
+      const fromCombatDetails = ctx.finiteNumber(state?.combatUnit?.combatDetails?.combatLevel, NaN);
+      if (Number.isFinite(fromCombatDetails) && fromCombatDetails > 0) {
+        return Math.floor(fromCombatDetails);
       }
 
       const levels = ctx.getCombatSkillLevelsFromState(state);
@@ -646,20 +690,46 @@
       ctx.positionPreviewTooltip(tooltip, event.clientX, event.clientY);
     };
 
+    function bindThrottledTooltipHover(cell, showFn) {
+      let frameId = null;
+      let lastX = 0;
+      let lastY = 0;
+      const cancelPending = () => {
+        if (frameId !== null) {
+          if (typeof ctx.window?.cancelAnimationFrame === "function") ctx.window.cancelAnimationFrame(frameId);
+          else ctx.clearTimeout(frameId);
+          frameId = null;
+        }
+      };
+      ctx.listen(cell, "mouseenter", (event) => {
+        cancelPending();
+        showFn(cell, event);
+      });
+      ctx.listen(cell, "mousemove", (event) => {
+        lastX = event.clientX;
+        lastY = event.clientY;
+        if (frameId !== null) return;
+        const schedule =
+          typeof ctx.window?.requestAnimationFrame === "function"
+            ? (cb) => ctx.window.requestAnimationFrame(cb)
+            : (cb) => ctx.setTimeout(cb, 16);
+        frameId = schedule(() => {
+          frameId = null;
+          if (!ctx.destroyed) showFn(cell, { clientX: lastX, clientY: lastY });
+        });
+      });
+      ctx.listen(cell, "mouseleave", () => {
+        cancelPending();
+        ctx.hidePreviewTooltip();
+      });
+    }
+
     ctx.bindAutomationEstimateCellEvents = function bindAutomationEstimateCellEvents(cell) {
       if (!cell || cell[ctx.AUTOMATION_ESTIMATE_CELL_BOUND_FLAG]) {
         return;
       }
       cell[ctx.AUTOMATION_ESTIMATE_CELL_BOUND_FLAG] = true;
-      ctx.listen(cell, "mouseenter", (event) => {
-        ctx.showAutomationEstimateTooltip(cell, event);
-      });
-      ctx.listen(cell, "mousemove", (event) => {
-        ctx.showAutomationEstimateTooltip(cell, event);
-      });
-      ctx.listen(cell, "mouseleave", () => {
-        ctx.hidePreviewTooltip();
-      });
+      bindThrottledTooltipHover(cell, ctx.showAutomationEstimateTooltip);
       ctx.listen(cell, "contextmenu", (event) => {
         const roomTypeKey = String(cell.getAttribute("data-mwi-labyrinth-calc-auto-room-key") || "");
         if (!roomTypeKey) {
@@ -682,15 +752,7 @@
         return;
       }
       cell[ctx.AUTOMATION_RECOMMEND_CELL_BOUND_FLAG] = true;
-      ctx.listen(cell, "mouseenter", (event) => {
-        ctx.showAutomationRecommendTooltip(cell, event);
-      });
-      ctx.listen(cell, "mousemove", (event) => {
-        ctx.showAutomationRecommendTooltip(cell, event);
-      });
-      ctx.listen(cell, "mouseleave", () => {
-        ctx.hidePreviewTooltip();
-      });
+      bindThrottledTooltipHover(cell, ctx.showAutomationRecommendTooltip);
       ctx.listen(cell, "contextmenu", (event) => {
         const roomTypeKey = String(cell.getAttribute("data-mwi-labyrinth-calc-auto-room-key") || "");
         if (!roomTypeKey) {

@@ -91,7 +91,7 @@ try {
     await change("规划使用数量", "3");
     for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "放大地图", exact: true }).click();
     await page.getByRole("checkbox", { name: "自动路线", exact: true }).uncheck();
-    await page.locator(".mwi-lab-floor-toggle").click();
+    await page.locator('.mwi-lab-strategy-btn[data-strategy="speed"]').click();
     // Persist the user toggle then reload immediately, rather than waiting for the optional distribution scan.
     await page.getByRole("checkbox", { name: "胜率分布", exact: true }).evaluate((input) => {
       input.checked = true;
@@ -105,7 +105,10 @@ try {
     assert.equal(await page.getByRole("button", { name: "恢复地图大小至 100%", exact: true }).textContent(), "130%");
     assert.equal(await page.getByRole("checkbox", { name: "自动路线", exact: true }).isChecked(), false);
     assert.equal(await page.getByRole("checkbox", { name: "胜率分布", exact: true }).isChecked(), true);
-    assert.equal(await page.locator(".mwi-lab-floor-toggle").getAttribute("aria-pressed"), "true");
+    assert.equal(
+      await page.locator('.mwi-lab-strategy-btn[data-strategy="speed"]').getAttribute("aria-checked"),
+      "true"
+    );
     // Restore an intentionally unlocked count only on the same floor.
     await change("规划使用数量", "4");
     const plus = page.getByRole("button", { name: "增加一盏", exact: true });
@@ -119,7 +122,7 @@ try {
       window.draw();
     });
     await page.waitForFunction(() => document.querySelector("#mwi-lab-beacon-quantity").value === "4");
-    assert.equal(await page.locator(".mwi-lab-floor-toggle").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator('.mwi-lab-strategy-btn[data-strategy="off"]').getAttribute("aria-checked"), "true");
     assert.equal(
       await page.evaluate(() => JSON.parse(localStorage.getItem("mwi-labyrinth:beacon-quantity:v1")).quantity),
       5
@@ -130,7 +133,8 @@ try {
     assert.equal(await page.getByLabel("规划使用数量", { exact: true }).inputValue(), "0");
     await page.evaluate(() => {
       localStorage.setItem("mwi-labyrinth:beacon-quantity:v1", '{"quantity":-3}');
-      localStorage.setItem("mwi-labyrinth:route-display:v1", "broken");
+      localStorage.setItem("mwi-labyrinth:route-display:v2", "broken");
+      localStorage.removeItem("mwi-labyrinth:route-display:v1");
     });
     await page.reload();
     await prepare();

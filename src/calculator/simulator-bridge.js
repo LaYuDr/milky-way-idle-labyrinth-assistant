@@ -331,6 +331,10 @@
           ""
       );
       const setup = ctx.buildSimulatorImportSetFromPlayerDto(state, playerData.playerDto);
+      const communityBuffs =
+        typeof ctx.getActiveCombatCommunityBuffs === "function"
+          ? ctx.getActiveCombatCommunityBuffs(state)
+          : { mooPass: false, comExp: 0 };
       const ownerKey = (/^test[.]/.test(ctx.window.location.hostname) ? "test:" : "live:") + characterId;
       return {
         source: ctx.SIMULATOR_BRIDGE_SOURCE,
@@ -341,6 +345,7 @@
         roomLevel,
         coffeeCrateItemHrid,
         foodCrateItemHrid,
+        communityBuffs,
         importSet: {
           player: setup.player,
           abilities: setup.abilities,

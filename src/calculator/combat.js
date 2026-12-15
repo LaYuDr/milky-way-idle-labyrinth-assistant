@@ -210,15 +210,27 @@
       if (!details) {
         return null;
       }
-      // Monster template max HP/MP already includes monster-specific modifiers (e.g. aura-like effects).
-      // Prefer scaling template values directly to avoid underestimating preview stats.
-      const scaledTemplateMaxHp = ctx.finiteNumber(monsterDetails.maxHitpoints, NaN) * mazeScale;
-      const scaledTemplateMaxMp = ctx.finiteNumber(monsterDetails.maxManapoints, NaN) * mazeScale;
-      if (Number.isFinite(scaledTemplateMaxHp) && scaledTemplateMaxHp > 0) {
-        details.maxHitpoints = Math.max(1, Math.floor(scaledTemplateMaxHp));
+      // Official client formula (getProportionallyScaledCombatDetails + initializeCombatDetails):
+      // maxHP/MP keeps the constant +10 unscaled, then applies maxHitpointsRatio/maxManapointsRatio.
+      const hpRatio = ctx.finiteNumber(monsterDetails.combatStats?.maxHitpointsRatio, NaN);
+      const mpRatio = ctx.finiteNumber(monsterDetails.combatStats?.maxManapointsRatio, NaN);
+      if (Number.isFinite(hpRatio)) {
+        const flatHp = ctx.finiteNumber(monsterDetails.combatStats?.maxHitpoints, 0);
+        details.maxHitpoints = Math.max(1, Math.floor((10 * (10 + levels.stamina) + flatHp) * (1 + hpRatio)));
+      } else {
+        const scaledTemplateMaxHp = ctx.finiteNumber(monsterDetails.maxHitpoints, NaN) * mazeScale;
+        if (Number.isFinite(scaledTemplateMaxHp) && scaledTemplateMaxHp > 0) {
+          details.maxHitpoints = Math.max(1, Math.floor(scaledTemplateMaxHp));
+        }
       }
-      if (Number.isFinite(scaledTemplateMaxMp) && scaledTemplateMaxMp > 0) {
-        details.maxManapoints = Math.max(1, Math.floor(scaledTemplateMaxMp));
+      if (Number.isFinite(mpRatio)) {
+        const flatMp = ctx.finiteNumber(monsterDetails.combatStats?.maxManapoints, 0);
+        details.maxManapoints = Math.max(1, Math.floor((10 * (10 + levels.intelligence) + flatMp) * (1 + mpRatio)));
+      } else {
+        const scaledTemplateMaxMp = ctx.finiteNumber(monsterDetails.maxManapoints, NaN) * mazeScale;
+        if (Number.isFinite(scaledTemplateMaxMp) && scaledTemplateMaxMp > 0) {
+          details.maxManapoints = Math.max(1, Math.floor(scaledTemplateMaxMp));
+        }
       }
       // Use game's labyrinth rule: armor/resistance scales by room level from base values.
       details.totalArmor = ctx.finiteNumber(monsterDetails.totalArmor, details.totalArmor) * mazeScale;

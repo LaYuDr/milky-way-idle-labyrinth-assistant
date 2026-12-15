@@ -78,8 +78,14 @@
 @media (prefers-reduced-motion:reduce){#${BAR_ID} *, .${CTRL_CLASS}, .${CTRL_CLASS} *{transition:none!important}}
 `;
 
+  const zhNumberFormatter =
+    typeof Intl?.NumberFormat === "function" ? new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }) : null;
   const fmt = (n) =>
-    typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("zh-CN", { maximumFractionDigits: 1 }) : "—";
+    typeof n === "number" && Number.isFinite(n)
+      ? zhNumberFormatter
+        ? zhNumberFormatter.format(n)
+        : n.toLocaleString("zh-CN", { maximumFractionDigits: 1 })
+      : "—";
 
   function glyph(name) {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

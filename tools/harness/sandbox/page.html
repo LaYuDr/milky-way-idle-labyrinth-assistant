@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>迷宫 1:1 本地模拟沙盒</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1724;
+        --surface: #172235;
+        --panel: #1d2b42;
+        --line: #2d4161;
+        --text: #e6eefc;
+        --muted: #93a7c7;
+        --accent: #4c8dff;
+        --green: #2cc97b;
+        --red: #e85d5d;
+        --gold: #f0b949;
+        --purple: #a57cff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          13px/1.45 system-ui,
+          -apple-system,
+          "PingFang SC",
+          sans-serif;
+      }
+      main {
+        max-width: 1420px;
+        margin: 0 auto;
+        padding: 18px 20px 32px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 14px;
+        color: #cfe0ff;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: var(--text);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 9px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--accent);
+        background: #223454;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button[aria-pressed="true"] {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .status {
+        margin: 0 0 12px;
+        padding: 8px 12px;
+        border-radius: 6px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        color: #b7d2ff;
+      }
+      .status.error {
+        border-color: var(--red);
+        color: #ffb8b8;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(420px, 600px) minmax(420px, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      @media (max-width: 980px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 14px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .cfg-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .cfg-grid label {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .map-grid {
+        display: grid;
+        grid-template-columns: repeat(var(--n), minmax(52px, 1fr));
+        gap: 4px;
+        margin-top: 10px;
+      }
+      .cell {
+        position: relative;
+        aspect-ratio: 1;
+        padding: 4px 2px;
+        border-radius: 6px;
+        border: 1px solid #2b3c57;
+        background: #131e30;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        gap: 1px;
+        text-align: center;
+        overflow: hidden;
+      }
+      .cell.hidden-cell {
+        background: #0d1422;
+        border-color: #1f2d44;
+      }
+      .cell.god-peek {
+        background: #141f31;
+        border-style: dashed;
+        opacity: 0.78;
+      }
+      .cell.cleared {
+        background: #16322b;
+        border-color: #2b7556;
+      }
+      .cell.shrouded {
+        background: #27203d;
+        border-color: var(--purple);
+      }
+      .cell.start {
+        background: #193556;
+        border-color: var(--accent);
+      }
+      .cell.exit {
+        background: #3d2c14;
+        border-color: var(--gold);
+      }
+      .cell.treasure {
+        background: #3a3117;
+        border-color: var(--gold);
+      }
+      .cell.blocked:not(.cleared) {
+        background: #361b23;
+        border-color: #823644;
+      }
+      .cell.actionable {
+        box-shadow: inset 0 0 0 2px var(--green);
+      }
+      .cell.shroud-target {
+        box-shadow: inset 0 0 0 2px var(--purple);
+      }
+      .cell.beacon-preview {
+        background: #2b4c6b !important;
+        border-color: #7cc4ff !important;
+      }
+      .coord {
+        position: absolute;
+        top: 2px;
+        left: 3px;
+        font-size: 9px;
+        color: #6d84a8;
+      }
+      .beacon-badge {
+        position: absolute;
+        top: 2px;
+        right: 3px;
+        font-size: 10px;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: var(--accent);
+        color: #fff;
+      }
+      .room-name {
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.15;
+      }
+      .room-name.muted {
+        color: #4d6282;
+        font-size: 15px;
+      }
+      .room-lv {
+        font-size: 10px;
+        color: #d6e4ff;
+      }
+      .room-lv.warn {
+        color: #ff8080;
+        font-weight: 700;
+      }
+      .room-rate {
+        font-size: 10px;
+        color: #9be7b9;
+      }
+      .room-tag {
+        font-size: 10px;
+        color: var(--gold);
+        font-weight: 600;
+      }
+      .room-flag {
+        position: absolute;
+        bottom: 2px;
+        right: 3px;
+        font-size: 9px;
+        color: #d2baff;
+      }
+      .room-flag.fail {
+        color: #ff9c9c;
+      }
+      .stats-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px 12px;
+        font-size: 12px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 82px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+      }
+      .table-wrap {
+        max-height: 300px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 5px 6px;
+        border-bottom: 1px solid #24344e;
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: var(--panel);
+        color: var(--muted);
+      }
+      .mini-input {
+        width: 62px;
+        padding: 2px 5px;
+        font-size: 12px;
+      }
+      .log-list {
+        margin: 0;
+        padding: 0 0 0 18px;
+        max-height: 220px;
+        overflow: auto;
+        font-size: 12px;
+      }
+      .log-list li {
+        margin-bottom: 4px;
+      }
+      .log-floor {
+        display: inline-block;
+        padding: 0 4px;
+        margin-right: 4px;
+        border-radius: 4px;
+        background: #253858;
+        color: #9dc2ff;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>迷宫 1:1 本地模拟沙盒</h1>
+          <div id="floor-summary" style="color: var(--muted); margin-top: 2px"></div>
+        </div>
+        <div class="row">
+          <button id="btn-god-view" type="button" aria-pressed="false">上帝视角：关（真实迷雾）</button>
+          <button id="btn-next-floor" type="button" disabled>进入下一层</button>
+        </div>
+      </header>
+
+      <div id="status-bar" class="status"></div>
+
+      <div class="layout">
+        <section>
+          <div class="card">
+            <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+              <div class="row">
+                <button id="mode-enter" type="button" aria-pressed="true">进入挑战（火把）</button>
+                <button id="mode-shroud" type="button" aria-pressed="false">使用斗篷（Shroud）</button>
+                <button id="mode-beacon" type="button" aria-pressed="false">投放探照灯（Beacon）</button>
+              </div>
+              <label class="row" style="font-size: 12px; color: var(--muted)">
+                <input id="cfg-retry" type="checkbox" checked />
+                自动重试至上限
+              </label>
+            </div>
+            <div id="map-grid" class="map-grid"></div>
+          </div>
+
+          <div class="card">
+            <h2>补给与战利品（1:1 官方公式）</h2>
+            <div id="supplies-summary" class="stats-grid" style="margin-bottom: 10px"></div>
+            <div id="loot-summary" class="stats-grid"></div>
+          </div>
+
+          <div class="card">
+            <h2>行动日志</h2>
+            <ol id="action-log" class="log-list"></ol>
+          </div>
+        </section>
+
+        <aside>
+          <div class="card">
+            <h2>楼层、种子与补给设置</h2>
+            <div class="cfg-grid">
+              <label>
+                起始楼层
+                <input id="cfg-floor" type="number" min="1" max="30" value="11" />
+              </label>
+              <label>
+                地图种子
+                <input id="cfg-seed" type="number" value="202611" />
+              </label>
+              <label>
+                单房最大尝试次数
+                <input id="cfg-attempts" type="number" min="1" max="99" value="5" />
+              </label>
+              <label>
+                火把档位
+                <select id="cfg-torch-tier">
+                  <option value="/items/expert_torch" selected>专家火把（20%保留）</option>
+                  <option value="/items/advanced_torch">高级火把（10%保留）</option>
+                  <option value="/items/basic_torch">基础火把（0%保留）</option>
+                </select>
+              </label>
+              <label>
+                火把数量
+                <input id="cfg-torch-count" type="number" min="0" max="400" value="40" />
+              </label>
+              <label>
+                斗篷档位
+                <select id="cfg-shroud-tier">
+                  <option value="/items/expert_shroud" selected>专家斗篷（无等级上限）</option>
+                  <option value="/items/advanced_shroud">高级斗篷（≤100级）</option>
+                  <option value="/items/basic_shroud">基础斗篷（≤50级）</option>
+                </select>
+              </label>
+              <label>
+                斗篷数量
+                <input id="cfg-shroud-count" type="number" min="0" max="20" value="12" />
+              </label>
+              <label>
+                探照灯档位
+                <select id="cfg-beacon-tier">
+                  <option value="/items/expert_beacon" selected>专家探照灯（13格菱形）</option>
+                  <option value="/items/advanced_beacon">高级探照灯（9格3×3）</option>
+                  <option value="/items/basic_beacon">基础探照灯（5格十字）</option>
+                </select>
+              </label>
+              <label>
+                探照灯数量
+                <input id="cfg-beacon-count" type="number" min="0" max="20" value="10" />
+              </label>
+              <label>
+                茶箱
+                <select id="cfg-tea">
+                  <option value="/items/expert_tea_crate" selected>专家茶箱</option>
+                  <option value="/items/advanced_tea_crate">高级茶箱</option>
+                  <option value="/items/basic_tea_crate">基础茶箱</option>
+                  <option value="">不带</option>
+                </select>
+              </label>
+              <label>
+                咖啡箱
+                <select id="cfg-coffee">
+                  <option value="/items/expert_coffee_crate" selected>专家咖啡箱</option>
+                  <option value="/items/advanced_coffee_crate">高级咖啡箱</option>
+                  <option value="/items/basic_coffee_crate">基础咖啡箱</option>
+                  <option value="">不带</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <button id="btn-start-run" type="button">按当前设置重开</button>
+              <button id="btn-random-seed" type="button">随机新种子</button>
+              <button id="btn-preset-f11" type="button">预设：11层高压冲层</button>
+              <button id="btn-preset-balanced" type="button">预设：6层均衡</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>网页角色数据导入（只读）</h2>
+            <div class="row" style="margin-bottom: 8px">
+              <button id="btn-copy-snippet" type="button">复制游戏网页导出命令</button>
+              <button id="btn-import-json" type="button">导入下方 JSON</button>
+              <button id="btn-export-json" type="button">导出当前配置</button>
+            </div>
+            <textarea
+              id="import-json"
+              placeholder="在游戏页面 F12 控制台运行导出命令，将复制出的 JSON 粘贴到这里点击导入"
+            ></textarea>
+          </div>
+
+          <div class="card">
+            <h2>当前层 20 种房型通关能力（可直接修改参数）</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>房型</th>
+                    <th>类别</th>
+                    <th>有效等级</th>
+                    <th>跳过阈值</th>
+                    <th>效率/上限级</th>
+                    <th>本层胜率区间</th>
+                    <th>判定</th>
+                  </tr>
+                </thead>
+                <tbody id="profile-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+    <script>
+      /* CORE_SOURCE */
+      /* BEACONS_SOURCE */
+      /* SHROUDS_SOURCE */
+      /* RULES_SOURCE */
+      /* ENGINE_SOURCE */
+      /* APP_SOURCE */
+    </script>
+  </body>
+</html>

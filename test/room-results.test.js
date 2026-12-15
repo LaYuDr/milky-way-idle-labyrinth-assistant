@@ -360,3 +360,27 @@ test("战斗属性指纹变化后旧缓存被标记过期并触发补算，匹�
   f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.389, expectedSecondsPerClear: 280 }, f.cells[0]);
   assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
 });
+
+test("getRoomEvaluations 只读返回本层每格 {p, t_s, t_f, σ, queueable}，楼层不匹配返回空", () => {
+  const f = fixture();
+  f.state.characterLabyrinth.shroudItemHrid = "/items/advanced_shroud";
+  f.state.characterLabyrinth.roomData[0][0] = {
+    roomType: "skilling",
+    skillHrid: "/skills/milking",
+    recommendedLevel: 110
+  };
+  f.ctx.syncRoomResultScope(f.state);
+  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 180, debug: "ok" }, f.cells[0]);
+  const floorKey = JSON.stringify(["a", "run1", 1]);
+  const evals = f.ctx.getRoomEvaluations(floorKey);
+  assert.ok(evals["0,0"]);
+  assert.equal(evals["0,0"].p, 0.5);
+  assert.equal(evals["0,0"].t_f, 120);
+  assert.ok(Math.abs(evals["0,0"].t_s - 58) < 1e-6);
+  assert.equal(evals["0,0"].queueable, true);
+  assert.equal("σ" in evals["0,0"], true);
+
+  // Mismatched floorKey returns empty object without mutating cache.
+  assert.equal(Object.keys(f.ctx.getRoomEvaluations(JSON.stringify(["a", "run1", 2]))).length, 0);
+  assert.ok(f.ctx.getRoomEvaluations(floorKey)["0,0"]);
+});

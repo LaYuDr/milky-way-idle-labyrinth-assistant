@@ -7,8 +7,13 @@
   let view = null,
     timer = null,
     observer = null,
+    observerTarget = null,
+    observerMode = "",
+    refreshFrame = null,
     destroyed = false,
     fingerprint = null,
+    lastRevealSignature = null,
+    lastGrid = null,
     lastNodes = [],
     previousRoute = null,
     previousQueue = [],
@@ -22,10 +27,14 @@
       if (!map) {
         view?.hide();
         fingerprint = null;
+        lastRevealSignature = null;
+        lastGrid = null;
         routeFingerprint = null;
         previousRoute = null;
+        syncObserverScope(null);
         return;
       }
+      syncObserverScope(map.grid);
       globalThis.MwiLabyrinthShrouds?.apply(map, state);
       globalThis.MwiLabyrinthBeacons?.apply(map, state);
       const terrainSignature = JSON.stringify([
@@ -36,12 +45,27 @@
         map.shroudInfoKnown
       ]);
       const signature = JSON.stringify([terrainSignature, map.queue]);
+      const revealSignature = JSON.stringify([
+        map.floorKey,
+        map.beaconMode,
+        map.shroudMode,
+        map.beaconHover,
+        map.beaconPreviewCount,
+        map.beaconAdvice?.remaining ?? null,
+        map.beaconAdvice?.item ?? "",
+        map.beaconAdvice?.count ?? null,
+        calculator?.context?.latestRoomEstimateByRoomKey?.size ?? 0
+      ]);
       if (
         signature === fingerprint &&
         document.getElementById("mwi-labyrinth-planner") &&
         map.nodes.every((node, index) => node === lastNodes[index])
       ) {
-        view?.updateReveal(map);
+        if (map.grid !== lastGrid || revealSignature !== lastRevealSignature) {
+          view?.updateReveal(map);
+          lastGrid = map.grid;
+          lastRevealSignature = revealSignature;
+        }
         return;
       }
       if (!view) view = globalThis.MwiLabyrinthView.create(document);
@@ -59,16 +83,65 @@
       previousRoute = (result.main || result.breakthrough)?.path || null;
       previousQueue = [...map.queue];
       routeFingerprint = terrainSignature;
-      view.update(map, result);
+      view.update(map, result, state, calculator);
       fingerprint = signature;
+      lastGrid = map.grid;
+      lastRevealSignature = revealSignature;
       lastNodes = map.nodes;
     } catch (error) {
       fingerprint = null;
+      lastRevealSignature = null;
+      lastGrid = null;
       routeFingerprint = null;
       previousRoute = null;
       if (!view) view = globalThis.MwiLabyrinthView.create(document);
       view.error(`无法规划：${error.message}`, document.querySelector('[class*="LabyrinthPanel_roomGrid"]'));
     }
+  }
+  const panelSelector = '[class*="LabyrinthPanel_labyrinthPanel"]';
+  const gridSelector = '[class*="LabyrinthPanel_roomGrid"]';
+  const supplySelector = '[class*="LabyrinthPanel_supplyWithButton"]';
+  const owned =
+    '[id^="mwi-labyrinth-"], .mwi-lab-route, .mwi-lab-path-svg, .mwi-lab-entered-tick, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, [class^="mwi-labyrinth-calc-"]';
+  const panelObservation = {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["class", "hidden", "aria-hidden", "href", "xlink:href", "src"]
+  };
+  const mountObservation = {
+    childList: true,
+    subtree: true
+  };
+  function syncObserverScope(grid) {
+    if (!observer || destroyed || typeof document === "undefined") return;
+    const panel = grid?.isConnected ? grid.closest(panelSelector) : null;
+    const nextTarget = panel || document.documentElement;
+    const nextMode = panel ? "panel" : "mount";
+    if (observerTarget === nextTarget && observerMode === nextMode && nextTarget?.isConnected) return;
+    observer.disconnect();
+    observerTarget = nextTarget;
+    observerMode = nextMode;
+    if (nextTarget) {
+      observer.observe(nextTarget, nextMode === "panel" ? panelObservation : mountObservation);
+    }
+  }
+  function scheduleRefresh() {
+    if (destroyed || refreshFrame !== null) return;
+    const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
+    refreshFrame = schedule(() => {
+      refreshFrame = null;
+      if (destroyed) return;
+      observer?.disconnect();
+      observerTarget = null;
+      observerMode = "";
+      try {
+        refresh();
+      } finally {
+        if (!destroyed) syncObserverScope(lastGrid);
+      }
+    });
   }
   const instance = Object.freeze({
     version: "__BUILD_VERSION__",
@@ -77,7 +150,14 @@
     destroy() {
       destroyed = true;
       if (timer !== null) clearInterval(timer);
+      if (refreshFrame !== null) {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(refreshFrame);
+        else clearTimeout(refreshFrame);
+        refreshFrame = null;
+      }
       observer?.disconnect();
+      observerTarget = null;
+      observerMode = "";
       view?.destroy();
       calculator?.destroy();
       globalThis.MwiLabyrinthSidebar.destroy();
@@ -98,16 +178,6 @@
     } catch (error) {
       console.error("[迷宫助手] 胜率模块启动失败", error);
     }
-    const gridSelector = '[class*="LabyrinthPanel_roomGrid"]';
-    const supplySelector = '[class*="LabyrinthPanel_supplyWithButton"]';
-    const owned = '[id^="mwi-labyrinth-"], .mwi-lab-route, [class^="mwi-labyrinth-calc-"]';
-    const observation = {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ["class", "style", "hidden", "aria-hidden", "href", "xlink:href", "src"]
-    };
     observer = new MutationObserver((records) => {
       const relevant = records.some((record) => {
         const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
@@ -130,15 +200,10 @@
         );
       });
       if (!relevant) return;
-      observer.disconnect();
-      try {
-        refresh();
-      } finally {
-        if (!destroyed) observer.observe(document.documentElement, observation);
-      }
+      scheduleRefresh();
     });
     refresh();
-    observer.observe(document.documentElement, observation);
+    syncObserverScope(lastGrid);
     timer = setInterval(refresh, 1000);
   }
 })();

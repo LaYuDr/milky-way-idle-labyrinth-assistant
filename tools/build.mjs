@@ -28,7 +28,14 @@ export function outputs(root = ROOT) {
     "route-lab.html": read(root, "tools/harness/route-lab/page.html")
       .replace("/* CORE_SOURCE */", () => read(root, "src/core.js"))
       .replace("/* MODEL_SOURCE */", () => read(root, "tools/harness/route-lab/model.js"))
-      .replace("/* APP_SOURCE */", () => read(root, "tools/harness/route-lab/app.js"))
+      .replace("/* APP_SOURCE */", () => read(root, "tools/harness/route-lab/app.js")),
+    "sandbox.html": read(root, "tools/harness/sandbox/page.html")
+      .replace("/* CORE_SOURCE */", () => read(root, "src/core.js"))
+      .replace("/* BEACONS_SOURCE */", () => read(root, "src/runtime/beacons.js"))
+      .replace("/* SHROUDS_SOURCE */", () => read(root, "src/runtime/shrouds.js"))
+      .replace("/* RULES_SOURCE */", () => read(root, "src/planner/rules.js"))
+      .replace("/* ENGINE_SOURCE */", () => read(root, "tools/harness/sandbox/engine.js"))
+      .replace("/* APP_SOURCE */", () => read(root, "tools/harness/sandbox/app.js"))
   };
 }
 export function build(root = ROOT) {

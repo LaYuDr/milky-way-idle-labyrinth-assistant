@@ -92,9 +92,14 @@
   network.watch((origin) => {
     plannerUrl = origin + "/";
     for (const link of document.querySelectorAll("a[" + linkAttribute + "]")) {
-      const target = new URL(link.href);
-      if (!["https://layu.love", "https://layu.shapez.ltd"].includes(target.origin)) continue;
-      link.href = origin + target.pathname + target.search + target.hash;
+      try {
+        const target = new URL(link.href);
+        if (!["https://layu.love", "https://layu.shapez.ltd"].includes(target.origin)) continue;
+        const next = origin + target.pathname + target.search + target.hash;
+        if (link.href !== next) link.href = next;
+      } catch {
+        // Ignore malformed hrefs.
+      }
     }
   });
 
@@ -125,18 +130,31 @@
       // Fall through to DOM and Clipboard API fallbacks.
     }
     let copied = false;
+    const prevActive = document.activeElement;
     try {
       const ta = document.createElement("textarea");
       ta.value = text;
       ta.setAttribute("readonly", "");
       ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
       (document.body || document.documentElement)?.appendChild(ta);
-      ta.focus();
+      try {
+        ta.focus({ preventScroll: true });
+      } catch {
+        ta.focus();
+      }
       ta.select();
       copied = Boolean(document.execCommand?.("copy"));
       ta.remove();
     } catch {
       // Fall through to Clipboard API fallback.
+    } finally {
+      try {
+        if (prevActive && prevActive.isConnected !== false && typeof prevActive.focus === "function") {
+          prevActive.focus({ preventScroll: true });
+        }
+      } catch {
+        // Ignore focus restoration errors.
+      }
     }
     if (!copied) {
       try {
@@ -185,13 +203,20 @@
     if (copied && link) {
       link.href = `${plannerUrl}?mwi_entry=${route}&mwi_clip=1#${route}`;
       flashCopiedHint(link);
-      window.setTimeout(() => {
+      window.clearTimeout(Number(link.dataset?.layuClipTimer || 0));
+      const clipTimer = window.setTimeout(() => {
+        if (link.dataset) delete link.dataset.layuClipTimer;
         if (link.href.includes("mwi_clip=1")) {
-          const target = new URL(link.href);
-          target.searchParams.delete("mwi_clip");
-          link.href = target.href;
+          try {
+            const target = new URL(link.href);
+            target.searchParams.delete("mwi_clip");
+            link.href = target.href;
+          } catch {
+            // Ignore malformed hrefs.
+          }
         }
       }, 5000);
+      if (link.dataset) link.dataset.layuClipTimer = String(clipTimer);
     }
     return copied;
   }
@@ -221,23 +246,37 @@
         return;
       stop();
       const data = await payload;
-      if (data && !tab.closed)
-        tab.postMessage({ type: "mwi-planner-delivery", id, kind, payload: data }, target.origin);
+      if (data && !tab.closed) {
+        try {
+          tab.postMessage({ type: "mwi-planner-delivery", id, kind, payload: data }, target.origin);
+        } catch {
+          // Ignore closed or unreachable target tab.
+        }
+      }
     }
     const deadline = Date.now() + 60000;
     const timer = window.setInterval(() => {
       if (tab.closed || Date.now() > deadline) return stop();
-      if (target) tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
+      if (target) {
+        try {
+          tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
+        } catch {
+          stop();
+        }
+      }
     }, 300);
     window.addEventListener("message", ready);
-    network.resolve().then((origin) => {
-      if (tab.closed) return stop();
-      target = new URL(origin);
-      target.hash = route;
-      if (kind === "bundle") target.searchParams.set("mwi_entry", route);
-      target.searchParams.set("handoff", id);
-      tab.location.replace(target.href);
-    });
+    network
+      .resolve()
+      .then((origin) => {
+        if (tab.closed) return stop();
+        target = new URL(origin);
+        target.hash = route;
+        if (kind === "bundle") target.searchParams.set("mwi_entry", route);
+        target.searchParams.set("handoff", id);
+        tab.location.replace(target.href);
+      })
+      .catch(() => stop());
     return true;
   }
 
@@ -276,8 +315,12 @@
         if (network.isFresh()) return;
         event.preventDefault();
         network.resolve().then((origin) => {
-          const target = new URL(link.href);
-          link.href = origin + target.pathname + target.search + target.hash;
+          try {
+            const target = new URL(link.href);
+            link.href = origin + target.pathname + target.search + target.hash;
+          } catch {
+            // Keep existing href if malformed.
+          }
           link.click();
         });
       };
@@ -308,14 +351,45 @@
     if (root.hasAttribute(ownerAttribute)) {
       if (!root.hasAttribute("data-layu-planner-sidebar-arrival")) {
         root.setAttribute("data-layu-planner-sidebar-arrival", "");
+        const linkSel = "a[" + linkAttribute + "]";
+        let upgradeQueued = false;
         const upgrade = () => {
-          for (const link of root.querySelectorAll("a[" + linkAttribute + "]")) {
+          upgradeQueued = false;
+          for (const link of root.querySelectorAll(linkSel)) {
             const route = link.getAttribute(linkAttribute);
-            if (["labyrinth", "simulator"].includes(route))
-              link.href = plannerUrl + "?mwi_entry=" + route + "#" + route;
+            if (!["labyrinth", "simulator"].includes(route)) continue;
+            if (link.href.includes("mwi_clip=1")) continue;
+            const next = plannerUrl + "?mwi_entry=" + route + "#" + route;
+            if (link.href !== next) link.href = next;
           }
         };
-        new MutationObserver(upgrade).observe(root, { childList: true, subtree: true });
+        const scheduleUpgrade = () => {
+          if (upgradeQueued) return;
+          upgradeQueued = true;
+          if (typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(upgrade);
+          } else {
+            Promise.resolve().then(upgrade);
+          }
+        };
+        const hasPlannerLink = (nodes) => {
+          if (!nodes || !nodes.length) return false;
+          for (let i = 0; i < nodes.length; i++) {
+            const node = nodes[i];
+            if (node?.nodeType === 1 && (node.matches?.(linkSel) || node.querySelector?.(linkSel))) {
+              return true;
+            }
+          }
+          return false;
+        };
+        new MutationObserver((records) => {
+          for (let i = 0; i < records.length; i++) {
+            if (hasPlannerLink(records[i].addedNodes) || hasPlannerLink(records[i].removedNodes)) {
+              scheduleUpgrade();
+              return;
+            }
+          }
+        }).observe(root, { childList: true, subtree: true });
         upgrade();
       }
       return;
@@ -335,8 +409,11 @@
     });
     const [labyrinth, simulator] = entries;
 
+    let lastLocale = "";
     function localize() {
       const locale = readLocale();
+      if (locale === lastLocale) return;
+      lastLocale = locale;
       const [hint, ...names] = /^zh-(?:tw|hk|mo|hant)(?:-|$)/i.test(locale)
         ? ["在新分頁開啟", "迷宮配裝優化 LAYU", "超級戰鬥模擬器 LAYU"]
         : /^zh(?:-|$)/i.test(locale)
@@ -348,11 +425,45 @@
         if (!link.dataset?.layuHintTimer && link.textContent !== name) {
           link.textContent = name;
         }
-        link.setAttribute("aria-label", `${name} (${hint})`);
+        const ariaLabel = `${name} (${hint})`;
+        if (link.getAttribute?.("aria-label") !== ariaLabel) {
+          link.setAttribute("aria-label", ariaLabel);
+        }
       });
     }
 
-    const localeObserver = new MutationObserver(localize);
+    const isOwnEntry = (node) => {
+      const el = node?.nodeType === 1 ? node : node?.parentElement;
+      return Boolean(el && entries.some((entry) => entry === el || entry.contains?.(el)));
+    };
+    const localeObserver = new MutationObserver((records) => {
+      if (records.every((record) => isOwnEntry(record.target))) return;
+      localize();
+    });
+
+    let observingRoot = false;
+    const sidebarObserver = new MutationObserver((records) => {
+      if (!sidebar?.isConnected || records.some((record) => record.target === sidebar)) mount();
+    });
+
+    function watchSidebar() {
+      if (sidebar?.isConnected) {
+        if (observingRoot) {
+          sidebarObserver.disconnect();
+          observingRoot = false;
+        } else {
+          sidebarObserver.disconnect();
+        }
+        sidebarObserver.observe(sidebar, { childList: true });
+        for (let ancestor = sidebar.parentElement; ancestor; ancestor = ancestor.parentElement) {
+          sidebarObserver.observe(ancestor, { childList: true });
+        }
+      } else if (!observingRoot) {
+        sidebarObserver.disconnect();
+        sidebarObserver.observe(root, { childList: true, subtree: true });
+        observingRoot = true;
+      }
+    }
 
     function mount() {
       const nextSidebar = sidebar?.isConnected ? sidebar : document.querySelector(sidebarSelector);
@@ -360,6 +471,7 @@
         localeObserver.disconnect();
         if (nextSidebar) localeObserver.observe(nextSidebar, { characterData: true, childList: true, subtree: true });
         sidebar = nextSidebar;
+        watchSidebar();
       }
       if (!sidebar) return;
 
@@ -379,10 +491,7 @@
       }
     }
 
-    const sidebarObserver = new MutationObserver((records) => {
-      if (!sidebar?.isConnected || records.some((record) => record.target === sidebar)) mount();
-    });
-    sidebarObserver.observe(root, { childList: true, subtree: true });
+    watchSidebar();
     mount();
   }
 

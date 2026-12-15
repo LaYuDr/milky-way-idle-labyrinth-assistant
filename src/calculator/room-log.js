@@ -170,17 +170,69 @@
       };
     };
 
-    ctx.persistRoomLogStorage = function persistRoomLogStorage() {
+    ctx.roomLogRevision = 0;
+    let roomLogSaveTimer = null;
+    let roomLogSaveDirty = false;
+    let roomLogPendingOwner = undefined;
+
+    ctx.bumpRoomLogRevision = function bumpRoomLogRevision() {
+      ctx.roomLogRevision = (ctx.roomLogRevision || 0) + 1;
+    };
+
+    ctx.flushRoomLogStorage = function flushRoomLogStorage() {
+      if (roomLogSaveTimer !== null) {
+        ctx.clearTimeout(roomLogSaveTimer);
+        roomLogSaveTimer = null;
+      }
+      if (!roomLogSaveDirty) return;
+      roomLogSaveDirty = false;
+      const owner = roomLogPendingOwner;
+      roomLogPendingOwner = undefined;
       const payload = {
         sessions: ctx.trimRoomLogSessions(ctx.roomLogSessions),
         active: ctx.sanitizeRoomLogSession(ctx.activeRoomLogSession)
       };
       try {
-        ctx.storage.setItem(ctx.ROOM_LOG_STORAGE_KEY, JSON.stringify(payload));
+        ctx.storage.setItem(ctx.ROOM_LOG_STORAGE_KEY, JSON.stringify(payload), owner);
       } catch (_error) {
         // Ignore storage errors.
       }
     };
+
+    ctx.schedulePersistRoomLogStorage = function schedulePersistRoomLogStorage() {
+      ctx.bumpRoomLogRevision();
+      const owner = ctx.storageIdentity?.();
+      if (roomLogSaveDirty && roomLogPendingOwner !== undefined && roomLogPendingOwner !== owner) {
+        ctx.flushRoomLogStorage();
+      }
+      roomLogSaveDirty = true;
+      roomLogPendingOwner = owner;
+      if (roomLogSaveTimer !== null) return;
+      roomLogSaveTimer = ctx.setTimeout(() => {
+        roomLogSaveTimer = null;
+        ctx.flushRoomLogStorage();
+      }, 1500);
+    };
+
+    ctx.persistRoomLogStorage = function persistRoomLogStorage() {
+      ctx.bumpRoomLogRevision();
+      roomLogSaveDirty = true;
+      roomLogPendingOwner = ctx.storageIdentity?.();
+      ctx.flushRoomLogStorage();
+    };
+
+    if (typeof ctx.window?.addEventListener === "function" && typeof ctx.listen === "function") {
+      ctx.listen(ctx.window, "pagehide", ctx.flushRoomLogStorage);
+    }
+    if (
+      typeof document !== "undefined" &&
+      typeof document.addEventListener === "function" &&
+      typeof ctx.listen === "function"
+    ) {
+      ctx.listen(document, "visibilitychange", () => {
+        if (document.hidden) ctx.flushRoomLogStorage();
+      });
+    }
 
     ctx.loadRoomLogStorage = function loadRoomLogStorage() {
       const fallback = ctx.createEmptyRoomLogStorage();
@@ -344,7 +396,7 @@
 
     ctx.computeSkillingRoomExperiencePerRoom = function computeSkillingRoomExperiencePerRoom(
       state,
-      _initClientData,
+      initClientData,
       roomContext
     ) {
       if (!state || !roomContext?.skillHrid) {
@@ -378,12 +430,8 @@
         actionTypeHrid,
         "equipmentActionTypeBuffsDict"
       );
-      const consumableMetrics = ctx.getSkillingActionMetricsFromState(
-        state,
-        skillId,
-        actionTypeHrid,
-        "consumableActionTypeBuffsDict"
-      );
+      const teaCrateItemHrid = ctx.getLabyrinthCrateSelection(state).teaCrateItemHrid;
+      const crateMetrics = ctx.getSkillingBuffMetrics(skillId, ctx.getCrateBuffs(initClientData, teaCrateItemHrid));
       const labyrinthUpgradeLevels = ctx.getLabyrinthUpgradeLevels();
       const labyrinthExperienceBonus = ctx.getLabyrinthUpgradeExperienceBonus(labyrinthUpgradeLevels);
       const experienceBonusDetail = ctx.computeSkillingExperienceBonusForRoom(
@@ -391,9 +439,8 @@
         skillId,
         actionTypeHrid,
         equipmentMetrics,
-        consumableMetrics,
-        ctx.createEmptySkillingMetrics(),
-        true,
+        crateMetrics,
+        false,
         labyrinthExperienceBonus
       );
       const experienceMultiplier = Math.max(0, ctx.finiteNumber(experienceBonusDetail?.multiplier, 1));
@@ -697,7 +744,7 @@
       if (snapshot.actionCounter > 0) {
         ctx.markRoomLogSessionIncomplete(ctx.activeRoomLogSession, "start_midway");
       }
-      ctx.persistRoomLogStorage();
+      ctx.schedulePersistRoomLogStorage();
       return ctx.activeRoomLogSession;
     };
 
@@ -755,7 +802,7 @@
         completed: false
       };
       ctx.refreshCombatRoomLogExperience(ctx.activeRoomLogSession, state);
-      ctx.persistRoomLogStorage();
+      ctx.schedulePersistRoomLogStorage();
       ctx.refreshRoomLogPanelIfVisible();
       return ctx.activeRoomLogSession;
     };
@@ -779,7 +826,7 @@
       }
       ctx.appendRoomLogAction(session, snapshot);
       ctx.refreshRoomLogSessionExperience(session, state, roomContext, snapshot);
-      ctx.persistRoomLogStorage();
+      ctx.schedulePersistRoomLogStorage();
       ctx.refreshRoomLogPanelIfVisible();
     };
 
@@ -799,7 +846,7 @@
         const session = ctx.ensureCombatRoomLogSession(state, combatRoomContext);
         const previousExperience = session.totalExperience;
         ctx.refreshCombatRoomLogExperience(session, state);
-        if (session.totalExperience !== previousExperience) ctx.persistRoomLogStorage();
+        if (session.totalExperience !== previousExperience) ctx.schedulePersistRoomLogStorage();
         return;
       }
 
@@ -834,6 +881,7 @@
     };
 
     ctx.initializeRoomLogState = function initializeRoomLogState() {
+      ctx.flushRoomLogStorage();
       const loaded = ctx.loadRoomLogStorage();
       ctx.roomLogSessions = ctx.trimRoomLogSessions(loaded.sessions);
       ctx.activeRoomLogSession = null;

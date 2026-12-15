@@ -319,3 +319,80 @@ test("增减探照灯数量只更新新增或移除的标点与范围，已有�
     view.destroy();
   }
 });
+
+test("G5：探照灯菜单在收益策略下按信息价值口径显示、遵守数量上限并保留原生悬停预览", () => {
+  const { nodes, map, view } = createFixture();
+  try {
+    view.update(map);
+    assert.equal(view.getPlannedQuantity(), 1);
+    const previewEl = view.element.querySelectorAll("p").find((p) => p.classList.contains("mwi-lab-beacon-preview"));
+    assert.ok(previewEl.textContent.includes("格揭示"));
+
+    // Switch to gain strategy with positive VOI recommendation
+    view.setStrategy("gain", {
+      recommended: true,
+      centers: [{ id: 18, added: 13, targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34] }],
+      targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34],
+      value: 12.4,
+      netValue: 7.4,
+      savedShrouds: 0.85
+    });
+    assert.equal(view.element.hidden, false);
+    assert.equal(previewEl.textContent, "+13格 · 价值 ≈ 12.4 · 预计省 0.85 篷");
+    assert.equal(nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin"))).length, 1);
+
+    // Native hover preview +N still works in gain strategy
+    map.beaconMode = true;
+    map.beaconHover = 22;
+    map.beaconPreviewCount = 11;
+    view.update(map);
+    const hoverNode = nodes[22].children.find((c) => c.id === "mwi-labyrinth-beacon-hover");
+    assert.equal(hoverNode.textContent, "+11");
+
+    // When gain strategy decides beacon VOI is insufficient
+    map.beaconMode = false;
+    map.beaconHover = null;
+    view.setGainBeacon({
+      recommended: false,
+      centers: [],
+      targets: [],
+      value: 1.0,
+      netValue: -3.0,
+      savedShrouds: 0.05
+    });
+    assert.equal(previewEl.textContent, "本层不建议用灯");
+    assert.equal(nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin"))).length, 0);
+  } finally {
+    view.destroy();
+  }
+});
+
+test("探照灯新显示：照明区计算外轮廓边、星标落点附带准星属性且支持下一步聚焦", () => {
+  const { nodes, map, view } = createFixture();
+  try {
+    view.update(map);
+    const pins = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin")));
+    assert.equal(pins.length, 1);
+    assert.equal(pins[0].textContent, "✦1");
+    const centerCell = pins[0].parentElement;
+    const centerId = nodes.indexOf(centerCell);
+    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "true");
+
+    const ranges = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-range")));
+    assert.equal(ranges.length, 13);
+    // Center of an interior 13-cell diamond has all 4 orthogonal neighbors inside the lit set -> empty contour.
+    const centerRange = centerCell.children.find((c) => c.classList.contains("mwi-lab-beacon-range"));
+    assert.equal(centerRange.getAttribute("data-contour"), "");
+    // Outer cells carry non-empty outer contour sides.
+    assert.ok(ranges.some((r) => (r.getAttribute("data-contour") || "").includes("t")));
+    assert.ok(ranges.some((r) => (r.getAttribute("data-contour") || "").includes("b")));
+
+    view.setNextFocus(centerId);
+    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "active");
+    assert.equal(pins[0].dataset.focus, "true");
+    view.setNextFocus(null);
+    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "true");
+  } finally {
+    view.destroy();
+  }
+});

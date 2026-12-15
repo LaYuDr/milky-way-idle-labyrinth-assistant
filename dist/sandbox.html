@@ -1,0 +1,3798 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>迷宫 1:1 本地模拟沙盒</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0f1724;
+        --surface: #172235;
+        --panel: #1d2b42;
+        --line: #2d4161;
+        --text: #e6eefc;
+        --muted: #93a7c7;
+        --accent: #4c8dff;
+        --green: #2cc97b;
+        --red: #e85d5d;
+        --gold: #f0b949;
+        --purple: #a57cff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          13px/1.45 system-ui,
+          -apple-system,
+          "PingFang SC",
+          sans-serif;
+      }
+      main {
+        max-width: 1420px;
+        margin: 0 auto;
+        padding: 18px 20px 32px;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+      }
+      h2 {
+        margin: 0 0 8px;
+        font-size: 14px;
+        color: #cfe0ff;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+        color: var(--text);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 9px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: var(--accent);
+        background: #223454;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button[aria-pressed="true"] {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
+      }
+      .status {
+        margin: 0 0 12px;
+        padding: 8px 12px;
+        border-radius: 6px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        color: #b7d2ff;
+      }
+      .status.error {
+        border-color: var(--red);
+        color: #ffb8b8;
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(420px, 600px) minmax(420px, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      @media (max-width: 980px) {
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 12px 14px;
+        margin-bottom: 14px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .cfg-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(155px, 1fr));
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .cfg-grid label {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .map-grid {
+        display: grid;
+        grid-template-columns: repeat(var(--n), minmax(52px, 1fr));
+        gap: 4px;
+        margin-top: 10px;
+      }
+      .cell {
+        position: relative;
+        aspect-ratio: 1;
+        padding: 4px 2px;
+        border-radius: 6px;
+        border: 1px solid #2b3c57;
+        background: #131e30;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        gap: 1px;
+        text-align: center;
+        overflow: hidden;
+      }
+      .cell.hidden-cell {
+        background: #0d1422;
+        border-color: #1f2d44;
+      }
+      .cell.god-peek {
+        background: #141f31;
+        border-style: dashed;
+        opacity: 0.78;
+      }
+      .cell.cleared {
+        background: #16322b;
+        border-color: #2b7556;
+      }
+      .cell.shrouded {
+        background: #27203d;
+        border-color: var(--purple);
+      }
+      .cell.start {
+        background: #193556;
+        border-color: var(--accent);
+      }
+      .cell.exit {
+        background: #3d2c14;
+        border-color: var(--gold);
+      }
+      .cell.treasure {
+        background: #3a3117;
+        border-color: var(--gold);
+      }
+      .cell.blocked:not(.cleared) {
+        background: #361b23;
+        border-color: #823644;
+      }
+      .cell.actionable {
+        box-shadow: inset 0 0 0 2px var(--green);
+      }
+      .cell.shroud-target {
+        box-shadow: inset 0 0 0 2px var(--purple);
+      }
+      .cell.beacon-preview {
+        background: #2b4c6b !important;
+        border-color: #7cc4ff !important;
+      }
+      .coord {
+        position: absolute;
+        top: 2px;
+        left: 3px;
+        font-size: 9px;
+        color: #6d84a8;
+      }
+      .beacon-badge {
+        position: absolute;
+        top: 2px;
+        right: 3px;
+        font-size: 10px;
+        padding: 0 4px;
+        border-radius: 4px;
+        background: var(--accent);
+        color: #fff;
+      }
+      .room-name {
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.15;
+      }
+      .room-name.muted {
+        color: #4d6282;
+        font-size: 15px;
+      }
+      .room-lv {
+        font-size: 10px;
+        color: #d6e4ff;
+      }
+      .room-lv.warn {
+        color: #ff8080;
+        font-weight: 700;
+      }
+      .room-rate {
+        font-size: 10px;
+        color: #9be7b9;
+      }
+      .room-tag {
+        font-size: 10px;
+        color: var(--gold);
+        font-weight: 600;
+      }
+      .room-flag {
+        position: absolute;
+        bottom: 2px;
+        right: 3px;
+        font-size: 9px;
+        color: #d2baff;
+      }
+      .room-flag.fail {
+        color: #ff9c9c;
+      }
+      .stats-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px 12px;
+        font-size: 12px;
+      }
+      textarea {
+        width: 100%;
+        min-height: 82px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px;
+      }
+      .table-wrap {
+        max-height: 300px;
+        overflow: auto;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        padding: 5px 6px;
+        border-bottom: 1px solid #24344e;
+        text-align: left;
+        white-space: nowrap;
+      }
+      th {
+        position: sticky;
+        top: 0;
+        background: var(--panel);
+        color: var(--muted);
+      }
+      .mini-input {
+        width: 62px;
+        padding: 2px 5px;
+        font-size: 12px;
+      }
+      .log-list {
+        margin: 0;
+        padding: 0 0 0 18px;
+        max-height: 220px;
+        overflow: auto;
+        font-size: 12px;
+      }
+      .log-list li {
+        margin-bottom: 4px;
+      }
+      .log-floor {
+        display: inline-block;
+        padding: 0 4px;
+        margin-right: 4px;
+        border-radius: 4px;
+        background: #253858;
+        color: #9dc2ff;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>迷宫 1:1 本地模拟沙盒</h1>
+          <div id="floor-summary" style="color: var(--muted); margin-top: 2px"></div>
+        </div>
+        <div class="row">
+          <button id="btn-god-view" type="button" aria-pressed="false">上帝视角：关（真实迷雾）</button>
+          <button id="btn-next-floor" type="button" disabled>进入下一层</button>
+        </div>
+      </header>
+
+      <div id="status-bar" class="status"></div>
+
+      <div class="layout">
+        <section>
+          <div class="card">
+            <div class="row" style="justify-content: space-between; margin-bottom: 8px">
+              <div class="row">
+                <button id="mode-enter" type="button" aria-pressed="true">进入挑战（火把）</button>
+                <button id="mode-shroud" type="button" aria-pressed="false">使用斗篷（Shroud）</button>
+                <button id="mode-beacon" type="button" aria-pressed="false">投放探照灯（Beacon）</button>
+              </div>
+              <label class="row" style="font-size: 12px; color: var(--muted)">
+                <input id="cfg-retry" type="checkbox" checked />
+                自动重试至上限
+              </label>
+            </div>
+            <div id="map-grid" class="map-grid"></div>
+          </div>
+
+          <div class="card">
+            <h2>补给与战利品（1:1 官方公式）</h2>
+            <div id="supplies-summary" class="stats-grid" style="margin-bottom: 10px"></div>
+            <div id="loot-summary" class="stats-grid"></div>
+          </div>
+
+          <div class="card">
+            <h2>行动日志</h2>
+            <ol id="action-log" class="log-list"></ol>
+          </div>
+        </section>
+
+        <aside>
+          <div class="card">
+            <h2>楼层、种子与补给设置</h2>
+            <div class="cfg-grid">
+              <label>
+                起始楼层
+                <input id="cfg-floor" type="number" min="1" max="30" value="11" />
+              </label>
+              <label>
+                地图种子
+                <input id="cfg-seed" type="number" value="202611" />
+              </label>
+              <label>
+                单房最大尝试次数
+                <input id="cfg-attempts" type="number" min="1" max="99" value="5" />
+              </label>
+              <label>
+                火把档位
+                <select id="cfg-torch-tier">
+                  <option value="/items/expert_torch" selected>专家火把（20%保留）</option>
+                  <option value="/items/advanced_torch">高级火把（10%保留）</option>
+                  <option value="/items/basic_torch">基础火把（0%保留）</option>
+                </select>
+              </label>
+              <label>
+                火把数量
+                <input id="cfg-torch-count" type="number" min="0" max="400" value="40" />
+              </label>
+              <label>
+                斗篷档位
+                <select id="cfg-shroud-tier">
+                  <option value="/items/expert_shroud" selected>专家斗篷（无等级上限）</option>
+                  <option value="/items/advanced_shroud">高级斗篷（≤100级）</option>
+                  <option value="/items/basic_shroud">基础斗篷（≤50级）</option>
+                </select>
+              </label>
+              <label>
+                斗篷数量
+                <input id="cfg-shroud-count" type="number" min="0" max="20" value="12" />
+              </label>
+              <label>
+                探照灯档位
+                <select id="cfg-beacon-tier">
+                  <option value="/items/expert_beacon" selected>专家探照灯（13格菱形）</option>
+                  <option value="/items/advanced_beacon">高级探照灯（9格3×3）</option>
+                  <option value="/items/basic_beacon">基础探照灯（5格十字）</option>
+                </select>
+              </label>
+              <label>
+                探照灯数量
+                <input id="cfg-beacon-count" type="number" min="0" max="20" value="10" />
+              </label>
+              <label>
+                茶箱
+                <select id="cfg-tea">
+                  <option value="/items/expert_tea_crate" selected>专家茶箱</option>
+                  <option value="/items/advanced_tea_crate">高级茶箱</option>
+                  <option value="/items/basic_tea_crate">基础茶箱</option>
+                  <option value="">不带</option>
+                </select>
+              </label>
+              <label>
+                咖啡箱
+                <select id="cfg-coffee">
+                  <option value="/items/expert_coffee_crate" selected>专家咖啡箱</option>
+                  <option value="/items/advanced_coffee_crate">高级咖啡箱</option>
+                  <option value="/items/basic_coffee_crate">基础咖啡箱</option>
+                  <option value="">不带</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <button id="btn-start-run" type="button">按当前设置重开</button>
+              <button id="btn-random-seed" type="button">随机新种子</button>
+              <button id="btn-preset-f11" type="button">预设：11层高压冲层</button>
+              <button id="btn-preset-balanced" type="button">预设：6层均衡</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>网页角色数据导入（只读）</h2>
+            <div class="row" style="margin-bottom: 8px">
+              <button id="btn-copy-snippet" type="button">复制游戏网页导出命令</button>
+              <button id="btn-import-json" type="button">导入下方 JSON</button>
+              <button id="btn-export-json" type="button">导出当前配置</button>
+            </div>
+            <textarea
+              id="import-json"
+              placeholder="在游戏页面 F12 控制台运行导出命令，将复制出的 JSON 粘贴到这里点击导入"
+            ></textarea>
+          </div>
+
+          <div class="card">
+            <h2>当前层 20 种房型通关能力（可直接修改参数）</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>房型</th>
+                    <th>类别</th>
+                    <th>有效等级</th>
+                    <th>跳过阈值</th>
+                    <th>效率/上限级</th>
+                    <th>本层胜率区间</th>
+                    <th>判定</th>
+                  </tr>
+                </thead>
+                <tbody id="profile-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+    <script>
+      (function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.MwiLabyrinthCore = api;
+})(globalThis, function () {
+  "use strict";
+  function neighbors(id, size) {
+    const x = id % size,
+      y = Math.floor(id / size);
+    return [
+      x + 1 < size ? id + 1 : -1,
+      y + 1 < size ? id + size : -1,
+      x > 0 ? id - 1 : -1,
+      y > 0 ? id - size : -1
+    ].filter((n) => n >= 0);
+  }
+  function normalize(input) {
+    const { size, cells } = input;
+    if (!Number.isInteger(size) || size < 2 || size > 20 || !Array.isArray(cells) || cells.length !== size * size)
+      throw new Error("地图尺寸或格子数量无效");
+    const types = ["unknown", "challenge", "treasure", "start", "exit"];
+    const normalized = cells.map((c, id) => {
+      if (!c || !types.includes(c.type) || ![true, false, null].includes(c.passable))
+        throw new Error(`房间 ${id} 状态无效`);
+      if (typeof c.revealed !== "boolean" || typeof c.visited !== "boolean") throw new Error("探索状态缺失");
+      if (c.visited && (!c.revealed || c.passable === false)) throw new Error("已通关房间状态冲突");
+      return { ...c, entered: c.visited || c.entered === true };
+    });
+    if (!normalized[0].visited) throw new Error("尚未确认入口状态");
+    return { size, cells: normalized };
+  }
+  const BITS = Array.from({ length: 400 }, (_, i) => 1n << BigInt(i));
+  const bit = (i) => (i < BITS.length ? BITS[i] : 1n << BigInt(i));
+  function count(mask) {
+    let n = 0;
+    while (mask) {
+      mask &= mask - 1n;
+      n++;
+    }
+    return n;
+  }
+  function distances(adj, costs, source, reverse = false) {
+    const n = adj.length;
+    const d = Array(n).fill(Infinity);
+    const starts = Array.isArray(source) ? source : [source];
+    const heapDist = [];
+    const heapNode = [];
+    const push = (dist, node) => {
+      let i = heapDist.length;
+      heapDist.push(dist);
+      heapNode.push(node);
+      while (i > 0) {
+        const p = (i - 1) >> 1;
+        if (heapDist[p] <= dist) break;
+        heapDist[i] = heapDist[p];
+        heapNode[i] = heapNode[p];
+        i = p;
+      }
+      heapDist[i] = dist;
+      heapNode[i] = node;
+    };
+    const pop = () => {
+      const topNode = heapNode[0];
+      const topDist = heapDist[0];
+      const lastDist = heapDist.pop();
+      const lastNode = heapNode.pop();
+      const len = heapDist.length;
+      if (len > 0) {
+        let i = 0;
+        const half = len >> 1;
+        while (i < half) {
+          let c = (i << 1) + 1;
+          const r = c + 1;
+          if (r < len && heapDist[r] < heapDist[c]) c = r;
+          if (lastDist <= heapDist[c]) break;
+          heapDist[i] = heapDist[c];
+          heapNode[i] = heapNode[c];
+          i = c;
+        }
+        heapDist[i] = lastDist;
+        heapNode[i] = lastNode;
+      }
+      return [topDist, topNode];
+    };
+    for (const id of starts) {
+      if (d[id] > 0) {
+        d[id] = 0;
+        push(0, id);
+      }
+    }
+    while (heapDist.length) {
+      const [du, u] = pop();
+      if (du > d[u]) continue;
+      for (const v of adj[u]) {
+        const nd = du + (reverse ? costs[u] : costs[v]);
+        if (nd < d[v]) {
+          d[v] = nd;
+          push(nd, v);
+        }
+      }
+    }
+    return d;
+  }
+  // Each connected zero-cost region is one vertex, avoiding free-travel cycles.
+  const canForce = (cell) =>
+    cell.passable === false &&
+    cell.type === "challenge" &&
+    cell.revealed &&
+    Number.isFinite(cell.forceChance) &&
+    cell.forceChance > 0 &&
+    cell.forceChance <= 1;
+  function graph(board, knownOnly, force = false) {
+    const { size, cells } = board,
+      nodeOf = Array(cells.length).fill(-1),
+      nodes = [];
+    const allowed = (id) =>
+      (cells[id].passable !== false || (force && canForce(cells[id]))) &&
+      (!knownOnly ||
+        (cells[id].revealed &&
+          (cells[id].visited ||
+            cells[id].passable === true ||
+            ["start", "exit", "treasure"].includes(cells[id].type))));
+    for (let id = 0; id < cells.length; id++) {
+      if (nodeOf[id] !== -1 || !allowed(id)) continue;
+      const index = nodes.length,
+        members = [id];
+      nodeOf[id] = index;
+      if (cells[id].entered && cells[id].passable !== false) {
+        for (let k = 0; k < members.length; k++)
+          for (const v of neighbors(members[k], size)) {
+            if (nodeOf[v] === -1 && allowed(v) && cells[v].entered && cells[v].passable !== false) {
+              nodeOf[v] = index;
+              members.push(v);
+            }
+          }
+      }
+      nodes.push(members);
+    }
+    const adj = nodes.map(() => new Set()),
+      // One forced room outweighs every possible new room in a simple route.
+      costs = nodes.map((n) => (cells[n[0]].entered ? 0 : 1) + (cells[n[0]].passable === false ? cells.length + 1 : 0));
+    for (let id = 0; id < cells.length; id++)
+      if (nodeOf[id] >= 0)
+        for (const v of neighbors(id, size)) {
+          if (nodeOf[v] >= 0 && nodeOf[v] !== nodeOf[id]) adj[nodeOf[id]].add(nodeOf[v]);
+        }
+    return { nodeOf, nodes, costs, adj: adj.map((s) => [...s]) };
+  }
+  function expand(nodePath, g, board, target, source = 0) {
+    const selected = new Set(nodePath),
+      previous = new Map([[source, null]]),
+      queue = [source];
+    // Within the chosen chain, BFS gives an explicit adjacent walk through free rooms.
+    for (let k = 0; k < queue.length && !previous.has(target); k++) {
+      const u = queue[k],
+        a = nodePath.indexOf(g.nodeOf[u]);
+      for (const v of neighbors(u, board.size)) {
+        const b = nodePath.indexOf(g.nodeOf[v]);
+        if (!previous.has(v) && selected.has(g.nodeOf[v]) && (a === b || b === a + 1)) {
+          previous.set(v, u);
+          queue.push(v);
+        }
+      }
+    }
+    if (!previous.has(target)) throw new Error("路线展开失败");
+    const path = [];
+    for (let u = target; u !== null; u = previous.get(u)) path.push(u);
+    return path.reverse();
+  }
+  function coverageMasks(board, path) {
+    let direct = 0n,
+      opportunity = 0n;
+    for (const id of path) {
+      for (const v of [id, ...neighbors(id, board.size)]) {
+        if (!board.cells[v].revealed) direct |= bit(v);
+      }
+      for (const side of neighbors(id, board.size)) {
+        const cell = board.cells[side];
+        // Unknown rooms may be treasure; known non-treasure rooms are not harvest opportunities.
+        if (
+          cell.passable === false ||
+          cell.visited ||
+          (cell.revealed && cell.type !== "treasure" && cell.type !== "unknown")
+        )
+          continue;
+        for (const outer of neighbors(side, board.size)) if (!board.cells[outer].revealed) opportunity |= bit(outer);
+      }
+    }
+    return { direct, opportunity: opportunity | direct };
+  }
+  function scoreRoute(board, path) {
+    const { direct, opportunity } = coverageMasks(board, path);
+    return {
+      newRevealed: count(direct),
+      opportunityReach: count(opportunity),
+      extraOpportunity: count(opportunity & ~direct)
+    };
+  }
+  function planningOrigins(board, queue) {
+    const { cells, size } = board;
+    const connected = new Set();
+    function connect(id) {
+      const pending = [id];
+      connected.add(id);
+      for (let i = 0; i < pending.length; i++)
+        for (const next of neighbors(pending[i], size))
+          if (!connected.has(next) && cells[next].visited) {
+            connected.add(next);
+            pending.push(next);
+          }
+    }
+    connect(0);
+    // Native queue order matters: a later selection cannot repair an earlier gap.
+    // Failed/entered rooms save new-room cost, but do not connect cleared regions.
+    const planned = new Set();
+    for (const id of Array.isArray(queue) ? queue : []) {
+      if (!Number.isInteger(id) || !cells[id] || cells[id].passable === false || planned.has(id)) continue;
+      if (!connected.has(id) && !neighbors(id, size).some((next) => connected.has(next))) continue;
+      planned.add(id);
+      connect(id);
+    }
+    // Once a pending room is committed, another unqueued white room is not
+    // a second free starting challenge. It must be reached and paid for normally.
+    const hasPendingQueue = [...planned].some((id) => !cells[id].visited);
+    const sources = cells.flatMap((cell, id) =>
+      connected.has(id) ||
+      (!hasPendingQueue &&
+        cell.type === "challenge" &&
+        cell.revealed &&
+        cell.passable === true &&
+        neighbors(id, size).some((next) => connected.has(next)))
+        ? [id]
+        : []
+    );
+    return { sources, planned };
+  }
+  function solve(board, target, knownOnly, maxStates, source = 0, force = false, options = {}) {
+    const committed = options.committed || [];
+    const baseline = coverageMasks(board, committed);
+    if ((Array.isArray(source) ? source : [source]).includes(target))
+      return {
+        path: [target],
+        source: target,
+        newCells: [],
+        cost: 0,
+        ...scoreRoute(board, [...committed, target]),
+        explorationOptimal: true,
+        searchedStates: 1,
+        uncertain: !board.cells[target].revealed,
+        next: null
+      };
+    const g = graph(board, knownOnly, force),
+      sources = Array.isArray(source) ? source : [source],
+      starts = [...new Set(sources.map((id) => g.nodeOf[id]).filter((id) => id >= 0))],
+      end = g.nodeOf[target];
+    if (!starts.length || end < 0) return null;
+    const from = distances(g.adj, g.costs, starts),
+      to = distances(g.adj, g.costs, end, true),
+      cost = from[end];
+    if (!Number.isFinite(cost)) return null;
+    const coverage = g.nodes.map((members) => coverageMasks(board, members));
+    const masks = coverage.map((c) => c.direct);
+    const opportunities = coverage.map((c) => c.opportunity);
+    const next = g.adj.map((list, u) =>
+      list.filter((v) => from[u] + g.costs[v] === from[v] && from[v] + to[v] === cost)
+    );
+    const reliability = (path) =>
+      path.reduce(
+        (value, node) =>
+          value * (board.cells[g.nodes[node][0]].passable === false ? board.cells[g.nodes[node][0]].forceChance : 1),
+        1
+      );
+    let best = null,
+      bestReliability = -1,
+      bestScore = -1,
+      bestOpportunity = -1,
+      states = 0,
+      complete = true;
+    function consider(path, direct, opportunity) {
+      const score = count(direct),
+        potentialScore = count(opportunity),
+        chance = reliability(path);
+      if (
+        chance > bestReliability ||
+        (chance === bestReliability &&
+          (potentialScore > bestOpportunity || (potentialScore === bestOpportunity && score > bestScore)))
+      ) {
+        bestReliability = chance;
+        bestOpportunity = potentialScore;
+        bestScore = score;
+        best = [...path];
+      }
+    }
+    function seed(ids) {
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.at(-1) !== target ||
+        ids.some(
+          (id, i) =>
+            !Number.isInteger(id) || !board.cells[id] || (i > 0 && !neighbors(ids[i - 1], board.size).includes(id))
+        )
+      )
+        return;
+      const nodePath = [];
+      for (const id of ids) if (g.nodeOf[id] !== nodePath.at(-1)) nodePath.push(g.nodeOf[id]);
+      const originIndex = nodePath.findLastIndex((node) => starts.includes(node) && to[node] === cost);
+      if (originIndex < 0) return;
+      nodePath.splice(0, originIndex);
+      if (
+        nodePath.some((v) => v < 0) ||
+        new Set(nodePath).size !== nodePath.length ||
+        nodePath.some((v, i) => i > 0 && !next[nodePath[i - 1]].includes(v))
+      )
+        return;
+      let direct = baseline.direct,
+        potential = baseline.opportunity;
+      for (const node of nodePath) {
+        direct |= masks[node];
+        potential |= opportunities[node];
+      }
+      consider(nodePath, direct, potential);
+    }
+    // A previous suffix may win ties, but never override connectivity, cost or better coverage.
+    seed(options.preferredPath);
+    const inPath = new Uint8Array(g.nodes.length);
+    const dfsPath = [];
+    function visit(u, mask, opportunity) {
+      if (states >= maxStates) {
+        complete = false;
+        return;
+      }
+      states++;
+      const combined = mask | masks[u];
+      const potential = opportunity | opportunities[u];
+      if (u === end) {
+        consider(dfsPath, combined, potential);
+        return;
+      }
+      const rawNext = next[u];
+      const candidates = [];
+      for (let i = 0; i < rawNext.length; i++) {
+        const v = rawNext[i];
+        if (!inPath[v]) candidates.push(v);
+      }
+      if (candidates.length > 1) {
+        candidates.sort(
+          (a, b) =>
+            count(opportunities[b] & ~potential) - count(opportunities[a] & ~potential) ||
+            count(masks[b] & ~combined) - count(masks[a] & ~combined) ||
+            a - b
+        );
+      }
+      for (let i = 0; i < candidates.length; i++) {
+        const v = candidates[i];
+        inPath[v] = 1;
+        dfsPath.push(v);
+        visit(v, combined, potential);
+        dfsPath.pop();
+        inPath[v] = 0;
+        if (!complete) break;
+      }
+    }
+    // Seed several interior corridors before bounded DFS, so large maps do not
+    // spend the entire budget exploring variants of the first edge-hugging branch.
+    if (!knownOnly && sources.includes(0) && target === board.cells.length - 1) {
+      const n = board.size;
+      for (let x = 1; x < n - 1; x++)
+        for (let y = 1; y < n - 1; y++)
+          for (const transpose of [false, true]) {
+            const points = [
+              [0, 0],
+              [x, 0],
+              [x, y],
+              [n - 2, y],
+              [n - 2, n - 1],
+              [n - 1, n - 1]
+            ];
+            const ids = [0];
+            for (let k = 1; k < points.length; k++) {
+              let [a, b] = points[k - 1];
+              const [c, d] = points[k];
+              while (a !== c || b !== d) {
+                if (a !== c) a += Math.sign(c - a);
+                else b += Math.sign(d - b);
+                ids.push(transpose ? a * n + b : b * n + a);
+              }
+            }
+            seed(ids);
+          }
+    }
+    for (const start of starts) {
+      if (to[start] === cost) {
+        inPath[start] = 1;
+        dfsPath.push(start);
+        visit(start, baseline.direct, baseline.opportunity);
+        dfsPath.pop();
+        inPath[start] = 0;
+      }
+    }
+    // A bounded exploration still always returns a minimum-cost route.
+    if (!best) {
+      const queue = starts.filter((id) => to[id] === cost).map((id) => [id]),
+        seen = new Set(queue.map(([id]) => id));
+      for (let head = 0; head < queue.length; head++) {
+        const p = queue[head],
+          u = p.at(-1);
+        if (u === end) {
+          best = p;
+          break;
+        }
+        for (const v of next[u])
+          if (!seen.has(v)) {
+            seen.add(v);
+            queue.push([...p, v]);
+          }
+      }
+    }
+    const origin = sources.find((id) => g.nodeOf[id] === best[0]);
+    const path = expand(best, g, board, target, origin);
+    const score = scoreRoute(board, [...committed, ...best.flatMap((node) => g.nodes[node])]);
+    // The selected known or queued origin is free, even if it has not been entered yet.
+    const newCells = path.slice(1).filter((id) => !board.cells[id].entered);
+    return {
+      path,
+      source: origin,
+      newCells,
+      cost: newCells.length,
+      ...score,
+      explorationOptimal: complete,
+      searchedStates: states,
+      uncertain: path.some(
+        (id) =>
+          !board.cells[id].revealed ||
+          (board.cells[id].type === "challenge" && !board.cells[id].visited && board.cells[id].passable !== true)
+      ),
+      next: path.slice(1).find((id) => !board.cells[id].visited) ?? null
+    };
+  }
+  function plan(input, options = {}) {
+    const board = normalize(input),
+      limit = options.maxStates ?? 20000;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200000) throw new Error("搜索上限无效");
+    const { sources, planned } = planningOrigins(board, input.queue);
+    const scoring = { committed: [...planned], preferredPath: options.preferredPath };
+    let main = solve(board, board.cells.length - 1, false, limit, sources, false, scoring);
+    let breakthrough = null,
+      forceStatus = "";
+    if (!main && input.forcePlanningEnabled) {
+      breakthrough = solve(board, board.cells.length - 1, false, limit, sources, true, scoring);
+      if (breakthrough) {
+        const forcedRooms = [...new Set(breakthrough.path.filter((id) => board.cells[id].passable === false))];
+        Object.assign(breakthrough, {
+          forcedRooms,
+          forceCount: forcedRooms.length,
+          forceSuccess: forcedRooms.reduce((chance, id) => chance * board.cells[id].forceChance, 1),
+          availableShrouds: Number.isInteger(input.shroudCount) && input.shroudCount >= 0 ? input.shroudCount : null
+        });
+        if (breakthrough.availableShrouds !== null && breakthrough.forceCount <= breakthrough.availableShrouds) {
+          main = breakthrough;
+          forceStatus = "ready";
+        } else forceStatus = breakthrough.availableShrouds === null ? "unknown-count" : "insufficient";
+      } else forceStatus = input.shroudInfoKnown ? "ineligible" : "unknown-item";
+    }
+    if (main && main !== breakthrough) Object.assign(main, { forcedRooms: [], forceCount: 0, forceSuccess: 1 });
+    const treasures = [];
+    board.cells.forEach((c, id) => {
+      if (c.type === "treasure" && c.revealed && !c.visited && !planned.has(id) && !main?.path.includes(id)) {
+        const route = solve(board, id, true, 1, sources);
+        if (route) treasures.push({ target: id, ...route });
+      }
+    });
+    treasures.sort((a, b) => a.cost - b.cost || a.target - b.target);
+    return { main, treasures, breakthrough, forceStatus };
+  }
+  return { neighbors, normalize, plan, scoreRoute, planningOrigins };
+});
+
+      (function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.MwiLabyrinthBeacons = api;
+})(globalThis, function () {
+  "use strict";
+  // Client getBeaconPattern / getBeaconRevealRooms (2026-11-08).
+  const patterns = {
+    "/items/basic_beacon": [
+      [0, -1],
+      [-1, 0],
+      [0, 0],
+      [1, 0],
+      [0, 1]
+    ],
+    "/items/advanced_beacon": [
+      [-1, -1],
+      [0, -1],
+      [1, -1],
+      [-1, 0],
+      [0, 0],
+      [1, 0],
+      [-1, 1],
+      [0, 1],
+      [1, 1]
+    ],
+    "/items/expert_beacon": [
+      [-2, 0],
+      [-1, 0],
+      [0, 0],
+      [1, 0],
+      [2, 0],
+      [-1, 1],
+      [0, 1],
+      [1, 1],
+      [-1, -1],
+      [0, -1],
+      [1, -1],
+      [0, 2],
+      [0, -2]
+    ]
+  };
+  function analyze(map, item, path = null) {
+    if (!Object.hasOwn(patterns, item)) return null;
+    const { size, cells } = map;
+    const routeReveal = new Set();
+    for (const id of path || []) {
+      if (!Number.isInteger(id) || id < 0 || id >= cells.length) continue;
+      routeReveal.add(id);
+      if (id % size > 0) routeReveal.add(id - 1);
+      if (id % size < size - 1) routeReveal.add(id + 1);
+      if (id >= size) routeReveal.add(id - size);
+      if (id + size < cells.length) routeReveal.add(id + size);
+    }
+    const candidates = cells.map((_, id) => {
+      const targets = [];
+      let known = 0,
+        exit = 0,
+        outside = 0;
+      for (const [dx, dy] of patterns[item]) {
+        const nx = (id % size) + dx,
+          ny = Math.floor(id / size) + dy;
+        if (nx < 0 || ny < 0 || nx >= size || ny >= size) {
+          outside++;
+          continue;
+        }
+        const target = ny * size + nx;
+        if (target === cells.length - 1) exit++;
+        else if (target === 0 || cells[target].revealed || cells[target].visited) known++;
+        else targets.push(target);
+      }
+      targets.sort((a, b) => a - b);
+      return {
+        id,
+        targets,
+        count: targets.length,
+        known,
+        exit,
+        outside,
+        offRoute: path ? targets.filter((target) => !routeReveal.has(target)).length : null
+      };
+    });
+    const ranked = candidates
+      .filter((c) => c.count > 0)
+      .slice()
+      .sort((a, b) => b.count - a.count || (b.offRoute ?? 0) - (a.offRoute ?? 0) || a.id - b.id);
+    const groups = [],
+      byTargets = new Map();
+    for (const candidate of ranked) {
+      const key = candidate.targets.join(",");
+      const group = byTargets.get(key);
+      if (group) group.centers.push(candidate.id);
+      else {
+        const next = { ...candidate, centers: [candidate.id] };
+        groups.push(next);
+        byTargets.set(key, next);
+      }
+    }
+    const maxNew = ranked[0]?.count || 0;
+    return {
+      candidates,
+      groups,
+      maxNew,
+      positions: candidates.filter((c) => maxNew && c.count === maxNew).map((c) => c.id)
+    };
+  }
+  function recommend(map, item) {
+    const result = analyze(map, item);
+    return result && { maxNew: result.maxNew, positions: result.positions };
+  }
+  // Exact union search. Only equal target sets are merged; no top-N pruning.
+  function bestPair(analysis) {
+    if (!analysis) return null;
+    let best = null;
+    const groups = analysis.groups;
+    const sets = groups.map((c) => new Set(c.targets));
+    for (let i = 0; i < groups.length; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const a = groups[i],
+          b = groups[j];
+        const secondTargets = b.targets.filter((id) => !sets[i].has(id));
+        const total = a.count + secondTargets.length;
+        if (total <= analysis.maxNew || (best && total <= best.total)) continue;
+        best = {
+          a: a.id,
+          b: b.id,
+          first: a.count,
+          second: secondTargets.length,
+          total,
+          overlap: b.count - secondTargets.length,
+          targets: [...a.targets, ...secondTargets]
+        };
+      }
+    }
+    return best;
+  }
+  // Exact maximum coverage for up to three lamps; bounded improvement above three. Count bounds only prune
+  // branches that cannot improve the result; equal coverage prefers fewer lamps.
+  function plan(analysis, count) {
+    const groups = analysis?.groups || [];
+    const limit = Number.isFinite(count) ? Math.max(0, Math.min(groups.length, Math.trunc(count))) : 0;
+    let best = { total: 0, points: [], targets: [] };
+    const covered = new Set(),
+      chosen = [];
+    let operations = 0,
+      stopped = false;
+    const budget = limit > 3 ? 20000 : Infinity;
+    // Seed larger searches with a useful full plan before bounded improvement.
+    if (limit > 3) {
+      const seen = new Set(),
+        points = [];
+      for (let n = 0; n < limit; n++) {
+        let candidate = null,
+          added = [];
+        for (const group of groups) {
+          const fresh = group.targets.filter((id) => !seen.has(id));
+          if (fresh.length > added.length) {
+            candidate = group;
+            added = fresh;
+          }
+        }
+        if (!candidate) break;
+        for (const id of added) seen.add(id);
+        points.push({ id: candidate.id, added: added.length });
+      }
+      best = { total: seen.size, points, targets: [...seen] };
+    }
+    function search(start) {
+      if (covered.size > best.total || (covered.size === best.total && chosen.length < best.points.length)) {
+        best = { total: covered.size, points: chosen.map((p) => ({ ...p })), targets: [...covered] };
+      }
+      const left = limit - chosen.length;
+      if (!left) return;
+      for (let i = start; i < groups.length; i++) {
+        if (stopped || ++operations > budget) {
+          stopped = true;
+          return;
+        }
+        let bound = covered.size;
+        for (let k = i; k < Math.min(groups.length, i + left); k++) bound += groups[k].count;
+        if (bound < best.total || (bound === best.total && chosen.length + 1 >= best.points.length)) break;
+        const candidate = groups[i];
+        const added = candidate.targets.filter((id) => !covered.has(id));
+        if (!added.length) continue;
+        for (const id of added) covered.add(id);
+        chosen.push({ id: candidate.id, added: added.length });
+        search(i + 1);
+        chosen.pop();
+        for (const id of added) covered.delete(id);
+      }
+    }
+    search(0);
+    return { ...best, exact: !stopped };
+  }
+  function apply(map, state) {
+    const labyrinth = state?.characterLabyrinth;
+    const rows = labyrinth?.roomData;
+    const matched =
+      Array.isArray(rows) &&
+      rows.length === map.size &&
+      rows.every((row) => Array.isArray(row) && row.length === map.size);
+    const item = matched ? labyrinth.beaconItemHrid : null;
+    const rawCount = matched ? labyrinth.beaconCount : null;
+    const remaining = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
+    // Read only the supply identity/count and shape, never hidden room contents.
+    const result = recommend(map, item);
+    map.beaconAdvice = {
+      ...result,
+      item,
+      remaining,
+      status: remaining === 0 ? "empty" : !result ? "unknown" : result.maxNew === 0 ? "covered" : "ready"
+    };
+    return map;
+  }
+  return { patterns, recommend, analyze, bestPair, plan, apply };
+});
+
+      (function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.MwiLabyrinthShrouds = api;
+})(globalThis, function () {
+  "use strict";
+  // Game client getShroudSuccessRate: no rewards/XP, -2 percentage points per level above the item tier.
+  const levels = { "/items/basic_shroud": 50, "/items/advanced_shroud": 100, "/items/expert_shroud": 999 };
+  function success(item, level) {
+    if (!Object.hasOwn(levels, item) || !Number.isFinite(level) || level < 0) return null;
+    return Math.max(0, 1 - Math.max(0, level - levels[item]) * 0.02);
+  }
+  function apply(map, state) {
+    const labyrinth = state?.characterLabyrinth;
+    const rows = labyrinth?.roomData;
+    const matched =
+      Array.isArray(rows) &&
+      rows.length === map.size &&
+      rows.every((row) => Array.isArray(row) && row.length === map.size);
+    const item = matched ? labyrinth.shroudItemHrid : null;
+    const rawCount = matched ? labyrinth.shroudCount : null;
+    map.forcePlanningEnabled = true;
+    map.shroudInfoKnown = Object.hasOwn(levels, item);
+    map.shroudCount = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
+    for (const cell of map.cells) {
+      // Only the already visible level is used; no hidden room data is consulted.
+      const match = String(cell.label || "").match(/^(?:Lv\.?\s*)?(\d+)$/i);
+      cell.forceChance = cell.revealed && cell.type === "challenge" && match ? success(item, Number(match[1])) : null;
+    }
+    return map;
+  }
+  return { success, apply };
+});
+
+      // Shared pure labyrinth rules kernel (no DOM). Used by both the runtime planner and the local sandbox.
+(function (root, factory) {
+  const api = factory(
+    typeof module === "object" && module.exports ? require("../core.js") : root.MwiLabyrinthCore,
+    typeof module === "object" && module.exports ? require("../runtime/beacons.js") : root.MwiLabyrinthBeacons,
+    typeof module === "object" && module.exports ? require("../runtime/shrouds.js") : root.MwiLabyrinthShrouds
+  );
+  api.__factory = factory;
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.MwiLabyrinthRules = api;
+})(globalThis, function (core, beacons, shrouds) {
+  "use strict";
+
+  const ROOM_TYPE = Object.freeze({
+    START: "/labyrinth_room_types/start",
+    DESCEND: "/labyrinth_room_types/descend",
+    COMBAT: "/labyrinth_room_types/combat",
+    SKILLING: "/labyrinth_room_types/skilling",
+    TREASURE: "/labyrinth_room_types/treasure"
+  });
+
+  const SKILL_ROOMS = Object.freeze([
+    { key: "milking", skillHrid: "/skills/milking", zh: "挤奶", gathering: true },
+    { key: "foraging", skillHrid: "/skills/foraging", zh: "采摘", gathering: true },
+    { key: "woodcutting", skillHrid: "/skills/woodcutting", zh: "伐木", gathering: true },
+    { key: "cheesesmithing", skillHrid: "/skills/cheesesmithing", zh: "奶酪", gathering: false },
+    { key: "crafting", skillHrid: "/skills/crafting", zh: "制作", gathering: false },
+    { key: "tailoring", skillHrid: "/skills/tailoring", zh: "缝纫", gathering: false },
+    { key: "cooking", skillHrid: "/skills/cooking", zh: "烹饪", gathering: false },
+    { key: "brewing", skillHrid: "/skills/brewing", zh: "冲泡", gathering: false },
+    { key: "alchemy", skillHrid: "/skills/alchemy", zh: "炼金", gathering: false },
+    { key: "enhancing", skillHrid: "/skills/enhancing", zh: "强化", gathering: false, enhancing: true }
+  ]);
+
+  const COMBAT_ROOMS = Object.freeze([
+    { key: "shadow_archer", monsterHrid: "/monsters/shadow_archer", zh: "暗影弓手", weakness: "刺/斩近战" },
+    { key: "pyre_hunter", monsterHrid: "/monsters/pyre_hunter", zh: "炎焰猎手", weakness: "斩/砸近战" },
+    { key: "frost_sniper", monsterHrid: "/monsters/frost_sniper", zh: "冰霜狙击", weakness: "砸/刺近战" },
+    { key: "siren", monsterHrid: "/monsters/siren", zh: "海妖", weakness: "远程" },
+    { key: "salamander", monsterHrid: "/monsters/salamander", zh: "火蝾螈", weakness: "远程" },
+    { key: "dryad", monsterHrid: "/monsters/dryad", zh: "树妖", weakness: "远程" },
+    { key: "giant_scorpion", monsterHrid: "/monsters/giant_scorpion", zh: "巨蝎", weakness: "水/自然法" },
+    { key: "giant_mantis", monsterHrid: "/monsters/giant_mantis", zh: "巨螳螂", weakness: "自然/火法" },
+    { key: "cyclops", monsterHrid: "/monsters/cyclops", zh: "独眼巨人", weakness: "火/水法" },
+    { key: "mimic", monsterHrid: "/monsters/mimic", zh: "宝箱怪", weakness: "反伤/反击" }
+  ]);
+
+  const SKILL_BY_HRID = Object.freeze(Object.fromEntries(SKILL_ROOMS.map((item) => [item.skillHrid, item])));
+  const COMBAT_BY_HRID = Object.freeze(Object.fromEntries(COMBAT_ROOMS.map((item) => [item.monsterHrid, item])));
+  const ROOM_META_BY_KEY = Object.freeze(
+    Object.fromEntries([
+      ...SKILL_ROOMS.map((item) => [item.key, { ...item, isCombat: false }]),
+      ...COMBAT_ROOMS.map((item) => [item.key, { ...item, isCombat: true }])
+    ])
+  );
+
+  // Official guide (game-readable.js L15032): Basic 0%, Advanced 10%, Expert 20%.
+  const TORCH_PRESERVE_RATES = Object.freeze({
+    "/items/basic_torch": 0,
+    "/items/advanced_torch": 0.1,
+    "/items/expert_torch": 0.2
+  });
+
+  // Client ue.getShroudSuccessRate caps (game-readable.js L4470).
+  const SHROUD_CAPS = Object.freeze({
+    "/items/basic_shroud": 50,
+    "/items/advanced_shroud": 100,
+    "/items/expert_shroud": 999
+  });
+
+  const ROOM_DURATION_SECONDS = 120;
+  const BASE_SKILLING_ACTION_SECONDS = 10;
+  const BASE_ENHANCING_ACTION_SECONDS = 8;
+  const ENHANCING_TARGET_LEVEL = 5;
+  const TRAVEL_SECONDS = 1;
+  const INITIAL_TRAVEL_SECONDS = 3;
+
+  // Unpublished server rules parameterized as explicit switches (defaults follow plan §2.2).
+  const DEFAULT_VARIANTS = Object.freeze({
+    shroudRevealsNeighbors: true,
+    shroudFailConsumes: true,
+    shroudFailReveals: false,
+    shroudConsumesTorch: false,
+    treasureConsumesTorch: true,
+    exitConsumesTorch: true,
+    revealNeighborsOn: "clear", // "clear" | "enter"
+    levelDistribution: "uniform", // "uniform" | "triangular"
+    skillingCombatRatio: 0.5,
+    roomTypeWeights: null,
+    treasurePlacement: "uniform", // "uniform" | "far_from_start" | "near_exit"
+    guaranteePathWithoutShroud: false,
+    treasureBoxesCoupled: true,
+    refundUnusedSupplies: false,
+    manualRetryCap: Infinity,
+    fullAutoTieBreak: "distance_then_id" // "distance_then_id" | "id" | "lowest_level"
+  });
+
+  function normalizeVariants(overrides) {
+    if (!overrides || typeof overrides !== "object") return { ...DEFAULT_VARIANTS };
+    const out = { ...DEFAULT_VARIANTS };
+    for (const key of Object.keys(DEFAULT_VARIANTS)) {
+      if (overrides[key] !== undefined) out[key] = overrides[key];
+    }
+    if (!["clear", "enter"].includes(out.revealNeighborsOn)) out.revealNeighborsOn = "clear";
+    if (!["uniform", "triangular"].includes(out.levelDistribution)) out.levelDistribution = "uniform";
+    if (!["uniform", "far_from_start", "near_exit"].includes(out.treasurePlacement)) out.treasurePlacement = "uniform";
+    if (!["distance_then_id", "id", "lowest_level"].includes(out.fullAutoTieBreak))
+      out.fullAutoTieBreak = "distance_then_id";
+    const ratio = Number(out.skillingCombatRatio);
+    out.skillingCombatRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0.5;
+    if (out.manualRetryCap !== Infinity) {
+      const cap = Math.floor(Number(out.manualRetryCap));
+      out.manualRetryCap = Number.isFinite(cap) && cap >= 1 ? cap : Infinity;
+    }
+    return out;
+  }
+
+  // Client ue.getGridSize (game-readable.js L4540).
+  function getGridSize(floor) {
+    if (!floor || floor <= 0) return 4;
+    if (floor >= 5) return 8;
+    return 3 + Math.floor(floor);
+  }
+
+  // Official guide: floor 1 is 20-40, +20 per floor.
+  function floorLevelRange(floor) {
+    const f = Math.max(1, Math.floor(Number(floor) || 1));
+    return { min: f * 20, max: f * 20 + 20 };
+  }
+
+  // Official guide: number of treasure rooms equals floor number (capped at 6).
+  function treasureCountForFloor(floor) {
+    const f = Math.max(1, Math.floor(Number(floor) || 1));
+    return Math.min(f, 6);
+  }
+
+  function getTorchPreserveRate(torchItemHrid) {
+    return Object.hasOwn(TORCH_PRESERVE_RATES, torchItemHrid) ? TORCH_PRESERVE_RATES[torchItemHrid] : 0;
+  }
+
+  // Client ue.getRoomAt (game-readable.js L4673).
+  function getRoomAt(roomData, x, y) {
+    return roomData && roomData[y] && roomData[y][x] ? roomData[y][x] : null;
+  }
+
+  // Client ue.isRoomVisible (game-readable.js L4541-4545), also respecting sandbox's revealed flag.
+  function isRoomVisible(labyrinth, x, y) {
+    if (!labyrinth) return false;
+    const room = getRoomAt(labyrinth.roomData, x, y);
+    if (!room || typeof room !== "object") return false;
+    if (room.revealed === false) return false;
+    return Object.keys(room).length > 0;
+  }
+
+  // Client ue.isRoomCleared (game-readable.js L4546-4550).
+  function isRoomCleared(labyrinth, x, y) {
+    if (!labyrinth) return false;
+    const room = getRoomAt(labyrinth.roomData, x, y);
+    return room?.isCleared === true;
+  }
+
+  // Client getRoomTypeKeyFromRoom (game-readable.js L47829-47840).
+  function getRoomTypeKey(room) {
+    if (!room) return null;
+    if (room.roomType === ROOM_TYPE.SKILLING && room.skillHrid) {
+      const parts = String(room.skillHrid).split("/");
+      return parts[parts.length - 1] || null;
+    }
+    if (room.roomType === ROOM_TYPE.COMBAT && room.monsterHrid) {
+      const parts = String(room.monsterHrid).split("/");
+      return parts[parts.length - 1] || null;
+    }
+    return null;
+  }
+
+  // Client wouldRoomBeSkipped (game-readable.js L47869-47877).
+  function wouldRoomBeSkipped(room, ctx = {}) {
+    if (!room) return false;
+    if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
+    const key = getRoomTypeKey(room);
+    if (!key) return false;
+    let threshold;
+    if (typeof ctx.getSkipThreshold === "function") threshold = ctx.getSkipThreshold(key, room);
+    else if (ctx.skipThresholds && Object.hasOwn(ctx.skipThresholds, key)) threshold = ctx.skipThresholds[key];
+    else if (ctx.profile?.rooms?.[key] && Object.hasOwn(ctx.profile.rooms[key], "skipThreshold"))
+      threshold = ctx.profile.rooms[key].skipThreshold;
+
+    let effectiveLevel = 0;
+    if (typeof ctx.getEffectiveLevel === "function") effectiveLevel = Number(ctx.getEffectiveLevel(room, key)) || 0;
+    else if (ctx.effectiveLevels && Object.hasOwn(ctx.effectiveLevels, key))
+      effectiveLevel = Number(ctx.effectiveLevels[key]) || 0;
+    else if (ctx.profile?.rooms?.[key]) effectiveLevel = Number(ctx.profile.rooms[key].effectiveLevel) || 0;
+
+    return (room.recommendedLevel || 0) - effectiveLevel >= threshold;
+  }
+
+  function resolveSize(labyrinth, size) {
+    if (Number.isInteger(size) && size > 0) return size;
+    if (Array.isArray(labyrinth?.roomData) && labyrinth.roomData.length > 0) return labyrinth.roomData.length;
+    return getGridSize(labyrinth?.currentFloor || 1);
+  }
+
+  // Client getClearedRoomSet (game-readable.js L46941-46951) using compact integer IDs (y * size + x).
+  function getClearedRoomSet(labyrinth, size) {
+    const n = resolveSize(labyrinth, size);
+    const cleared = new Set();
+    const roomData = labyrinth?.roomData;
+    if (!roomData) return cleared;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const room = getRoomAt(roomData, x, y);
+        if (room?.isCleared) cleared.add(y * n + x);
+      }
+    }
+    return cleared;
+  }
+
+  // Client getConnectedClearedRoomSet (game-readable.js L46952-46975), reusing core.neighbors.
+  function getConnectedClearedRoomSet(labyrinth, size) {
+    const n = resolveSize(labyrinth, size);
+    const cleared = getClearedRoomSet(labyrinth, n);
+    const connected = new Set();
+    if (!cleared.has(0)) return connected;
+    connected.add(0);
+    const queue = [0];
+    for (let i = 0; i < queue.length; i++) {
+      for (const next of core.neighbors(queue[i], n)) {
+        if (!connected.has(next) && cleared.has(next)) {
+          connected.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    return connected;
+  }
+
+  function isAdjacentToSet(x, y, idSet, size) {
+    if (x < 0 || x >= size || y < 0 || y >= size) return false;
+    return core.neighbors(y * size + x, size).some((n) => idSet.has(n));
+  }
+
+  function pathEntryToId(entry, size) {
+    if (Number.isInteger(entry)) return entry >= 0 && entry < size * size ? entry : -1;
+    if (entry && Number.isInteger(entry.x) && Number.isInteger(entry.y)) {
+      if (entry.x < 0 || entry.x >= size || entry.y < 0 || entry.y >= size) return -1;
+      return entry.y * size + entry.x;
+    }
+    return -1;
+  }
+
+  // Client isRoomPathable (game-readable.js L46904-46940), including BFS cleared-island absorption.
+  function isRoomPathable(x, y, labyrinth, path, size, options = {}) {
+    const roomData = labyrinth?.roomData;
+    if (!roomData) return false;
+    const n = resolveSize(labyrinth, size);
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= n || y < 0 || y >= n) return false;
+
+    const room = getRoomAt(roomData, x, y);
+    if (room) {
+      if (room.roomType === ROOM_TYPE.START) return false;
+      if (room.isCleared) return false;
+      // Only consult skip rule on visible rooms (never leak hidden truth in sandbox).
+      if (isRoomVisible(labyrinth, x, y) && !options.manualPathIgnoreSkip && wouldRoomBeSkipped(room, options)) {
+        return false;
+      }
+    }
+
+    const cleared = getClearedRoomSet(labyrinth, n);
+    const connected = getConnectedClearedRoomSet(labyrinth, n);
+    if (isAdjacentToSet(x, y, connected, n)) return true;
+
+    const expanded = new Set(connected);
+    for (const entry of path || []) {
+      const hid = pathEntryToId(entry, n);
+      if (hid < 0) continue;
+      expanded.add(hid);
+      const bfs = [hid];
+      for (let i = 0; i < bfs.length; i++) {
+        for (const next of core.neighbors(bfs[i], n)) {
+          if (cleared.has(next) && !expanded.has(next)) {
+            expanded.add(next);
+            bfs.push(next);
+          }
+        }
+      }
+      if (isAdjacentToSet(x, y, expanded, n)) return true;
+    }
+    return false;
+  }
+
+  // Client ue.getShroudSuccessRate (game-readable.js L4649-4655), reusing shrouds.success.
+  function getShroudSuccessRate(shroudItemHrid, roomLevel, options = {}) {
+    if (options.strict) return shrouds.success(shroudItemHrid, roomLevel);
+    if (!shroudItemHrid || !roomLevel) return 1;
+    if (!Object.hasOwn(SHROUD_CAPS, shroudItemHrid)) return 1;
+    const rate = shrouds.success(shroudItemHrid, roomLevel);
+    return rate === null ? 1 : rate;
+  }
+
+  // Client isValidShroudTarget (game-readable.js L46990-46998).
+  function isValidShroudTarget(x, y, labyrinth, options = {}) {
+    if (!labyrinth || !labyrinth.roomData) return false;
+    if (isRoomCleared(labyrinth, x, y)) return false;
+    if (!isRoomVisible(labyrinth, x, y)) return false;
+    const room = getRoomAt(labyrinth.roomData, x, y);
+    if (!room) return false;
+    if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
+    const rate = getShroudSuccessRate(labyrinth.shroudItemHrid, room.recommendedLevel, options);
+    return Number.isFinite(rate) && rate > 0;
+  }
+
+  // Client ue.getBeaconPattern (game-readable.js L4791-4801), reusing beacons.patterns.
+  function getBeaconPattern(beaconItemHrid, options = {}) {
+    const patterns = beacons.patterns;
+    if (Object.hasOwn(patterns, beaconItemHrid)) return patterns[beaconItemHrid];
+    return options.strict ? null : patterns["/items/basic_beacon"];
+  }
+
+  // Client ue.getBeaconRevealRooms (game-readable.js L4802-4815).
+  function getBeaconRevealRooms(labyrinth, cx, cy, options = {}) {
+    if (!labyrinth || !labyrinth.beaconItemHrid) return [];
+    const n = resolveSize(labyrinth, options.size);
+    const pattern = getBeaconPattern(labyrinth.beaconItemHrid, options);
+    if (!pattern) return [];
+    const out = [];
+    for (const [dx, dy] of pattern) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx >= 0 && nx < n && ny >= 0 && ny < n) {
+        if ((nx === n - 1 && ny === n - 1) || isRoomVisible(labyrinth, nx, ny)) continue;
+        out.push({ x: nx, y: ny });
+      }
+    }
+    return out;
+  }
+
+  // Client isValidBeaconTarget (game-readable.js L46999-47002).
+  function isValidBeaconTarget(x, y, labyrinth, size) {
+    const n = resolveSize(labyrinth, size);
+    return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < n && y >= 0 && y < n;
+  }
+
+  // Client canPathProceedWithoutTorches (game-readable.js L47047-47052).
+  function canPathProceedWithoutTorches(labyrinth, path) {
+    if (!labyrinth?.roomData || !Array.isArray(path) || path.length === 0) return false;
+    const first = path[0];
+    const room =
+      typeof first === "number"
+        ? getRoomAt(labyrinth.roomData, first % resolveSize(labyrinth), Math.floor(first / resolveSize(labyrinth)))
+        : getRoomAt(labyrinth.roomData, first?.x, first?.y);
+    return Boolean(room && room.entryCount > 0);
+  }
+
+  // Client canMakeAdditionalProgress (game-readable.js L47053-47073).
+  function canMakeAdditionalProgress(labyrinth, options = {}) {
+    if (!labyrinth) return false;
+    if ((labyrinth.torchCount || 0) <= 0) return false;
+    const n = resolveSize(labyrinth, options.size);
+    const roomData = labyrinth.roomData;
+    if (!roomData) return false;
+    if (isRoomCleared(labyrinth, n - 1, n - 1)) return true;
+    if ((labyrinth.shroudCount || 0) > 0) return true;
+    const connected = getConnectedClearedRoomSet(labyrinth, n);
+    const maxAttempts = Number.isFinite(Number(options.maxAttemptsPerRoom))
+      ? Number(options.maxAttemptsPerRoom)
+      : Number.isFinite(Number(options.profile?.maxAttemptsPerRoom))
+        ? Number(options.profile.maxAttemptsPerRoom)
+        : 1;
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const room = getRoomAt(roomData, x, y);
+        if (!room || room.isCleared) continue;
+        const visible = isRoomVisible(labyrinth, x, y);
+        if (visible && room.roomType === ROOM_TYPE.START) continue;
+        if (!isAdjacentToSet(x, y, connected, n)) continue;
+        if (!visible) return true; // Fog room `{}` is neither skipped nor failed in client.
+        if (room.roomType === ROOM_TYPE.TREASURE || room.roomType === ROOM_TYPE.DESCEND) return true;
+        if (!wouldRoomBeSkipped(room, options) && !((room.failCount || 0) >= maxAttempts)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Counter-based deterministic PRNG streams: hash(seed, stream, floor, x, y, attempt, draw).
+  const STREAM_IDS = Object.freeze({
+    mapgen: 1,
+    room: 2,
+    reward: 3,
+    shroud: 4,
+    torch: 5
+  });
+
+  function streamCode(stream) {
+    if (typeof stream === "number") return stream >>> 0;
+    if (Object.hasOwn(STREAM_IDS, stream)) return STREAM_IDS[stream];
+    let h = 2166136261;
+    const str = String(stream || "");
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function mix32(h, v) {
+    let k = v >>> 0;
+    k = Math.imul(k, 0xcc9e2d51);
+    k = (k << 15) | (k >>> 17);
+    k = Math.imul(k, 0x1b873593);
+    h ^= k;
+    h = (h << 13) | (h >>> 19);
+    return (Math.imul(h, 5) + 0xe6546b64) >>> 0;
+  }
+
+  function hashStreamUint32(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
+    let h = (Number(seed) >>> 0) ^ 0x9e3779b9;
+    h = mix32(h, streamCode(stream));
+    h = mix32(h, Number(floor) | 0);
+    h = mix32(h, Number(x) | 0);
+    h = mix32(h, Number(y) | 0);
+    h = mix32(h, Number(attempt) | 0);
+    h = mix32(h, Number(draw) | 0);
+    h ^= 28;
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x85ebca6b);
+    h ^= h >>> 13;
+    h = Math.imul(h, 0xc2b2ae35);
+    h ^= h >>> 16;
+    return h >>> 0;
+  }
+
+  function hashStream(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
+    return hashStreamUint32(seed, stream, floor, x, y, attempt, draw) / 4294967296;
+  }
+
+  function createCounterRng(seed, stream, floor = 0, x = 0, y = 0, attempt = 0) {
+    let draw = 0;
+    return {
+      next() {
+        return hashStream(seed, stream, floor, x, y, attempt, draw++);
+      },
+      int(min, max) {
+        return min + Math.floor(this.next() * (max - min + 1));
+      },
+      pick(list) {
+        return list[Math.floor(this.next() * list.length)];
+      },
+      weightedPick(list, weights) {
+        let total = 0;
+        for (let i = 0; i < list.length; i++) total += Math.max(0, Number(weights[i]) || 0);
+        if (total <= 0) return this.pick(list);
+        let r = this.next() * total;
+        for (let i = 0; i < list.length; i++) {
+          r -= Math.max(0, Number(weights[i]) || 0);
+          if (r < 0) return list[i];
+        }
+        return list[list.length - 1];
+      },
+      shuffle(list) {
+        const arr = [...list];
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(this.next() * (i + 1));
+          [arr[i], arr[j]] = [arr[j], arr[i]];
+        }
+        return arr;
+      }
+    };
+  }
+
+  return {
+    ROOM_TYPE,
+    SKILL_ROOMS,
+    COMBAT_ROOMS,
+    SKILL_BY_HRID,
+    COMBAT_BY_HRID,
+    ROOM_META_BY_KEY,
+    TORCH_PRESERVE_RATES,
+    SHROUD_CAPS,
+    ROOM_DURATION_SECONDS,
+    BASE_SKILLING_ACTION_SECONDS,
+    BASE_ENHANCING_ACTION_SECONDS,
+    ENHANCING_TARGET_LEVEL,
+    TRAVEL_SECONDS,
+    INITIAL_TRAVEL_SECONDS,
+    DEFAULT_VARIANTS,
+    normalizeVariants,
+    getGridSize,
+    floorLevelRange,
+    treasureCountForFloor,
+    getTorchPreserveRate,
+    getRoomAt,
+    isRoomVisible,
+    isRoomCleared,
+    getRoomTypeKey,
+    wouldRoomBeSkipped,
+    getClearedRoomSet,
+    getConnectedClearedRoomSet,
+    isAdjacentToSet,
+    isRoomPathable,
+    getShroudSuccessRate,
+    isValidShroudTarget,
+    getBeaconPattern,
+    getBeaconRevealRooms,
+    isValidBeaconTarget,
+    canPathProceedWithoutTorches,
+    canMakeAdditionalProgress,
+    hashStreamUint32,
+    hashStream,
+    createCounterRng
+  };
+});
+
+      (function (root, factory) {
+  const api = factory(
+    typeof module === "object" && module.exports ? require("../../../src/core.js") : root.MwiLabyrinthCore,
+    typeof module === "object" && module.exports
+      ? require("../../../src/runtime/beacons.js")
+      : root.MwiLabyrinthBeacons,
+    typeof module === "object" && module.exports
+      ? require("../../../src/runtime/shrouds.js")
+      : root.MwiLabyrinthShrouds,
+    typeof module === "object" && module.exports ? require("../../../src/planner/rules.js") : root.MwiLabyrinthRules
+  );
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.MwiLabyrinthSandbox = api;
+})(globalThis, function (core, beacons, shrouds, rules) {
+  "use strict";
+
+  const {
+    ROOM_TYPE,
+    SKILL_ROOMS,
+    COMBAT_ROOMS,
+    SKILL_BY_HRID,
+    COMBAT_BY_HRID,
+    ROOM_META_BY_KEY,
+    TORCH_PRESERVE_RATES: TORCH_PRESERVE,
+    ROOM_DURATION_SECONDS,
+    BASE_SKILLING_ACTION_SECONDS,
+    BASE_ENHANCING_ACTION_SECONDS,
+    ENHANCING_TARGET_LEVEL,
+    TRAVEL_SECONDS,
+    INITIAL_TRAVEL_SECONDS,
+    DEFAULT_VARIANTS,
+    normalizeVariants,
+    getGridSize: gridSize,
+    floorLevelRange,
+    treasureCountForFloor,
+    getRoomTypeKey: roomKeyOf,
+    hashStream,
+    createCounterRng
+  } = rules;
+
+  const TEA_CRATES = {
+    "": { level: 0, efficiency: 0, success: 0, doubleProgress: 0, xp: 0 },
+    "/items/basic_tea_crate": { level: 5, efficiency: 0.05, success: 0.02, doubleProgress: 0.02, xp: 0.05 },
+    "/items/advanced_tea_crate": { level: 10, efficiency: 0.1, success: 0.04, doubleProgress: 0.04, xp: 0.1 },
+    "/items/expert_tea_crate": { level: 15, efficiency: 0.15, success: 0.06, doubleProgress: 0.06, xp: 0.15 }
+  };
+
+  const COFFEE_CRATES = {
+    "": { level: 0, attackSpeed: 0, castSpeed: 0, critRate: 0, critDamage: 0, xp: 0 },
+    "/items/basic_coffee_crate": { level: 5, attackSpeed: 0.05, castSpeed: 0.05, critRate: 0, critDamage: 0, xp: 0.05 },
+    "/items/advanced_coffee_crate": {
+      level: 10,
+      attackSpeed: 0.1,
+      castSpeed: 0.1,
+      critRate: 0.03,
+      critDamage: 0.05,
+      xp: 0.1
+    },
+    "/items/expert_coffee_crate": {
+      level: 15,
+      attackSpeed: 0.15,
+      castSpeed: 0.15,
+      critRate: 0.06,
+      critDamage: 0.1,
+      xp: 0.15
+    }
+  };
+
+  // Kept for backward compatibility; core sandbox simulation uses counter-based streams.
+  function createRng(seed) {
+    return createCounterRng(seed, "legacy", 0, 0, 0, 0);
+  }
+
+  function roomLabel(room) {
+    if (!room) return "未知";
+    if (room.roomType === ROOM_TYPE.START) return "入口";
+    if (room.roomType === ROOM_TYPE.DESCEND) return "出口";
+    if (room.roomType === ROOM_TYPE.TREASURE) return "宝箱";
+    if (room.roomType === ROOM_TYPE.SKILLING) return SKILL_BY_HRID[room.skillHrid]?.zh || room.skillHrid || "生活";
+    if (room.roomType === ROOM_TYPE.COMBAT) return COMBAT_BY_HRID[room.monsterHrid]?.zh || room.monsterHrid || "战斗";
+    return "未知";
+  }
+
+  function createDefaultProfile(preset = "floor11-rush") {
+    const rooms = {};
+    const strongSkills = new Set(["milking", "foraging", "woodcutting", "brewing"]);
+    const strongMonsters = new Set(["shadow_archer", "siren"]);
+    for (const s of SKILL_ROOMS) {
+      const strong = preset === "floor11-rush" ? strongSkills.has(s.key) : true;
+      rooms[s.key] = {
+        effectiveLevel: strong ? 148 : 112,
+        efficiency: strong ? 0.55 : 0.25,
+        actionSpeed: strong ? 0.65 : 0.35,
+        successBonus: strong ? 0.08 : 0.02,
+        gatheringBonus: s.gathering ? 0.22 : 0,
+        skipThreshold: strong ? 92 : 100,
+        winRateCurve: null
+      };
+    }
+    for (const c of COMBAT_ROOMS) {
+      const strong = preset === "floor11-rush" ? strongMonsters.has(c.key) : true;
+      rooms[c.key] = {
+        effectiveLevel: strong ? 158 : 132,
+        maxClearLevel: strong ? 236 : 196,
+        falloffSpan: 18,
+        avgClearSeconds: 62,
+        skipThreshold: strong ? 80 : 62,
+        winRateCurve: null
+      };
+    }
+    return {
+      schemaVersion: 1,
+      name: preset === "floor11-rush" ? "高层 11 层测试预设（少数房型可过）" : "均衡高练度预设",
+      teaCrateItemHrid: "/items/expert_tea_crate",
+      coffeeCrateItemHrid: "/items/expert_coffee_crate",
+      foodCrateItemHrid: "/items/expert_food_crate",
+      upgrades: {
+        skillActionSpeed: 10,
+        skillingEfficiency: 10,
+        skillingSuccess: 10,
+        skillingDoubleProgress: 10,
+        combatDamage: 10,
+        attackSpeed: 10,
+        castSpeed: 10,
+        criticalRate: 10,
+        labyrinthExperience: 10
+      },
+      maxAttemptsPerRoom: 5,
+      manualPathIgnoreSkip: false,
+      rushForExitFloor: 0,
+      shroudAutoUse: "never",
+      rooms
+    };
+  }
+
+  function effectiveLevelOf(cfg, crate, fallback) {
+    if (Number.isFinite(Number(cfg.baseLevel))) return Number(cfg.baseLevel) + (crate?.level || 0);
+    return Number.isFinite(Number(cfg.effectiveLevel)) ? Number(cfg.effectiveLevel) : fallback;
+  }
+
+  function makeSkipContext(profile) {
+    const teaCrate = TEA_CRATES[profile?.teaCrateItemHrid || ""] || TEA_CRATES[""];
+    const coffeeCrate = COFFEE_CRATES[profile?.coffeeCrateItemHrid || ""] || COFFEE_CRATES[""];
+    return {
+      manualPathIgnoreSkip: Boolean(profile?.manualPathIgnoreSkip),
+      maxAttemptsPerRoom: Number.isFinite(Number(profile?.maxAttemptsPerRoom)) ? Number(profile.maxAttemptsPerRoom) : 1,
+      getSkipThreshold(key) {
+        const val = profile?.rooms?.[key]?.skipThreshold;
+        return Number.isFinite(Number(val)) ? Number(val) : 100;
+      },
+      getEffectiveLevel(room, key) {
+        const cfg = profile?.rooms?.[key] || {};
+        if (room.roomType === ROOM_TYPE.COMBAT) return effectiveLevelOf(cfg, coffeeCrate, 130);
+        return effectiveLevelOf(cfg, teaCrate, 100);
+      }
+    };
+  }
+
+  function skillingParameters(room, profile) {
+    const key = roomKeyOf(room);
+    const meta = ROOM_META_BY_KEY[key];
+    const cfg = profile?.rooms?.[key] || {};
+    const crate = TEA_CRATES[profile?.teaCrateItemHrid || ""] || TEA_CRATES[""];
+    const up = profile?.upgrades || {};
+    const roomLevel = Math.max(1, Math.floor(Number(room.recommendedLevel) || 1));
+
+    const effectiveLevel = effectiveLevelOf(cfg, crate, 100);
+    const efficiency = Math.max(
+      0,
+      Number(cfg.efficiency || 0) + crate.efficiency + (up.skillingEfficiency || 0) * 0.01
+    );
+    const actionSpeed = Math.max(0, Number(cfg.actionSpeed || 0) + (up.skillActionSpeed || 0) * 0.01);
+    const successBonus = Number(cfg.successBonus || 0) + crate.success + (up.skillingSuccess || 0) * 0.005;
+    const doubleChance = Math.min(
+      1,
+      Math.max(
+        0,
+        crate.doubleProgress +
+          (meta?.gathering ? Number(cfg.gatheringBonus || 0) : 0) +
+          (up.skillingDoubleProgress || 0) * 0.01
+      )
+    );
+
+    const levelDiff = effectiveLevel - roomLevel;
+    const levelBonus = levelDiff < 0 ? levelDiff * 0.01 : levelDiff * 0.005;
+    const successChance = Math.min(1, Math.max(0.05, 0.8 * (1 + levelBonus + successBonus)));
+    const baseSec = meta?.enhancing ? BASE_ENHANCING_ACTION_SECONDS : BASE_SKILLING_ACTION_SECONDS;
+    const actionSeconds = baseSec / (1 + actionSpeed);
+    const attempts = Math.max(0, Math.floor(ROOM_DURATION_SECONDS / actionSeconds + 1e-9));
+    const workPower = Math.floor(effectiveLevel * (1 + efficiency));
+    const targetProgress = roomLevel * 10;
+    const units = meta?.enhancing
+      ? ENHANCING_TARGET_LEVEL
+      : workPower > 0
+        ? Math.ceil(targetProgress / workPower - 1e-9)
+        : Infinity;
+
+    return {
+      key,
+      meta,
+      cfg,
+      roomLevel,
+      effectiveLevel,
+      efficiency,
+      actionSpeed,
+      successBonus,
+      doubleChance,
+      successChance,
+      actionSeconds,
+      attempts,
+      workPower,
+      targetProgress,
+      units
+    };
+  }
+
+  // Exact DP matching src/calculator/skilling.js and official guide formulas.
+  function solveSkillingRoom(room, profile) {
+    const p = skillingParameters(room, profile);
+    const pFail = 1 - p.successChance;
+    const pDouble = p.successChance * p.doubleChance;
+    const pSingle = p.successChance * (1 - p.doubleChance);
+
+    let winRate = 0;
+    let avgClearSeconds = Infinity;
+    let targetLabel = "";
+
+    if (p.meta?.enhancing) {
+      targetLabel = `+${ENHANCING_TARGET_LEVEL}`;
+      let cur = new Float64Array(ENHANCING_TARGET_LEVEL + 1);
+      cur[0] = 1;
+      let clearProb = 0;
+      let weightedSteps = 0;
+      for (let step = 1; step <= p.attempts; step++) {
+        const nxt = new Float64Array(ENHANCING_TARGET_LEVEL + 1);
+        for (let lv = 0; lv < ENHANCING_TARGET_LEVEL; lv++) {
+          const mass = cur[lv];
+          if (!mass) continue;
+          nxt[Math.max(0, lv - 1)] += mass * pFail;
+          if (lv + 1 >= ENHANCING_TARGET_LEVEL) {
+            clearProb += mass * pSingle;
+            weightedSteps += mass * pSingle * step;
+          } else {
+            nxt[lv + 1] += mass * pSingle;
+          }
+          if (lv + 2 >= ENHANCING_TARGET_LEVEL) {
+            clearProb += mass * pDouble;
+            weightedSteps += mass * pDouble * step;
+          } else {
+            nxt[lv + 2] += mass * pDouble;
+          }
+        }
+        cur = nxt;
+      }
+      winRate = Math.min(1, Math.max(0, clearProb));
+      avgClearSeconds = clearProb > 0 ? (weightedSteps / clearProb) * p.actionSeconds : Infinity;
+    } else {
+      targetLabel = `${p.targetProgress}（单次${p.workPower}）`;
+      if (Number.isFinite(p.units) && p.units <= 0) {
+        winRate = 1;
+        avgClearSeconds = 0;
+      } else if (Number.isFinite(p.units) && p.units <= p.attempts * 2) {
+        let cur = new Float64Array(p.units);
+        cur[0] = 1;
+        let clearProb = 0;
+        let weightedSteps = 0;
+        for (let step = 1; step <= p.attempts; step++) {
+          const nxt = new Float64Array(p.units);
+          for (let u = 0; u < p.units; u++) {
+            const mass = cur[u];
+            if (!mass) continue;
+            nxt[u] += mass * pFail;
+            if (u + 1 >= p.units) {
+              clearProb += mass * pSingle;
+              weightedSteps += mass * pSingle * step;
+            } else {
+              nxt[u + 1] += mass * pSingle;
+            }
+            if (u + 2 >= p.units) {
+              clearProb += mass * pDouble;
+              weightedSteps += mass * pDouble * step;
+            } else {
+              nxt[u + 2] += mass * pDouble;
+            }
+          }
+          cur = nxt;
+        }
+        winRate = Math.min(1, Math.max(0, clearProb));
+        avgClearSeconds = clearProb > 0 ? (weightedSteps / clearProb) * p.actionSeconds : Infinity;
+      }
+    }
+
+    const expectedTotalSeconds =
+      winRate > 0
+        ? (winRate * avgClearSeconds + (1 - winRate) * ROOM_DURATION_SECONDS + TRAVEL_SECONDS) / winRate
+        : Infinity;
+    const skipCtx = makeSkipContext(profile);
+    const skipThreshold = skipCtx.getSkipThreshold(p.key);
+    const wouldSkip = rules.wouldRoomBeSkipped(room, skipCtx);
+
+    return {
+      key: p.key,
+      isCombat: false,
+      effectiveLevel: p.effectiveLevel,
+      skipThreshold,
+      wouldSkip,
+      winRate,
+      avgClearSeconds,
+      avgFailSeconds: ROOM_DURATION_SECONDS,
+      expectedTotalSeconds,
+      actionSeconds: p.actionSeconds,
+      attempts: p.attempts,
+      successChance: p.successChance,
+      doubleChance: p.doubleChance,
+      targetLabel
+    };
+  }
+
+  // Exact action-by-action simulation for skilling rooms (S5 exact mode).
+  function resolveSkillingRoomExact(room, profile, rng) {
+    const p = skillingParameters(room, profile);
+    if (!p.meta?.enhancing && Number.isFinite(p.units) && p.units <= 0) {
+      return { cleared: true, seconds: 0 };
+    }
+    if (!Number.isFinite(p.units) || p.attempts <= 0) {
+      return { cleared: false, seconds: ROOM_DURATION_SECONDS };
+    }
+    let state = 0;
+    for (let step = 1; step <= p.attempts; step++) {
+      const r = rng.next();
+      if (r < p.successChance) {
+        const isDouble = p.doubleChance > 0 && rng.next() < p.doubleChance;
+        state += isDouble ? 2 : 1;
+        if (state >= p.units) {
+          return { cleared: true, seconds: step * p.actionSeconds };
+        }
+      } else if (p.meta?.enhancing) {
+        state = Math.max(0, state - 1);
+      }
+    }
+    return { cleared: false, seconds: ROOM_DURATION_SECONDS };
+  }
+
+  // Uses imported 1:1 WASM curve if present, otherwise deterministic logistic falloff from configured maxClearLevel.
+  function solveCombatRoom(room, profile) {
+    const key = roomKeyOf(room);
+    const cfg = profile?.rooms?.[key] || {};
+    const crate = COFFEE_CRATES[profile?.coffeeCrateItemHrid || ""] || COFFEE_CRATES[""];
+    const roomLevel = Math.max(1, Math.floor(Number(room.recommendedLevel) || 1));
+    const effectiveLevel = effectiveLevelOf(cfg, crate, 130);
+    const skipCtx = makeSkipContext(profile);
+    const skipThreshold = skipCtx.getSkipThreshold(key);
+    const wouldSkip = rules.wouldRoomBeSkipped(room, skipCtx);
+
+    let winRate = 0;
+    let avgClearSeconds = Number(cfg.avgClearSeconds || 60);
+    let avgFailSeconds = Number(cfg.avgFailSeconds || ROOM_DURATION_SECONDS);
+
+    if (cfg.winRateCurve && typeof cfg.winRateCurve === "object") {
+      const exact = cfg.winRateCurve[String(roomLevel)];
+      if (exact && Number.isFinite(Number(exact.winRate ?? exact))) {
+        winRate = Math.min(1, Math.max(0, Number(exact.winRate ?? exact)));
+        if (Number.isFinite(Number(exact.avgClearSeconds))) avgClearSeconds = Number(exact.avgClearSeconds);
+        if (Number.isFinite(Number(exact.avgFailSeconds))) avgFailSeconds = Number(exact.avgFailSeconds);
+      } else {
+        const levels = Object.keys(cfg.winRateCurve)
+          .map(Number)
+          .filter(Number.isFinite)
+          .sort((a, b) => a - b);
+        if (levels.length) {
+          if (roomLevel <= levels[0])
+            winRate = Number(cfg.winRateCurve[levels[0]]?.winRate ?? cfg.winRateCurve[levels[0]]);
+          else if (roomLevel >= levels.at(-1))
+            winRate = Number(cfg.winRateCurve[levels.at(-1)]?.winRate ?? cfg.winRateCurve[levels.at(-1)]);
+          else {
+            const hi = levels.findIndex((lv) => lv >= roomLevel);
+            const l0 = levels[hi - 1];
+            const l1 = levels[hi];
+            const v0 = Number(cfg.winRateCurve[l0]?.winRate ?? cfg.winRateCurve[l0]);
+            const v1 = Number(cfg.winRateCurve[l1]?.winRate ?? cfg.winRateCurve[l1]);
+            winRate = v0 + ((v1 - v0) * (roomLevel - l0)) / (l1 - l0);
+          }
+          winRate = Math.min(1, Math.max(0, winRate));
+        }
+      }
+    } else {
+      const cap = Number.isFinite(Number(cfg.maxClearLevel)) ? Number(cfg.maxClearLevel) : effectiveLevel + 40;
+      const span = Math.max(1, Number(cfg.falloffSpan || 16));
+      const z = (roomLevel - cap) / (span / 4);
+      winRate = 1 / (1 + Math.exp(z));
+      if (winRate < 0.005) winRate = 0;
+      if (winRate > 0.995) winRate = 1;
+      avgClearSeconds = Math.min(
+        ROOM_DURATION_SECONDS - 2,
+        Math.max(15, 42 + Math.max(0, roomLevel - cap + span) * 1.6)
+      );
+    }
+
+    const expectedTotalSeconds =
+      winRate > 0 ? (winRate * avgClearSeconds + (1 - winRate) * avgFailSeconds + TRAVEL_SECONDS) / winRate : Infinity;
+
+    return {
+      key,
+      isCombat: true,
+      effectiveLevel,
+      skipThreshold,
+      wouldSkip,
+      winRate,
+      avgClearSeconds,
+      avgFailSeconds,
+      expectedTotalSeconds
+    };
+  }
+
+  function evaluateRoom(room, profile) {
+    if (!room) return null;
+    if (room.roomType === ROOM_TYPE.SKILLING) return solveSkillingRoom(room, profile);
+    if (room.roomType === ROOM_TYPE.COMBAT) return solveCombatRoom(room, profile);
+    return {
+      key: room.roomType,
+      isCombat: false,
+      effectiveLevel: null,
+      skipThreshold: null,
+      wouldSkip: false,
+      winRate: 1,
+      avgClearSeconds: 0,
+      avgFailSeconds: 0,
+      expectedTotalSeconds: TRAVEL_SECONDS
+    };
+  }
+
+  // Official guide reward expectations (game-readable.js L15032 <heading>Formulas</heading>).
+  function expectedRewardsForRoom(roomType, floor) {
+    const f = Math.max(1, Math.floor(Number(floor) || 1));
+    if (roomType === ROOM_TYPE.TREASURE) {
+      const boxChance = Math.min(f * 0.05, 0.5);
+      return {
+        tokens: Math.min(f, 10),
+        skillingBoxes: boxChance,
+        combatBoxes: boxChance,
+        refinementChests: 0,
+        points: f
+      };
+    }
+    if (roomType === ROOM_TYPE.DESCEND) {
+      return {
+        tokens: 5 * f,
+        skillingBoxes: f >= 4 ? (f - 3) / 2 : 0,
+        combatBoxes: f >= 4 ? (f - 3) / 2 : 0,
+        refinementChests: f >= 6 ? (f - 4) / 2 : 0,
+        points: f
+      };
+    }
+    if (roomType === ROOM_TYPE.SKILLING || roomType === ROOM_TYPE.COMBAT) {
+      const tokenChance = Math.min(f * 0.05, 0.5);
+      const boxChance = Math.min(f * 0.01, 0.1);
+      return {
+        tokens: tokenChance,
+        skillingBoxes: roomType === ROOM_TYPE.SKILLING ? boxChance : 0,
+        combatBoxes: roomType === ROOM_TYPE.COMBAT ? boxChance : 0,
+        refinementChests: 0,
+        points: f
+      };
+    }
+    return { tokens: 0, skillingBoxes: 0, combatBoxes: 0, refinementChests: 0, points: 0 };
+  }
+
+  function rollFractionalCount(expected, rng) {
+    const base = Math.floor(expected);
+    const frac = expected - base;
+    return base + (frac > 0 && rng.next() < frac ? 1 : 0);
+  }
+
+  function rollRoomRewards(room, floor, profile, rng, variants = DEFAULT_VARIANTS) {
+    const exp = expectedRewardsForRoom(room.roomType, floor);
+    const xpUp = (profile?.upgrades?.labyrinthExperience || 0) * 0.01;
+    const crateXp =
+      room.roomType === ROOM_TYPE.SKILLING
+        ? TEA_CRATES[profile?.teaCrateItemHrid || ""]?.xp || 0
+        : room.roomType === ROOM_TYPE.COMBAT
+          ? COFFEE_CRATES[profile?.coffeeCrateItemHrid || ""]?.xp || 0
+          : 0;
+    const xp =
+      room.roomType === ROOM_TYPE.SKILLING || room.roomType === ROOM_TYPE.COMBAT
+        ? Math.round((room.recommendedLevel || 0) * 50 * (1 + xpUp + crateXp))
+        : 0;
+
+    if (room.roomType === ROOM_TYPE.TREASURE) {
+      let skillingBoxes;
+      let combatBoxes;
+      if (variants.treasureBoxesCoupled) {
+        const hit = rng.next() < exp.skillingBoxes ? 1 : 0;
+        skillingBoxes = hit;
+        combatBoxes = hit;
+      } else {
+        skillingBoxes = rng.next() < exp.skillingBoxes ? 1 : 0;
+        combatBoxes = rng.next() < exp.combatBoxes ? 1 : 0;
+      }
+      return {
+        tokens: exp.tokens,
+        skillingBoxes,
+        combatBoxes,
+        refinementChests: 0,
+        points: exp.points,
+        xp: 0
+      };
+    }
+    if (room.roomType === ROOM_TYPE.DESCEND) {
+      return {
+        tokens: exp.tokens,
+        skillingBoxes: rollFractionalCount(exp.skillingBoxes, rng),
+        combatBoxes: rollFractionalCount(exp.combatBoxes, rng),
+        refinementChests: rollFractionalCount(exp.refinementChests, rng),
+        points: exp.points,
+        xp: 0
+      };
+    }
+    if (room.roomType === ROOM_TYPE.SKILLING || room.roomType === ROOM_TYPE.COMBAT) {
+      return {
+        tokens: rng.next() < exp.tokens ? 1 : 0,
+        skillingBoxes: room.roomType === ROOM_TYPE.SKILLING && rng.next() < exp.skillingBoxes ? 1 : 0,
+        combatBoxes: room.roomType === ROOM_TYPE.COMBAT && rng.next() < exp.combatBoxes ? 1 : 0,
+        refinementChests: 0,
+        points: exp.points,
+        xp
+      };
+    }
+    return { tokens: 0, skillingBoxes: 0, combatBoxes: 0, refinementChests: 0, points: 0, xp: 0 };
+  }
+
+  function pickWeightedWithoutReplacement(ids, count, weightFn, rng) {
+    const pool = ids.slice();
+    const chosen = new Set();
+    for (let k = 0; k < count && pool.length > 0; k++) {
+      const weights = pool.map(weightFn);
+      const picked = rng.weightedPick(pool, weights);
+      chosen.add(picked);
+      const idx = pool.indexOf(picked);
+      if (idx >= 0) pool.splice(idx, 1);
+    }
+    return chosen;
+  }
+
+  function pickLevel(range, variants, rng) {
+    if (variants.levelDistribution === "triangular") {
+      const u = (rng.next() + rng.next()) / 2;
+      return Math.min(range.max, range.min + Math.floor(u * (range.max - range.min + 1)));
+    }
+    return rng.int(range.min, range.max);
+  }
+
+  function pickRoomFromList(list, roomTypeWeights, rng) {
+    if (!roomTypeWeights || typeof roomTypeWeights !== "object") return rng.pick(list);
+    const weights = list.map((item) => {
+      const w = Number(roomTypeWeights[item.key]);
+      return Number.isFinite(w) && w >= 0 ? w : 1;
+    });
+    return rng.weightedPick(list, weights);
+  }
+
+  function generateFloorOnce(f, seed, variants, attempt, options) {
+    const size = gridSize(f);
+    const rng = createCounterRng(seed, "mapgen", f, 0, 0, attempt);
+    const range = floorLevelRange(f);
+    const treasureCount = treasureCountForFloor(f);
+    const totalCells = size * size;
+    const exitId = totalCells - 1;
+
+    const interior = [];
+    for (let id = 1; id < exitId; id++) interior.push(id);
+
+    let treasureIds;
+    if (variants.treasurePlacement === "far_from_start") {
+      treasureIds = pickWeightedWithoutReplacement(
+        interior,
+        treasureCount,
+        (id) => (id % size) + Math.floor(id / size) + 1,
+        rng
+      );
+    } else if (variants.treasurePlacement === "near_exit") {
+      treasureIds = pickWeightedWithoutReplacement(
+        interior,
+        treasureCount,
+        (id) => {
+          const d = size - 1 - (id % size) + (size - 1 - Math.floor(id / size));
+          return 1 / (d + 1);
+        },
+        rng
+      );
+    } else {
+      const shuffled = rng.shuffle(interior);
+      treasureIds = new Set(shuffled.slice(0, treasureCount));
+    }
+
+    const challengeIds = interior.filter((id) => !treasureIds.has(id));
+    const exactSkilling = challengeIds.length * variants.skillingCombatRatio;
+    const baseSkilling = Math.floor(exactSkilling);
+    const skillingCount = baseSkilling + (rng.next() < exactSkilling - baseSkilling ? 1 : 0);
+    const challengeKinds = rng.shuffle(
+      challengeIds.map((_, idx) => (idx < skillingCount ? ROOM_TYPE.SKILLING : ROOM_TYPE.COMBAT))
+    );
+    const kindById = new Map(challengeIds.map((id, idx) => [id, challengeKinds[idx]]));
+
+    const roomData = Array.from({ length: size }, (_, y) =>
+      Array.from({ length: size }, (_, x) => {
+        const id = y * size + x;
+        if (id === 0) {
+          return {
+            x,
+            y,
+            id,
+            roomType: ROOM_TYPE.START,
+            isCleared: true,
+            revealed: true,
+            entryCount: 0,
+            failCount: 0,
+            shroudAttempts: 0
+          };
+        }
+        if (id === exitId) {
+          return {
+            x,
+            y,
+            id,
+            roomType: ROOM_TYPE.DESCEND,
+            isCleared: false,
+            revealed: true,
+            entryCount: 0,
+            failCount: 0,
+            shroudAttempts: 0
+          };
+        }
+        if (treasureIds.has(id)) {
+          return {
+            x,
+            y,
+            id,
+            roomType: ROOM_TYPE.TREASURE,
+            isCleared: false,
+            revealed: false,
+            entryCount: 0,
+            failCount: 0,
+            shroudAttempts: 0
+          };
+        }
+        const kind = kindById.get(id);
+        const level = pickLevel(range, variants, rng);
+        if (kind === ROOM_TYPE.SKILLING) {
+          const skill = pickRoomFromList(SKILL_ROOMS, variants.roomTypeWeights, rng);
+          return {
+            x,
+            y,
+            id,
+            roomType: ROOM_TYPE.SKILLING,
+            skillHrid: skill.skillHrid,
+            recommendedLevel: level,
+            isCleared: false,
+            revealed: false,
+            entryCount: 0,
+            failCount: 0,
+            shroudAttempts: 0
+          };
+        }
+        const monster = pickRoomFromList(COMBAT_ROOMS, variants.roomTypeWeights, rng);
+        return {
+          x,
+          y,
+          id,
+          roomType: ROOM_TYPE.COMBAT,
+          monsterHrid: monster.monsterHrid,
+          recommendedLevel: level,
+          isCleared: false,
+          revealed: false,
+          entryCount: 0,
+          failCount: 0,
+          shroudAttempts: 0
+        };
+      })
+    );
+
+    for (const neighborId of core.neighbors(0, size)) {
+      const nx = neighborId % size;
+      const ny = Math.floor(neighborId / size);
+      roomData[ny][nx].revealed = true;
+    }
+
+    return {
+      floor: f,
+      size,
+      seed: Number(seed) >>> 0,
+      levelRange: range,
+      treasureTotal: treasureCount,
+      roomData,
+      ...(options.meta ? { meta: options.meta } : {})
+    };
+  }
+
+  function hasPathWithoutShroud(roomData, size, profile) {
+    if (!profile) return true;
+    const skipCtx = makeSkipContext(profile);
+    const exitId = size * size - 1;
+    const visited = new Set([0]);
+    const queue = [0];
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i];
+      if (id === exitId) return true;
+      for (const n of core.neighbors(id, size)) {
+        if (visited.has(n)) continue;
+        const room = roomData[Math.floor(n / size)][n % size];
+        if (
+          room.roomType === ROOM_TYPE.TREASURE ||
+          room.roomType === ROOM_TYPE.DESCEND ||
+          !rules.wouldRoomBeSkipped(room, skipCtx)
+        ) {
+          visited.add(n);
+          queue.push(n);
+        }
+      }
+    }
+    return false;
+  }
+
+  // Generate one complete floor following confirmed rules + explicit variant switches.
+  function generateFloor(floor, seed = 1001, options = {}) {
+    const f = Math.max(1, Math.floor(Number(floor) || 1));
+    const variants = normalizeVariants(options.variants);
+    const maxRetries = variants.guaranteePathWithoutShroud && options.profile ? 64 : 1;
+    let last = null;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      last = generateFloorOnce(f, seed, variants, attempt, options);
+      if (!variants.guaranteePathWithoutShroud || !options.profile) return last;
+      if (hasPathWithoutShroud(last.roomData, last.size, options.profile)) return last;
+    }
+    return last;
+  }
+
+  function createRun(config = {}) {
+    const startFloor = Math.max(1, Math.floor(Number(config.startFloor ?? 11) || 1));
+    const seed = Number.isFinite(Number(config.seed)) ? Number(config.seed) >>> 0 : 202611;
+    const profile = structuredClone(
+      config.profile || createDefaultProfile(startFloor >= 9 ? "floor11-rush" : "balanced")
+    );
+    const variants = normalizeVariants(config.variants);
+    const torchItemHrid = config.torchItemHrid || "/items/expert_torch";
+    const shroudItemHrid = config.shroudItemHrid || "/items/expert_shroud";
+    const beaconItemHrid = config.beaconItemHrid || "/items/expert_beacon";
+    const torchCount = Math.max(0, Math.floor(Number(config.torchCount ?? 40)));
+    const shroudCount = Math.max(0, Math.floor(Number(config.shroudCount ?? 12)));
+    const beaconCount = Math.max(0, Math.floor(Number(config.beaconCount ?? 10)));
+    const pathCap = Math.max(1, Math.floor(Number(config.pathCap ?? 3)));
+    const resolutionMode = config.resolutionMode === "exact" ? "exact" : "distribution";
+
+    const floorState = generateFloor(startFloor, seed, { variants, profile });
+    return {
+      schemaVersion: 1,
+      seed,
+      variants,
+      resolutionMode,
+      isActive: true,
+      currentFloor: startFloor,
+      size: floorState.size,
+      treasureTotal: floorState.treasureTotal,
+      roomData: floorState.roomData,
+      pathData: [],
+      pathCap,
+      profile,
+      supplies: {
+        torchItemHrid,
+        torchCount,
+        shroudItemHrid,
+        shroudCount,
+        beaconItemHrid,
+        beaconCount
+      },
+      usedSupplies: {
+        torchesSpent: 0,
+        torchesPreserved: 0,
+        shroudsUsed: 0,
+        shroudsFailed: 0,
+        beaconsUsed: 0
+      },
+      loot: {
+        tokens: 0,
+        skillingBoxes: 0,
+        combatBoxes: 0,
+        refinementChests: 0,
+        points: 0,
+        xp: 0,
+        treasuresClaimed: 0,
+        roomsCleared: 0,
+        floorsCleared: 0
+      },
+      elapsedSeconds: 0,
+      hasMovedOnFloor: false,
+      log: [
+        {
+          step: 0,
+          floor: startFloor,
+          kind: "floor_start",
+          text: `进入第 ${startFloor} 层（${floorState.size}×${floorState.size}，等级 ${floorState.levelRange.min}–${floorState.levelRange.max}，宝箱 ${floorState.treasureTotal} 个）`
+        }
+      ]
+    };
+  }
+
+  function roomAt(run, x, y) {
+    if (!run?.roomData || y < 0 || y >= run.size || x < 0 || x >= run.size) return null;
+    return rules.getRoomAt(run.roomData, x, y);
+  }
+
+  function roomById(run, id) {
+    return roomAt(run, id % run.size, Math.floor(id / run.size));
+  }
+
+  function asLabyrinthState(run) {
+    return {
+      currentFloor: run.currentFloor,
+      roomData: run.roomData,
+      torchItemHrid: run.supplies.torchItemHrid,
+      torchCount: run.supplies.torchCount,
+      shroudItemHrid: run.supplies.shroudItemHrid,
+      shroudCount: run.supplies.shroudCount,
+      beaconItemHrid: run.supplies.beaconItemHrid,
+      beaconCount: run.supplies.beaconCount
+    };
+  }
+
+  function revealNeighbors(run, id) {
+    const revealed = [];
+    for (const n of core.neighbors(id, run.size)) {
+      const cell = roomById(run, n);
+      if (cell && !cell.revealed) {
+        cell.revealed = true;
+        revealed.push(n);
+      }
+    }
+    return revealed;
+  }
+
+  function getConnectedClearedSet(run) {
+    return rules.getConnectedClearedRoomSet(asLabyrinthState(run), run.size);
+  }
+
+  function isRoomPathable(run, id, pathOverride) {
+    const x = id % run.size;
+    const y = Math.floor(id / run.size);
+    return rules.isRoomPathable(
+      x,
+      y,
+      asLabyrinthState(run),
+      pathOverride !== undefined ? pathOverride : run.pathData,
+      run.size,
+      makeSkipContext(run.profile)
+    );
+  }
+
+  function canMakeAdditionalProgress(run) {
+    return rules.canMakeAdditionalProgress(asLabyrinthState(run), {
+      ...makeSkipContext(run.profile),
+      size: run.size
+    });
+  }
+
+  function updatePath(run, coords, isUnqueue = false) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    const list = Array.isArray(coords) ? coords : [];
+    const next = run.pathData.slice();
+    if (isUnqueue) {
+      const remove = new Set(list.map((c) => (Number.isInteger(c) ? c : c.y * run.size + c.x)));
+      run.pathData = next.filter((p) => !remove.has(p.y * run.size + p.x));
+      return { ok: true, pathData: run.pathData.slice() };
+    }
+    for (const item of list) {
+      if (next.length >= (run.pathCap || 3)) break;
+      const x = Number.isInteger(item) ? item % run.size : item.x;
+      const y = Number.isInteger(item) ? Math.floor(item / run.size) : item.y;
+      if (next.some((p) => p.x === x && p.y === y)) continue;
+      if (isRoomPathable(run, y * run.size + x, next)) next.push({ x, y });
+    }
+    run.pathData = next;
+    return { ok: true, pathData: run.pathData.slice() };
+  }
+
+  function roomNeedsTorch(run, room) {
+    if (room.entryCount > 0) return false;
+    if (room.roomType === ROOM_TYPE.TREASURE && !run.variants.treasureConsumesTorch) return false;
+    if (room.roomType === ROOM_TYPE.DESCEND && !run.variants.exitConsumesTorch) return false;
+    return true;
+  }
+
+  function canEnterRoom(run, id, options = {}) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    const room = roomById(run, id);
+    if (!room) return { ok: false, reason: "房间越界" };
+    if (room.roomType === ROOM_TYPE.START) return { ok: false, reason: "入口无需挑战" };
+    if (room.isCleared) return { ok: false, reason: "房间已通关" };
+    const connected = getConnectedClearedSet(run);
+    if (!rules.isAdjacentToSet(room.x, room.y, connected, run.size)) {
+      return { ok: false, reason: "未与已通关连通区相邻" };
+    }
+    const skipCtx = makeSkipContext(run.profile);
+    if (
+      !options.ignoreSkip &&
+      !skipCtx.manualPathIgnoreSkip &&
+      room.revealed &&
+      rules.wouldRoomBeSkipped(room, skipCtx)
+    ) {
+      return { ok: false, reason: "超出跳过阈值（红房）" };
+    }
+    if (Number.isFinite(run.variants.manualRetryCap) && room.failCount >= run.variants.manualRetryCap) {
+      return { ok: false, reason: "已达手动重试上限" };
+    }
+    const needsTorch = roomNeedsTorch(run, room);
+    if (needsTorch && run.supplies.torchCount <= 0) return { ok: false, reason: "火把不足" };
+    return { ok: true, needsTorch };
+  }
+
+  function canUseShroud(run, id) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    if (run.supplies.shroudCount <= 0) return { ok: false, reason: "斗篷不足" };
+    if (run.variants.shroudConsumesTorch && run.supplies.torchCount <= 0) return { ok: false, reason: "火把不足" };
+    const room = roomById(run, id);
+    if (!room) return { ok: false, reason: "房间越界" };
+    const lab = asLabyrinthState(run);
+    if (!rules.isRoomVisible(lab, room.x, room.y)) return { ok: false, reason: "只能对已揭示房间使用斗篷" };
+    if (room.isCleared) return { ok: false, reason: "房间已通关" };
+    if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT)
+      return { ok: false, reason: "只能对挑战房使用斗篷" };
+    const rate = rules.getShroudSuccessRate(run.supplies.shroudItemHrid, room.recommendedLevel, { strict: true });
+    if (!Number.isFinite(rate) || rate <= 0) return { ok: false, reason: "斗篷成功率 0%，不可使用" };
+    return { ok: true, rate };
+  }
+
+  function getBeaconTargets(run, centerId) {
+    const cx = centerId % run.size;
+    const cy = Math.floor(centerId / run.size);
+    const rooms = rules.getBeaconRevealRooms(asLabyrinthState(run), cx, cy, { size: run.size, strict: true });
+    return {
+      x: cx,
+      y: cy,
+      targets: rooms.map((p) => p.y * run.size + p.x).sort((a, b) => a - b)
+    };
+  }
+
+  function canUseBeacon(run, centerId) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    if (run.supplies.beaconCount <= 0) return { ok: false, reason: "探照灯不足" };
+    if (!Number.isInteger(centerId) || centerId < 0 || centerId >= run.size * run.size)
+      return { ok: false, reason: "坐标越界" };
+    return { ok: true, ...getBeaconTargets(run, centerId) };
+  }
+
+  function addLoot(run, reward) {
+    run.loot.tokens += reward.tokens;
+    run.loot.skillingBoxes += reward.skillingBoxes;
+    run.loot.combatBoxes += reward.combatBoxes;
+    run.loot.refinementChests += reward.refinementChests;
+    run.loot.points += reward.points;
+    run.loot.xp += reward.xp;
+  }
+
+  function spendTorch(run, room) {
+    const preserveRate = rules.getTorchPreserveRate(run.supplies.torchItemHrid);
+    const roll = hashStream(run.seed, "torch", run.currentFloor, room.x, room.y, 0, 0);
+    if (preserveRate > 0 && roll < preserveRate) {
+      run.usedSupplies.torchesPreserved += 1;
+      return { torchSpent: false, torchPreserved: true };
+    }
+    run.supplies.torchCount -= 1;
+    run.usedSupplies.torchesSpent += 1;
+    return { torchSpent: true, torchPreserved: false };
+  }
+
+  function useBeacon(run, centerId) {
+    const check = canUseBeacon(run, centerId);
+    if (!check.ok) return check;
+    run.supplies.beaconCount -= 1;
+    run.usedSupplies.beaconsUsed += 1;
+    const revealed = [];
+    for (const id of check.targets) {
+      const room = roomById(run, id);
+      if (room && !room.revealed) {
+        room.revealed = true;
+        revealed.push(id);
+      }
+    }
+    run.log.push({
+      step: run.log.length,
+      floor: run.currentFloor,
+      kind: "beacon",
+      centerId,
+      revealedCount: revealed.length,
+      text: `探照灯 (${check.x},${check.y})：揭示 ${revealed.length} 格（剩余 ${run.supplies.beaconCount}）`
+    });
+    return { ok: true, revealed };
+  }
+
+  function useShroud(run, id) {
+    const check = canUseShroud(run, id);
+    if (!check.ok) return check;
+    const room = roomById(run, id);
+    const attempt = room.shroudAttempts || 0;
+    room.shroudAttempts = attempt + 1;
+    const roll = hashStream(run.seed, "shroud", run.currentFloor, room.x, room.y, attempt, 0);
+    const succeeded = check.rate >= 1 || roll < check.rate;
+
+    if (succeeded || run.variants.shroudFailConsumes) {
+      run.supplies.shroudCount -= 1;
+      run.usedSupplies.shroudsUsed += 1;
+    }
+    if (run.variants.shroudConsumesTorch && room.entryCount <= 0) {
+      spendTorch(run, room);
+    }
+
+    let revealed = [];
+    if (succeeded) {
+      room.isCleared = true;
+      room.clearedByShroud = true;
+      run.loot.roomsCleared += 1;
+      run.pathData = run.pathData.filter((p) => p.x !== room.x || p.y !== room.y);
+      if (run.variants.shroudRevealsNeighbors) revealed = revealNeighbors(run, id);
+      run.log.push({
+        step: run.log.length,
+        floor: run.currentFloor,
+        kind: "shroud_success",
+        roomId: id,
+        revealedCount: revealed.length,
+        text: `斗篷清除 (${room.x},${room.y}) ${roomLabel(room)} Lv.${room.recommendedLevel}，新揭示 ${revealed.length} 格（无奖励/无经验）`
+      });
+    } else {
+      run.usedSupplies.shroudsFailed += 1;
+      if (run.variants.shroudFailReveals) revealed = revealNeighbors(run, id);
+      run.log.push({
+        step: run.log.length,
+        floor: run.currentFloor,
+        kind: "shroud_fail",
+        roomId: id,
+        text: `斗篷失败 (${room.x},${room.y}) ${roomLabel(room)} Lv.${room.recommendedLevel}（成功率 ${Math.round(check.rate * 100)}%）`
+      });
+    }
+    return { ok: true, succeeded, rate: check.rate, revealed };
+  }
+
+  function resolveSingleAttempt(run, room, ev, attemptIndex, mode) {
+    const rng = createCounterRng(run.seed, "room", run.currentFloor, room.x, room.y, attemptIndex);
+    if (mode === "exact" && room.roomType === ROOM_TYPE.SKILLING) {
+      return resolveSkillingRoomExact(room, run.profile, rng);
+    }
+    if (ev.winRate > 0 && (ev.winRate >= 1 || rng.next() < ev.winRate)) {
+      return { cleared: true, seconds: Number.isFinite(ev.avgClearSeconds) ? ev.avgClearSeconds : 60 };
+    }
+    return {
+      cleared: false,
+      seconds: Number.isFinite(ev.avgFailSeconds) ? ev.avgFailSeconds : ROOM_DURATION_SECONDS
+    };
+  }
+
+  // Enter room once (or up to maxAttemptsPerRoom if options.retryUntilClear is set).
+  function enterRoom(run, id, options = {}) {
+    const check = canEnterRoom(run, id, options);
+    if (!check.ok) return check;
+    const room = roomById(run, id);
+
+    let torchSpent = false;
+    let torchPreserved = false;
+    if (check.needsTorch) {
+      const spent = spendTorch(run, room);
+      torchSpent = spent.torchSpent;
+      torchPreserved = spent.torchPreserved;
+    }
+
+    room.revealed = true;
+    room.entryCount += 1;
+    const travel = run.hasMovedOnFloor ? TRAVEL_SECONDS : INITIAL_TRAVEL_SECONDS;
+    run.hasMovedOnFloor = true;
+    run.elapsedSeconds += travel;
+
+    let revealed = [];
+    if (run.variants.revealNeighborsOn === "enter") {
+      revealed = revealNeighbors(run, id);
+    }
+
+    if (room.roomType === ROOM_TYPE.TREASURE || room.roomType === ROOM_TYPE.DESCEND) {
+      room.isCleared = true;
+      run.loot.roomsCleared += 1;
+      run.pathData = run.pathData.filter((p) => p.x !== room.x || p.y !== room.y);
+      if (room.roomType === ROOM_TYPE.TREASURE) run.loot.treasuresClaimed += 1;
+      if (room.roomType === ROOM_TYPE.DESCEND) run.loot.floorsCleared += 1;
+      const rewardRng = createCounterRng(run.seed, "reward", run.currentFloor, room.x, room.y, 0);
+      const reward = rollRoomRewards(room, run.currentFloor, run.profile, rewardRng, run.variants);
+      addLoot(run, reward);
+      if (run.variants.revealNeighborsOn === "clear") revealed = revealNeighbors(run, id);
+      run.log.push({
+        step: run.log.length,
+        floor: run.currentFloor,
+        kind: room.roomType === ROOM_TYPE.TREASURE ? "treasure" : "exit",
+        roomId: id,
+        torchSpent,
+        torchPreserved,
+        reward,
+        text:
+          `${room.roomType === ROOM_TYPE.TREASURE ? "领取宝箱" : "到达出口"} (${room.x},${room.y})` +
+          `：代币+${reward.tokens}，生活盒+${reward.skillingBoxes}，战斗盒+${reward.combatBoxes}` +
+          (reward.refinementChests ? `，精炼箱+${reward.refinementChests}` : "") +
+          (torchPreserved ? "（火把保留）" : "")
+      });
+      return { ok: true, cleared: true, torchSpent, torchPreserved, reward, revealed };
+    }
+
+    const ev = evaluateRoom(room, run.profile);
+    const mode = options.resolutionMode || run.resolutionMode || "distribution";
+    const maxAttempts = Number.isFinite(Number(run.profile.maxAttemptsPerRoom))
+      ? Math.max(1, Math.floor(Number(run.profile.maxAttemptsPerRoom)))
+      : 1;
+    const manualCap = Number.isFinite(run.variants.manualRetryCap)
+      ? Math.max(0, run.variants.manualRetryCap - room.failCount)
+      : Infinity;
+    const maxTries = options.retryUntilClear
+      ? Math.min(manualCap, Math.max(1, maxAttempts - room.failCount))
+      : Math.min(manualCap, 1);
+
+    let cleared = false;
+    let attemptsUsed = 0;
+    let reward = null;
+
+    for (let k = 0; k < maxTries; k++) {
+      const attemptIndex = room.failCount;
+      attemptsUsed += 1;
+      if (k > 0) run.elapsedSeconds += TRAVEL_SECONDS;
+      const outcome = resolveSingleAttempt(run, room, ev, attemptIndex, mode);
+      run.elapsedSeconds += outcome.seconds;
+      if (outcome.cleared) {
+        cleared = true;
+        room.isCleared = true;
+        run.loot.roomsCleared += 1;
+        run.pathData = run.pathData.filter((p) => p.x !== room.x || p.y !== room.y);
+        const rewardRng = createCounterRng(run.seed, "reward", run.currentFloor, room.x, room.y, 0);
+        reward = rollRoomRewards(room, run.currentFloor, run.profile, rewardRng, run.variants);
+        addLoot(run, reward);
+        if (run.variants.revealNeighborsOn === "clear") revealed = revealNeighbors(run, id);
+        break;
+      }
+      room.failCount += 1;
+    }
+
+    run.log.push({
+      step: run.log.length,
+      floor: run.currentFloor,
+      kind: cleared ? "challenge_clear" : "challenge_fail",
+      roomId: id,
+      attemptsUsed,
+      winRate: ev.winRate,
+      torchSpent,
+      torchPreserved,
+      reward,
+      text: cleared
+        ? `通关 (${room.x},${room.y}) ${roomLabel(room)} Lv.${room.recommendedLevel}（胜率 ${(ev.winRate * 100).toFixed(1)}%，用 ${attemptsUsed} 次${torchPreserved ? "，火把保留" : ""}）`
+        : `失败 (${room.x},${room.y}) ${roomLabel(room)} Lv.${room.recommendedLevel}（胜率 ${(ev.winRate * 100).toFixed(1)}%，累计失败 ${room.failCount} 次）`
+    });
+    return { ok: true, cleared, attemptsUsed, winRate: ev.winRate, torchSpent, torchPreserved, reward, revealed };
+  }
+
+  function advanceFloor(run) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    const exitRoom = roomById(run, run.size * run.size - 1);
+    if (!exitRoom?.isCleared) return { ok: false, reason: "尚未通关本层出口" };
+    const nextFloor = run.currentFloor + 1;
+    const floorState = generateFloor(nextFloor, run.seed, { variants: run.variants, profile: run.profile });
+    run.currentFloor = nextFloor;
+    run.size = floorState.size;
+    run.treasureTotal = floorState.treasureTotal;
+    run.roomData = floorState.roomData;
+    run.pathData = [];
+    run.hasMovedOnFloor = false;
+    run.log.push({
+      step: run.log.length,
+      floor: nextFloor,
+      kind: "floor_advance",
+      text: `下到第 ${nextFloor} 层（${floorState.size}×${floorState.size}，等级 ${floorState.levelRange.min}–${floorState.levelRange.max}，宝箱 ${floorState.treasureTotal} 个）`
+    });
+    return { ok: true, floor: nextFloor };
+  }
+
+  function escapeRun(run) {
+    if (!run?.isActive) return { ok: false, reason: "挑战已结束" };
+    run.isActive = false;
+    run.log.push({ step: run.log.length, floor: run.currentFloor, kind: "escape", text: "撤离迷宫" });
+    return { ok: true };
+  }
+
+  // Convert current visible state into MwiLabyrinthCore board format (strictly no hidden room leaks).
+  function toPlannerBoard(run) {
+    const cells = [];
+    const exitId = run.size * run.size - 1;
+    const skipCtx = makeSkipContext(run.profile);
+    const maxAttempts = skipCtx.maxAttemptsPerRoom;
+    for (let y = 0; y < run.size; y++) {
+      for (let x = 0; x < run.size; x++) {
+        const room = run.roomData[y][x];
+        const id = y * run.size + x;
+        if (id === 0) {
+          cells.push({ type: "start", revealed: true, visited: true, entered: true, passable: true, label: "" });
+          continue;
+        }
+        if (id === exitId) {
+          cells.push({
+            type: "exit",
+            revealed: true,
+            visited: Boolean(room.isCleared),
+            entered: room.entryCount > 0 || Boolean(room.isCleared),
+            passable: true,
+            label: ""
+          });
+          continue;
+        }
+        if (!room.revealed) {
+          cells.push({ type: "unknown", revealed: false, visited: false, entered: false, passable: null, label: "" });
+          continue;
+        }
+        if (room.roomType === ROOM_TYPE.TREASURE) {
+          cells.push({
+            type: "treasure",
+            revealed: true,
+            visited: Boolean(room.isCleared),
+            entered: room.entryCount > 0 || Boolean(room.isCleared),
+            passable: true,
+            label: ""
+          });
+          continue;
+        }
+        const wouldSkip = rules.wouldRoomBeSkipped(room, skipCtx);
+        const blocked =
+          !room.isCleared &&
+          ((!skipCtx.manualPathIgnoreSkip && wouldSkip) ||
+            (!skipCtx.manualPathIgnoreSkip && room.failCount >= maxAttempts));
+        cells.push({
+          type: "challenge",
+          revealed: true,
+          visited: Boolean(room.isCleared),
+          entered: room.entryCount > 0 || Boolean(room.isCleared),
+          passable: room.isCleared ? true : !blocked,
+          label: `Lv.${room.recommendedLevel}`,
+          forceChance: room.isCleared
+            ? null
+            : rules.getShroudSuccessRate(run.supplies.shroudItemHrid, room.recommendedLevel, { strict: true })
+        });
+      }
+    }
+    return {
+      size: run.size,
+      cells,
+      queue: run.pathData.map((p) => p.y * run.size + p.x),
+      forcePlanningEnabled: true,
+      shroudInfoKnown: Object.hasOwn(rules.SHROUD_CAPS, run.supplies.shroudItemHrid),
+      shroudCount: run.supplies.shroudCount
+    };
+  }
+
+  // Client-faithful visible state snapshot (zero hidden-data leakage).
+  function toClientView(run) {
+    const roomData = run.roomData.map((row) =>
+      row.map((room) =>
+        room.revealed
+          ? {
+              x: room.x,
+              y: room.y,
+              id: room.id,
+              roomType: room.roomType,
+              ...(room.skillHrid ? { skillHrid: room.skillHrid } : {}),
+              ...(room.monsterHrid ? { monsterHrid: room.monsterHrid } : {}),
+              ...(room.recommendedLevel !== undefined ? { recommendedLevel: room.recommendedLevel } : {}),
+              isCleared: Boolean(room.isCleared),
+              ...(room.clearedByShroud ? { clearedByShroud: true } : {}),
+              revealed: true,
+              entryCount: room.entryCount,
+              failCount: room.failCount
+            }
+          : {}
+      )
+    );
+    return {
+      isActive: Boolean(run.isActive),
+      currentFloor: run.currentFloor,
+      size: run.size,
+      treasureTotal: run.treasureTotal,
+      treasureRemaining: run.roomData.flat().filter((room) => room.roomType === ROOM_TYPE.TREASURE && !room.isCleared)
+        .length,
+      pathData: run.pathData.map((p) => ({ x: p.x, y: p.y })),
+      pathCap: run.pathCap,
+      supplies: { ...run.supplies },
+      torchItemHrid: run.supplies.torchItemHrid,
+      torchCount: run.supplies.torchCount,
+      shroudItemHrid: run.supplies.shroudItemHrid,
+      shroudCount: run.supplies.shroudCount,
+      beaconItemHrid: run.supplies.beaconItemHrid,
+      beaconCount: run.supplies.beaconCount,
+      loot: { ...run.loot },
+      elapsedSeconds: run.elapsedSeconds,
+      variants: { ...run.variants },
+      roomData
+    };
+  }
+
+  // Convert an observation (toClientView output) into a planner board without touching any truth state.
+  function boardFromObservation(obs, profile) {
+    const size = obs.size;
+    const exitId = size * size - 1;
+    const skipCtx = makeSkipContext(profile);
+    const maxAttempts = skipCtx.maxAttemptsPerRoom;
+    const cells = [];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const id = y * size + x;
+        const room = obs.roomData[y][x];
+        if (id === 0) {
+          cells.push({ type: "start", revealed: true, visited: true, entered: true, passable: true, label: "" });
+          continue;
+        }
+        if (id === exitId) {
+          cells.push({
+            type: "exit",
+            revealed: true,
+            visited: Boolean(room?.isCleared),
+            entered: (room?.entryCount || 0) > 0 || Boolean(room?.isCleared),
+            passable: true,
+            label: ""
+          });
+          continue;
+        }
+        if (!room || Object.keys(room).length === 0) {
+          cells.push({ type: "unknown", revealed: false, visited: false, entered: false, passable: null, label: "" });
+          continue;
+        }
+        if (room.roomType === ROOM_TYPE.TREASURE) {
+          cells.push({
+            type: "treasure",
+            revealed: true,
+            visited: Boolean(room.isCleared),
+            entered: (room.entryCount || 0) > 0 || Boolean(room.isCleared),
+            passable: true,
+            label: ""
+          });
+          continue;
+        }
+        const wouldSkip = rules.wouldRoomBeSkipped(room, skipCtx);
+        const blocked = !room.isCleared && (wouldSkip || (room.failCount || 0) >= maxAttempts);
+        cells.push({
+          type: "challenge",
+          revealed: true,
+          visited: Boolean(room.isCleared),
+          entered: (room.entryCount || 0) > 0 || Boolean(room.isCleared),
+          passable: room.isCleared ? true : !blocked,
+          label: `Lv.${room.recommendedLevel}`,
+          forceChance: room.isCleared
+            ? null
+            : rules.getShroudSuccessRate(obs.shroudItemHrid, room.recommendedLevel, { strict: true })
+        });
+      }
+    }
+    return {
+      size,
+      cells,
+      forcePlanningEnabled: true,
+      shroudInfoKnown: Object.hasOwn(rules.SHROUD_CAPS, obs.shroudItemHrid),
+      shroudCount: obs.shroudCount
+    };
+  }
+
+  // S6: Full-auto baseline policy operating strictly on client observation (obs).
+  // Order (official guide L15032): immediately reachable treasure -> exit -> remaining non-skipped rooms;
+  // supports rushForExitFloor and shroudAutoUse="when_stuck".
+  function chooseFullAutoAction(obs, profile, options = {}) {
+    if (!obs?.isActive) return { type: "stop" };
+    const size = obs.size;
+    const exitId = size * size - 1;
+    const variants = normalizeVariants(options.variants || obs.variants);
+    const skipCtx = makeSkipContext(profile);
+    const maxAttempts = skipCtx.maxAttemptsPerRoom;
+    const rushFloor = Number(options.rushForExitFloor ?? profile?.rushForExitFloor ?? 0);
+    const rushExit = rushFloor > 0 && obs.currentFloor >= rushFloor;
+    const shroudAuto = options.shroudAutoUse ?? profile?.shroudAutoUse ?? "never";
+
+    const connected = rules.getConnectedClearedRoomSet(obs, size);
+    const exitCleared = rules.isRoomCleared(obs, size - 1, size - 1);
+
+    const adjacent = [];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const id = y * size + x;
+        const room = obs.roomData[y][x];
+        if (id === 0 || room?.isCleared) continue;
+        if (!rules.isAdjacentToSet(x, y, connected, size)) continue;
+        adjacent.push({ id, x, y, room });
+      }
+    }
+
+    const canAttempt = (item) => {
+      const r = item.room;
+      const needsTorch =
+        (r.entryCount || 0) <= 0 &&
+        !(r.roomType === ROOM_TYPE.TREASURE && !variants.treasureConsumesTorch) &&
+        !(r.roomType === ROOM_TYPE.DESCEND && !variants.exitConsumesTorch);
+      if (needsTorch && obs.torchCount <= 0) return false;
+      if (!r || Object.keys(r).length === 0) return true; // fog room
+      if (r.roomType === ROOM_TYPE.TREASURE || r.roomType === ROOM_TYPE.DESCEND) return true;
+      return !rules.wouldRoomBeSkipped(r, skipCtx) && (r.failCount || 0) < maxAttempts;
+    };
+
+    const sortCandidates = (list) => {
+      const ex = size - 1;
+      const ey = size - 1;
+      return list.slice().sort((a, b) => {
+        if (variants.fullAutoTieBreak === "lowest_level") {
+          const la = a.room?.recommendedLevel ?? 0;
+          const lb = b.room?.recommendedLevel ?? 0;
+          if (la !== lb) return la - lb;
+        }
+        if (variants.fullAutoTieBreak === "distance_then_id") {
+          const da = Math.abs(ex - a.x) + Math.abs(ey - a.y);
+          const db = Math.abs(ex - b.x) + Math.abs(ey - b.y);
+          if (da !== db) return da - db;
+        }
+        return a.id - b.id;
+      });
+    };
+
+    // 1. Immediately reachable reward (treasure) rooms first.
+    const treasures = sortCandidates(adjacent.filter((c) => c.room?.roomType === ROOM_TYPE.TREASURE && canAttempt(c)));
+    if (treasures.length > 0 && !rushExit) {
+      return { type: "enter", id: treasures[0].id };
+    }
+
+    // 2. If exit is cleared and rushing (or no remaining clearable rooms), descend/stop.
+    if (exitCleared && rushExit) {
+      return { type: options.allowDescend ? "descend" : "stop" };
+    }
+
+    // 3. Path to floor exit via core planner (uses visible obs only).
+    const board = boardFromObservation(obs, profile);
+    if (!exitCleared) {
+      const plan = core.plan(board);
+      if (plan.main && plan.main.forceCount === 0 && plan.main.next !== null) {
+        const nextId = plan.main.next;
+        const hit = adjacent.find((c) => c.id === nextId && canAttempt(c));
+        if (hit) return { type: "enter", id: hit.id };
+      }
+      // Stuck with no path to exit: auto-use shroud if enabled.
+      if ((!plan.main || plan.main.forceCount > 0) && shroudAuto === "when_stuck" && obs.shroudCount > 0) {
+        const forced = plan.breakthrough?.forcedRooms || [];
+        for (const fid of forced) {
+          const fx = fid % size;
+          const fy = Math.floor(fid / size);
+          if (rules.isValidShroudTarget(fx, fy, obs, { strict: true })) {
+            return { type: "shroud", id: fid };
+          }
+        }
+        // Fallback: shroud an adjacent blocked challenge room closest to exit.
+        const blockedAdj = sortCandidates(
+          adjacent.filter(
+            (c) =>
+              (c.room?.roomType === ROOM_TYPE.SKILLING || c.room?.roomType === ROOM_TYPE.COMBAT) &&
+              rules.isValidShroudTarget(c.x, c.y, obs, { strict: true })
+          )
+        );
+        if (blockedAdj.length > 0) return { type: "shroud", id: blockedAdj[0].id };
+      }
+    }
+
+    // 4. Remaining non-skipped reachable rooms (unless rushing after exit).
+    if (!rushExit) {
+      const remaining = sortCandidates(adjacent.filter(canAttempt));
+      if (remaining.length > 0) return { type: "enter", id: remaining[0].id };
+    }
+
+    // 5. All clearable rooms done -> descend if exit cleared, else stop.
+    if (exitCleared) return { type: options.allowDescend ? "descend" : "stop" };
+    return { type: "stop" };
+  }
+
+  // Execute a policy strictly through fog-isolated observations (toClientView).
+  function runPolicy(run, policy, options = {}) {
+    const maxSteps = Math.max(1, Math.floor(Number(options.maxSteps ?? 400)));
+    const commands = [];
+    for (let step = 0; step < maxSteps; step++) {
+      if (!run.isActive) break;
+      const obs = toClientView(run);
+      const cmd = policy(obs, step);
+      if (!cmd || cmd.type === "stop") {
+        commands.push({ type: "stop" });
+        break;
+      }
+      commands.push(cmd);
+      let res;
+      if (cmd.type === "enter") {
+        res = enterRoom(run, cmd.id, {
+          retryUntilClear: Boolean(cmd.retryUntilClear),
+          ignoreSkip: Boolean(cmd.ignoreSkip),
+          resolutionMode: options.resolutionMode
+        });
+      } else if (cmd.type === "shroud") {
+        res = useShroud(run, cmd.id);
+      } else if (cmd.type === "beacon") {
+        res = useBeacon(run, cmd.id);
+      } else if (cmd.type === "descend") {
+        res = advanceFloor(run);
+      } else if (cmd.type === "escape") {
+        res = escapeRun(run);
+      } else {
+        break;
+      }
+      if (!res?.ok) break;
+    }
+    return { commands, run };
+  }
+
+  // Import player profile exported from live Milky Way Idle page (or saved sandbox JSON / LabyrinthProfile v1).
+  function importProfile(raw) {
+    if (!raw || typeof raw !== "object") throw new Error("导入数据不是有效 JSON 对象");
+    const base = createDefaultProfile("floor11-rush");
+    const name = raw.name || raw.character?.name;
+    if (typeof name === "string" && name.trim()) base.name = name.trim().slice(0, 60);
+    for (const field of ["teaCrateItemHrid", "coffeeCrateItemHrid", "foodCrateItemHrid"]) {
+      const val = raw[field] ?? raw.supplies?.[field];
+      if (typeof val === "string") base[field] = val;
+    }
+    const upgrades = raw.upgrades || raw.character?.upgrades;
+    if (upgrades && typeof upgrades === "object") {
+      for (const k of Object.keys(base.upgrades)) {
+        if (Number.isFinite(Number(upgrades[k])))
+          base.upgrades[k] = Math.max(0, Math.min(12, Math.floor(Number(upgrades[k]))));
+      }
+    }
+    const settings = raw.settings || raw;
+    if (Number.isFinite(Number(settings.maxAttemptsPerRoom))) {
+      base.maxAttemptsPerRoom = Math.max(1, Math.min(99, Math.floor(Number(settings.maxAttemptsPerRoom))));
+    }
+    if (typeof settings.manualPathIgnoreSkip === "boolean") {
+      base.manualPathIgnoreSkip = settings.manualPathIgnoreSkip;
+    }
+    if (Number.isFinite(Number(settings.rushForExitFloor))) {
+      base.rushForExitFloor = Math.max(0, Math.floor(Number(settings.rushForExitFloor)));
+    }
+    if (typeof settings.shroudAutoUse === "string") {
+      base.shroudAutoUse = settings.shroudAutoUse;
+    }
+    if (raw.meta && typeof raw.meta === "object") {
+      base.meta = {
+        schemaVersion: Number(raw.meta.schemaVersion) || 1,
+        exportedAt: typeof raw.meta.exportedAt === "string" ? raw.meta.exportedAt : null,
+        serverOrigin: typeof raw.meta.serverOrigin === "string" ? raw.meta.serverOrigin : null,
+        clientChunkHash: typeof raw.meta.clientChunkHash === "string" ? raw.meta.clientChunkHash : null
+      };
+    }
+    if (raw.rooms && typeof raw.rooms === "object") {
+      for (const [key, meta] of Object.entries(ROOM_META_BY_KEY)) {
+        const incoming = raw.rooms[key];
+        if (!incoming || typeof incoming !== "object") continue;
+        const target = base.rooms[key];
+        for (const numKey of meta.isCombat
+          ? [
+              "baseLevel",
+              "effectiveLevel",
+              "maxClearLevel",
+              "falloffSpan",
+              "avgClearSeconds",
+              "avgFailSeconds",
+              "skipThreshold"
+            ]
+          : [
+              "baseLevel",
+              "effectiveLevel",
+              "efficiency",
+              "actionSpeed",
+              "successBonus",
+              "gatheringBonus",
+              "skipThreshold"
+            ]) {
+          if (Number.isFinite(Number(incoming[numKey]))) target[numKey] = Number(incoming[numKey]);
+        }
+        if (incoming.winRateCurve && typeof incoming.winRateCurve === "object") {
+          target.winRateCurve = structuredClone(incoming.winRateCurve);
+        }
+      }
+    }
+    return base;
+  }
+
+  // Read-only snippet users can run in the game tab console to export their character data to this sandbox.
+  // Fixed to use client setting key `labyrinthSkip<RoomKey>` (game-readable.js L47826) and crate level boosts.
+  const WEBPAGE_EXPORT_SNIPPET = `(() => {
+  const rootEl = document.getElementById("root");
+  const fiberKey = rootEl && Object.keys(rootEl).find((k) => k.startsWith("__reactContainer$") || k.startsWith("__reactFiber$"));
+  if (!fiberKey) return console.error("未找到游戏 React 状态");
+  const stack = [rootEl[fiberKey]], seen = new Set();
+  let state = null;
+  while (stack.length && !state) {
+    const f = stack.pop();
+    if (!f || seen.has(f)) continue;
+    seen.add(f);
+    const s = f.stateNode?.state;
+    if (s && typeof s === "object" && ("characterLabyrinth" in s || "characterSkillMap" in s)) { state = s; break; }
+    if (f.child) stack.push(f.child);
+    if (f.sibling) stack.push(f.sibling);
+  }
+  if (!state) return console.error("未读取到角色状态");
+  const getSkill = (hrid) => Number(state.characterSkillMap?.get?.(hrid)?.level ?? state.characterSkillMap?.[hrid]?.level ?? 1);
+  const info = state.characterInfo || {};
+  const setting = state.characterSetting || {};
+  const lab = state.characterLabyrinth || {};
+  const crateLevel = (hrid) => (hrid?.includes("expert_") ? 15 : hrid?.includes("advanced_") ? 10 : hrid?.includes("basic_") ? 5 : 0);
+  const teaLv = crateLevel(lab.teaCrateItemHrid || setting.labyrinthTeaCrateHrid);
+  const coffeeLv = crateLevel(lab.coffeeCrateItemHrid || setting.labyrinthCoffeeCrateHrid);
+  const skills = ["milking","foraging","woodcutting","cheesesmithing","crafting","tailoring","cooking","brewing","alchemy","enhancing"];
+  const monsters = ["shadow_archer","pyre_hunter","frost_sniper","siren","salamander","dryad","giant_scorpion","giant_mantis","cyclops","mimic"];
+  const cSkill = (hrid) => getSkill(hrid) + coffeeLv;
+  const combatLv = Math.floor(0.1*(cSkill("/skills/stamina")+cSkill("/skills/intelligence")+cSkill("/skills/attack")+cSkill("/skills/defense")+Math.max(cSkill("/skills/melee"),cSkill("/skills/ranged"),cSkill("/skills/magic")))+0.5*Math.max(cSkill("/skills/attack"),cSkill("/skills/defense"),cSkill("/skills/melee"),cSkill("/skills/ranged"),cSkill("/skills/magic")));
+  const cap = (k) => k.split("_").map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+  const mainScript = [...document.scripts].map((s) => s.src).find((src) => /main\\.[0-9a-f]+\\.chunk\\.js/i.test(src || "")) || "";
+  const chunkMatch = mainScript.match(/main\\.([0-9a-f]+)\\.chunk\\.js/i);
+  const rooms = {};
+  for (const k of skills) {
+    const th = Number(setting["labyrinthSkip"+cap(k)]);
+    rooms[k] = { baseLevel: getSkill("/skills/"+k), effectiveLevel: getSkill("/skills/"+k) + teaLv, skipThreshold: Number.isFinite(th) ? th : 200 };
+  }
+  for (const k of monsters) {
+    const th = Number(setting["labyrinthSkip"+cap(k)]);
+    rooms[k] = { effectiveLevel: combatLv, maxClearLevel: combatLv + (Number.isFinite(th) ? th : 40), skipThreshold: Number.isFinite(th) ? th : 200 };
+  }
+  const payload = {
+    schemaVersion: 1,
+    meta: { schemaVersion: 1, exportedAt: new Date().toISOString(), serverOrigin: location.origin, clientChunkHash: chunkMatch ? chunkMatch[1] : null },
+    name: state.character?.name || "游戏导入角色",
+    teaCrateItemHrid: lab.teaCrateItemHrid || setting.labyrinthTeaCrateHrid || "/items/expert_tea_crate",
+    coffeeCrateItemHrid: lab.coffeeCrateItemHrid || setting.labyrinthCoffeeCrateHrid || "/items/expert_coffee_crate",
+    foodCrateItemHrid: lab.foodCrateItemHrid || setting.labyrinthFoodCrateHrid || "/items/expert_food_crate",
+    maxAttemptsPerRoom: Number(setting.labyrinthMaxAttemptsPerRoom ?? 1),
+    manualPathIgnoreSkip: Boolean(setting.labyrinthManualPathIgnoreSkip),
+    rushForExitFloor: Number(setting.labyrinthRushForExitFloor || 0),
+    shroudAutoUse: setting.labyrinthShroudAutoUse || "never",
+    upgrades: {
+      skillActionSpeed: Number(info.labyrinthSkillActionSpeedLevel || 0),
+      skillingEfficiency: Number(info.labyrinthSkillingEfficiencyLevel || 0),
+      skillingSuccess: Number(info.labyrinthSkillingSuccessLevel || 0),
+      skillingDoubleProgress: Number(info.labyrinthSkillingDoubleProgressLevel || 0),
+      combatDamage: Number(info.labyrinthCombatDamageLevel || 0),
+      attackSpeed: Number(info.labyrinthAttackSpeedLevel || 0),
+      castSpeed: Number(info.labyrinthCastSpeedLevel || 0),
+      criticalRate: Number(info.labyrinthCriticalRateLevel || 0),
+      labyrinthExperience: Number(info.labyrinthExperienceLevel || 0)
+    },
+    supplies: {
+      torchItemHrid: lab.torchItemHrid || setting.labyrinthTorchHrid || "/items/expert_torch",
+      torchCount: Number(lab.torchCount ?? info.labyrinthTorchCap ?? 100),
+      shroudItemHrid: lab.shroudItemHrid || setting.labyrinthShroudHrid || "/items/expert_shroud",
+      shroudCount: Number(lab.shroudCount ?? info.labyrinthShroudCap ?? 4),
+      beaconItemHrid: lab.beaconItemHrid || setting.labyrinthBeaconHrid || "/items/expert_beacon",
+      beaconCount: Number(lab.beaconCount ?? info.labyrinthBeaconCap ?? 5)
+    },
+    currentFloor: Number(lab.currentFloor || 1),
+    rooms
+  };
+  const json = JSON.stringify(payload, null, 2);
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(json).then(() => console.log("已复制角色快照到剪贴板"), () => console.log(json));
+  else console.log(json);
+  return payload;
+})();`;
+
+  return {
+    ROOM_TYPE,
+    SKILL_ROOMS,
+    COMBAT_ROOMS,
+    ROOM_META_BY_KEY,
+    TORCH_PRESERVE,
+    TEA_CRATES,
+    COFFEE_CRATES,
+    ROOM_DURATION_SECONDS,
+    BASE_SKILLING_ACTION_SECONDS,
+    BASE_ENHANCING_ACTION_SECONDS,
+    ENHANCING_TARGET_LEVEL,
+    TRAVEL_SECONDS,
+    INITIAL_TRAVEL_SECONDS,
+    DEFAULT_VARIANTS,
+    WEBPAGE_EXPORT_SNIPPET,
+    normalizeVariants,
+    createRng,
+    hashStream,
+    createCounterRng,
+    gridSize,
+    floorLevelRange,
+    treasureCountForFloor,
+    roomKeyOf,
+    roomLabel,
+    createDefaultProfile,
+    evaluateRoom,
+    resolveSkillingRoomExact,
+    expectedRewardsForRoom,
+    generateFloor,
+    createRun,
+    roomAt,
+    roomById,
+    getConnectedClearedSet,
+    isRoomPathable,
+    canMakeAdditionalProgress,
+    updatePath,
+    canEnterRoom,
+    canUseShroud,
+    canUseBeacon,
+    getBeaconTargets,
+    useBeacon,
+    useShroud,
+    enterRoom,
+    advanceFloor,
+    escapeRun,
+    toPlannerBoard,
+    toClientView,
+    boardFromObservation,
+    chooseFullAutoAction,
+    runPolicy,
+    importProfile
+  };
+});
+
+      (function () {
+  "use strict";
+  const S = globalThis.MwiLabyrinthSandbox;
+  const $ = (id) => document.getElementById(id);
+
+  let mode = "enter"; // "enter" | "shroud" | "beacon"
+  let godView = false;
+  let hoverId = null;
+  let statusMessage = "";
+  let currentProfile = S.createDefaultProfile("floor11-rush");
+  let run = S.createRun({
+    startFloor: 11,
+    seed: 202611,
+    torchItemHrid: "/items/expert_torch",
+    torchCount: 40,
+    shroudItemHrid: "/items/expert_shroud",
+    shroudCount: 12,
+    beaconItemHrid: "/items/expert_beacon",
+    beaconCount: 10,
+    profile: currentProfile
+  });
+
+  function setStatus(text, isError = false) {
+    statusMessage = text;
+    const el = $("status-bar");
+    el.textContent = text;
+    el.className = isError ? "status error" : "status";
+  }
+
+  function startNewRun(seedOverride) {
+    const startFloor = Math.max(1, Math.min(30, Math.floor(Number($("cfg-floor").value) || 11)));
+    const seed =
+      seedOverride !== undefined ? seedOverride >>> 0 : Math.floor(Number($("cfg-seed").value)) >>> 0 || 202611;
+    $("cfg-floor").value = String(startFloor);
+    $("cfg-seed").value = String(seed);
+    currentProfile.teaCrateItemHrid = $("cfg-tea").value;
+    currentProfile.coffeeCrateItemHrid = $("cfg-coffee").value;
+    currentProfile.maxAttemptsPerRoom = Math.max(1, Math.min(99, Math.floor(Number($("cfg-attempts").value) || 5)));
+    run = S.createRun({
+      startFloor,
+      seed,
+      torchItemHrid: $("cfg-torch-tier").value,
+      torchCount: Math.max(0, Math.floor(Number($("cfg-torch-count").value) || 0)),
+      shroudItemHrid: $("cfg-shroud-tier").value,
+      shroudCount: Math.max(0, Math.floor(Number($("cfg-shroud-count").value) || 0)),
+      beaconItemHrid: $("cfg-beacon-tier").value,
+      beaconCount: Math.max(0, Math.floor(Number($("cfg-beacon-count").value) || 0)),
+      profile: currentProfile
+    });
+    hoverId = null;
+    setStatus(`已按种子 ${seed} 生成第 ${startFloor} 层 1:1 迷宫沙盒`);
+    render();
+  }
+
+  function formatPct(value) {
+    return `${(Math.max(0, Math.min(1, value)) * 100).toFixed(0)}%`;
+  }
+
+  function renderGrid() {
+    const grid = $("map-grid");
+    grid.style.setProperty("--n", String(run.size));
+    const connected = S.getConnectedClearedSet(run);
+    const beaconPreview =
+      mode === "beacon" && hoverId !== null ? new Set(S.getBeaconTargets(run, hoverId).targets) : new Set();
+
+    const fragment = document.createDocumentFragment();
+    for (let y = 0; y < run.size; y++) {
+      for (let x = 0; x < run.size; x++) {
+        const id = y * run.size + x;
+        const room = run.roomData[y][x];
+        const visible = room.revealed || godView;
+        const ev = visible ? S.evaluateRoom(room, run.profile) : null;
+        const enterCheck = S.canEnterRoom(run, id);
+        const shroudCheck = S.canUseShroud(run, id);
+
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.id = String(id);
+        const classes = ["cell"];
+        if (!room.revealed) classes.push("hidden-cell");
+        if (!room.revealed && godView) classes.push("god-peek");
+        if (room.isCleared) classes.push("cleared");
+        if (room.clearedByShroud) classes.push("shrouded");
+        if (room.roomType === S.ROOM_TYPE.START) classes.push("start");
+        if (room.roomType === S.ROOM_TYPE.DESCEND) classes.push("exit");
+        if (visible && room.roomType === S.ROOM_TYPE.TREASURE) classes.push("treasure");
+        if (visible && (room.roomType === S.ROOM_TYPE.SKILLING || room.roomType === S.ROOM_TYPE.COMBAT)) {
+          classes.push(ev?.wouldSkip ? "blocked" : "passable");
+        }
+        if (mode === "enter" && enterCheck.ok) classes.push("actionable");
+        if (mode === "shroud" && shroudCheck.ok) classes.push("shroud-target");
+        if (beaconPreview.has(id)) classes.push("beacon-preview");
+        if (connected.has(id)) classes.push("connected");
+        btn.className = classes.join(" ");
+
+        let html = `<span class="coord">${x},${y}</span>`;
+        if (mode === "beacon" && hoverId === id) {
+          html += `<span class="beacon-badge">+${beaconPreview.size}</span>`;
+        }
+        if (visible) {
+          html += `<span class="room-name">${S.roomLabel(room)}</span>`;
+          if (room.roomType === S.ROOM_TYPE.SKILLING || room.roomType === S.ROOM_TYPE.COMBAT) {
+            html += `<span class="room-lv ${ev?.wouldSkip ? "warn" : ""}">Lv.${room.recommendedLevel}</span>`;
+            html += `<span class="room-rate">${formatPct(ev?.winRate || 0)}</span>`;
+          } else if (room.roomType === S.ROOM_TYPE.TREASURE) {
+            html += `<span class="room-tag">${room.isCleared ? "已领" : "宝箱"}</span>`;
+          } else if (room.roomType === S.ROOM_TYPE.DESCEND) {
+            html += `<span class="room-tag">${room.isCleared ? "可下层" : "出口"}</span>`;
+          }
+          if (room.clearedByShroud) html += `<span class="room-flag">斗篷</span>`;
+          else if (room.failCount > 0 && !room.isCleared)
+            html += `<span class="room-flag fail">败${room.failCount}</span>`;
+          else if (room.entryCount > 0 && !room.isCleared) html += `<span class="room-flag">已进</span>`;
+        } else {
+          html += `<span class="room-name muted">?</span>`;
+        }
+        btn.innerHTML = html;
+        fragment.appendChild(btn);
+      }
+    }
+    grid.replaceChildren(fragment);
+  }
+
+  function renderStats() {
+    const view = S.toClientView(run);
+    const exitRoom = S.roomById(run, run.size * run.size - 1);
+    const exitExp = S.expectedRewardsForRoom(S.ROOM_TYPE.DESCEND, run.currentFloor);
+    const chestExp = S.expectedRewardsForRoom(S.ROOM_TYPE.TREASURE, run.currentFloor);
+    const range = S.floorLevelRange(run.currentFloor);
+    const hiddenCount = run.roomData.flat().filter((r) => !r.revealed).length;
+
+    $("floor-summary").textContent =
+      `第 ${run.currentFloor} 层 · ${run.size}×${run.size} · 等级 ${range.min}–${range.max} · 未揭示 ${hiddenCount} 格 · 剩余宝箱 ${view.treasureRemaining}/${view.treasureTotal}`;
+
+    $("supplies-summary").innerHTML = `
+      <div><strong>火把：</strong>${run.supplies.torchCount}（已耗 ${run.usedSupplies.torchesSpent}，保留 ${run.usedSupplies.torchesPreserved}）</div>
+      <div><strong>斗篷：</strong>${run.supplies.shroudCount}（已用 ${run.usedSupplies.shroudsUsed}，失败 ${run.usedSupplies.shroudsFailed}）</div>
+      <div><strong>探照灯：</strong>${run.supplies.beaconCount}（已用 ${run.usedSupplies.beaconsUsed}）</div>
+      <div><strong>耗时 / 积分：</strong>${Math.round(run.elapsedSeconds)} 秒 / ${run.loot.points} 分</div>
+    `;
+
+    $("loot-summary").innerHTML = `
+      <div><strong>迷宫代币：</strong>${run.loot.tokens}</div>
+      <div><strong>生活 / 战斗紫盒：</strong>${run.loot.skillingBoxes} / ${run.loot.combatBoxes}</div>
+      <div><strong>精炼宝箱：</strong>${run.loot.refinementChests}</div>
+      <div><strong>宝箱 / 通关房：</strong>${run.loot.treasuresClaimed} 宝 / ${run.loot.roomsCleared} 房</div>
+      <div><strong>本层单宝箱期望：</strong>${chestExp.tokens} 代币 + 各 ${chestExp.skillingBoxes.toFixed(2)} 紫盒</div>
+      <div><strong>本层出口期望：</strong>${exitExp.tokens} 代币 + 各 ${exitExp.skillingBoxes.toFixed(2)} 紫盒 + ${exitExp.refinementChests.toFixed(2)} 精炼箱</div>
+    `;
+
+    $("btn-next-floor").disabled = !exitRoom?.isCleared;
+    $("btn-god-view").setAttribute("aria-pressed", String(godView));
+    $("btn-god-view").textContent = godView ? "上帝视角：开（可透视迷雾）" : "上帝视角：关（真实迷雾）";
+    for (const m of ["enter", "shroud", "beacon"]) {
+      const btn = $(`mode-${m}`);
+      if (btn) btn.setAttribute("aria-pressed", String(mode === m));
+    }
+  }
+
+  function renderProfileTable() {
+    const tbody = $("profile-tbody");
+    const range = S.floorLevelRange(run.currentFloor);
+    const rows = [
+      ...S.SKILL_ROOMS.map((s) => ({ ...s, isCombat: false })),
+      ...S.COMBAT_ROOMS.map((c) => ({ ...c, isCombat: true }))
+    ];
+    const html = rows
+      .map((item) => {
+        const cfg = run.profile.rooms[item.key];
+        const sampleLow = item.isCombat
+          ? { roomType: S.ROOM_TYPE.COMBAT, monsterHrid: item.monsterHrid, recommendedLevel: range.min }
+          : { roomType: S.ROOM_TYPE.SKILLING, skillHrid: item.skillHrid, recommendedLevel: range.min };
+        const sampleHigh = { ...sampleLow, recommendedLevel: range.max };
+        const evLow = S.evaluateRoom(sampleLow, run.profile);
+        const evHigh = S.evaluateRoom(sampleHigh, run.profile);
+        const status =
+          evLow.wouldSkip && evHigh.wouldSkip
+            ? "全红跳过"
+            : evLow.winRate >= 0.7 && evHigh.winRate >= 0.7
+              ? "稳过"
+              : evLow.winRate >= 0.25
+                ? "部分可过"
+                : "难/需斗篷";
+        const extraCol = item.isCombat
+          ? `<input type="number" class="mini-input" data-room="${item.key}" data-field="maxClearLevel" value="${cfg.maxClearLevel ?? 200}" />`
+          : `<input type="number" class="mini-input" step="0.05" data-room="${item.key}" data-field="efficiency" value="${cfg.efficiency ?? 0}" />`;
+        return `<tr>
+          <td>${item.zh}</td>
+          <td>${item.isCombat ? "战斗" : "生活"}</td>
+          <td><input type="number" class="mini-input" data-room="${item.key}" data-field="effectiveLevel" value="${cfg.effectiveLevel}" /></td>
+          <td><input type="number" class="mini-input" data-room="${item.key}" data-field="skipThreshold" value="${cfg.skipThreshold}" /></td>
+          <td>${extraCol}</td>
+          <td>${formatPct(evLow.winRate)} – ${formatPct(evHigh.winRate)}</td>
+          <td>${status}</td>
+        </tr>`;
+      })
+      .join("");
+    tbody.innerHTML = html;
+  }
+
+  function renderLog() {
+    const list = $("action-log");
+    list.innerHTML = run.log
+      .slice()
+      .reverse()
+      .map((entry) => `<li><span class="log-floor">F${entry.floor}</span> ${entry.text}</li>`)
+      .join("");
+  }
+
+  function render() {
+    renderGrid();
+    renderStats();
+    renderProfileTable();
+    renderLog();
+  }
+
+  function handleCellClick(id) {
+    if (mode === "beacon") {
+      const res = S.useBeacon(run, id);
+      if (!res.ok) setStatus(res.reason, true);
+      else setStatus(`探照灯已揭示 ${res.revealed.length} 格`);
+      render();
+      return;
+    }
+    if (mode === "shroud") {
+      const res = S.useShroud(run, id);
+      if (!res.ok) setStatus(res.reason, true);
+      else
+        setStatus(
+          res.succeeded ? `斗篷成功清除，并揭示周围 ${res.revealed.length} 格` : "斗篷使用失败（已消耗 1 个）",
+          !res.succeeded
+        );
+      render();
+      return;
+    }
+    const res = S.enterRoom(run, id, { retryUntilClear: $("cfg-retry").checked });
+    if (!res.ok) setStatus(res.reason, true);
+    else setStatus(res.cleared ? "房间已通关" : `本次挑战失败（可继续重试，不重复扣火把）`, !res.cleared);
+    render();
+  }
+
+  function bindEvents() {
+    $("map-grid").addEventListener("click", (event) => {
+      const btn = event.target.closest("button.cell");
+      if (!btn) return;
+      handleCellClick(Number(btn.dataset.id));
+    });
+    $("map-grid").addEventListener("pointerover", (event) => {
+      const btn = event.target.closest("button.cell");
+      const nextHover = btn ? Number(btn.dataset.id) : null;
+      if (nextHover !== hoverId) {
+        hoverId = nextHover;
+        if (mode === "beacon") renderGrid();
+      }
+    });
+    $("map-grid").addEventListener("pointerleave", () => {
+      if (hoverId !== null) {
+        hoverId = null;
+        if (mode === "beacon") renderGrid();
+      }
+    });
+
+    for (const m of ["enter", "shroud", "beacon"]) {
+      $(`mode-${m}`).addEventListener("click", () => {
+        mode = m;
+        render();
+      });
+    }
+    $("btn-god-view").addEventListener("click", () => {
+      godView = !godView;
+      render();
+    });
+    $("btn-start-run").addEventListener("click", () => startNewRun());
+    $("btn-random-seed").addEventListener("click", () => startNewRun(Math.floor(Math.random() * 1e9) + 1));
+    $("btn-next-floor").addEventListener("click", () => {
+      const res = S.advanceFloor(run);
+      if (!res.ok) setStatus(res.reason, true);
+      else setStatus(`已进入第 ${res.floor} 层`);
+      render();
+    });
+
+    $("btn-preset-f11").addEventListener("click", () => {
+      currentProfile = S.createDefaultProfile("floor11-rush");
+      $("cfg-floor").value = "11";
+      startNewRun();
+    });
+    $("btn-preset-balanced").addEventListener("click", () => {
+      currentProfile = S.createDefaultProfile("balanced");
+      $("cfg-floor").value = "6";
+      startNewRun();
+    });
+
+    $("btn-copy-snippet").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(S.WEBPAGE_EXPORT_SNIPPET);
+        setStatus("已复制只读网页导出脚本：切到游戏标签页 F12 控制台粘贴运行即可导出角色 JSON");
+      } catch (_err) {
+        $("import-json").value = S.WEBPAGE_EXPORT_SNIPPET;
+        setStatus("剪贴板不可用，已把导出脚本填入下方文本框，可手动复制");
+      }
+    });
+
+    $("btn-import-json").addEventListener("click", () => {
+      try {
+        const parsed = JSON.parse($("import-json").value);
+        currentProfile = S.importProfile(parsed);
+        if (parsed.supplies) {
+          if (parsed.supplies.torchItemHrid) $("cfg-torch-tier").value = parsed.supplies.torchItemHrid;
+          if (Number.isFinite(Number(parsed.supplies.torchCount)))
+            $("cfg-torch-count").value = String(parsed.supplies.torchCount);
+          if (parsed.supplies.shroudItemHrid) $("cfg-shroud-tier").value = parsed.supplies.shroudItemHrid;
+          if (Number.isFinite(Number(parsed.supplies.shroudCount)))
+            $("cfg-shroud-count").value = String(parsed.supplies.shroudCount);
+          if (parsed.supplies.beaconItemHrid) $("cfg-beacon-tier").value = parsed.supplies.beaconItemHrid;
+          if (Number.isFinite(Number(parsed.supplies.beaconCount)))
+            $("cfg-beacon-count").value = String(parsed.supplies.beaconCount);
+        }
+        if (Number.isFinite(Number(parsed.currentFloor)) && parsed.currentFloor >= 1) {
+          $("cfg-floor").value = String(Math.floor(Number(parsed.currentFloor)));
+        }
+        $("cfg-tea").value = currentProfile.teaCrateItemHrid;
+        $("cfg-coffee").value = currentProfile.coffeeCrateItemHrid;
+        $("cfg-attempts").value = String(currentProfile.maxAttemptsPerRoom);
+        startNewRun();
+        setStatus(`已成功导入角色「${currentProfile.name}」并重置沙盒`);
+      } catch (error) {
+        setStatus(`导入失败：${error.message}`, true);
+      }
+    });
+
+    $("btn-export-json").addEventListener("click", () => {
+      $("import-json").value = JSON.stringify(
+        {
+          ...run.profile,
+          supplies: run.supplies,
+          currentFloor: run.currentFloor
+        },
+        null,
+        2
+      );
+      setStatus("已将当前角色配置导出到文本框");
+    });
+
+    $("profile-tbody").addEventListener("change", (event) => {
+      const input = event.target.closest("input[data-room]");
+      if (!input) return;
+      const key = input.dataset.room;
+      const field = input.dataset.field;
+      const val = Number(input.value);
+      if (Number.isFinite(val) && run.profile.rooms[key]) {
+        run.profile.rooms[key][field] = val;
+        currentProfile.rooms[key][field] = val;
+        render();
+      }
+    });
+  }
+
+  bindEvents();
+  setStatus(statusMessage || "已就绪：可直接点击相邻格挑战，或切换斗篷 / 探照灯模式模拟高层探索");
+  render();
+})();
+
+    </script>
+  </body>
+</html>

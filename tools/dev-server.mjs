@@ -17,6 +17,7 @@ export function createServer(root = ROOT) {
       ![
         "test-harness.html",
         "route-lab.html",
+        "sandbox.html",
         "runtime.js",
         "milky-way-idle-labyrinth-dev-loader.user.js",
         "milky-way-idle-labyrinth-assistant.user.js"

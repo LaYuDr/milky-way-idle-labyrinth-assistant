@@ -102,11 +102,18 @@
     ])
       root.MwiLabyrinthCalculatorModules[name](ctx);
     let observer;
+    let observerFrame = null;
     function destroy() {
       if (ctx.destroyed) return;
       ctx.flushRoomResults?.();
+      ctx.flushRoomLogStorage?.();
       ctx.destroyed = true;
       ctx.roomDistributionRunToken += 1;
+      if (observerFrame !== null) {
+        if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(observerFrame);
+        else ctx.clearTimeout(observerFrame);
+        observerFrame = null;
+      }
       observer?.disconnect();
       ctx.hidePreviewTooltip();
       ctx.recommendationPrefill?.dispose();
@@ -143,6 +150,7 @@
       ctx.initializeRoomLogState();
       ctx.startRecommendationPrefill();
       ctx.installLiveActionRateWsHook();
+      if (ctx.restartAdviceEnabled) void ctx.loadGameTravelTiming?.();
       ctx.startChallengeArchive();
       ctx.startTokens();
       const placementSelector = '[class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"]';
@@ -151,10 +159,11 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["class", "style", "hidden", "aria-hidden"]
+        attributeFilter: ["class", "hidden", "aria-hidden"]
       };
       let placements = [],
-        anchors = [];
+        anchors = [],
+        pendingChildList = false;
       const visiblePlacements = () => {
         // Retain hidden anchors too: an ancestor outside the labyrinth can be
         // hidden and shown without adding/removing the map or table itself.
@@ -177,15 +186,15 @@
               node.querySelector(`${placementSelector}, ${nativePanel}`))
         );
       };
-      observer = new MutationObserver((records) => {
-        if (document.hidden || !records.some(relevantMutation)) return;
+      const flushMutations = () => {
+        observerFrame = null;
+        if (ctx.destroyed || document.hidden) return;
+        const sawChildList = pendingChildList;
+        pendingChildList = false;
         const next = visiblePlacements();
         if (next.length === placements.length && next.every((node, i) => node === placements[i])) {
           // Attribute observation is only for opening/closing. Keep data refreshes on the existing child-list path.
-          if (
-            (next.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) &&
-            records.some((record) => record.type === "childList")
-          )
+          if ((next.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) && sawChildList)
             ctx.schedulePanelRefresh();
           return;
         }
@@ -197,11 +206,24 @@
         } finally {
           if (!ctx.destroyed) observer.observe(document.body, observation);
         }
+      };
+      observer = new MutationObserver((records) => {
+        if (document.hidden || !records.some(relevantMutation)) return;
+        if (records.some((record) => record.type === "childList")) pendingChildList = true;
+        if (observerFrame !== null) return;
+        observerFrame =
+          typeof window.requestAnimationFrame === "function"
+            ? window.requestAnimationFrame(flushMutations)
+            : ctx.setTimeout(flushMutations, 16);
       });
       observer.observe(document.body, observation);
       ctx.setInterval(() => {
-        if (!document.hidden && (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning))
+        if (document.hidden) return;
+        if (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) {
           ctx.schedulePanelRefresh();
+        } else if (ctx.isLiveLabyrinthChallengeActive?.()) {
+          ctx.refreshLiveActionRateDisplay(ctx.getGameState?.());
+        }
       }, ctx.PANEL_REFRESH_POLL_MS);
       ctx.listen(document, "visibilitychange", () => {
         if (!document.hidden) {
@@ -213,7 +235,12 @@
       ctx.refreshControlPanelPlacement();
       placements = visiblePlacements();
     }
-    return Object.freeze({ destroy, refresh: ctx.schedulePanelRefresh, context: ctx });
+    return Object.freeze({
+      destroy,
+      refresh: ctx.schedulePanelRefresh,
+      getRoomEvaluations: ctx.getRoomEvaluations,
+      context: ctx
+    });
   }
   root.MwiLabyrinthCalculator = Object.freeze({ create });
 })(globalThis);

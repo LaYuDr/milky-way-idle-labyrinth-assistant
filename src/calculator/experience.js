@@ -160,10 +160,9 @@
       return `${hours.toFixed(1)} ${text("小时", "h")}`;
     };
     // Copy only calculation data, not the React component state or methods.
-    ctx.createCalculationRunSnapshot = (state) => ({
-      identity: ctx.storageIdentity(),
-      labyrinthUpgradeLevels: structuredClone(ctx.resolveLabyrinthUpgradeLevels()),
-      state: structuredClone(
+    // Immutable game-data catalogs are kept by reference to avoid cloning megabytes per run.
+    ctx.createCalculationRunSnapshot = (state) => {
+      const clonedState = structuredClone(
         Object.fromEntries(
           [
             "characterSkillMap",
@@ -177,9 +176,10 @@
             "characterHouseRoomDict",
             "characterAchievementMap",
             "characterGuildBuffDict",
-            "abilityDetailDict",
-            "itemDetailDict",
-            "abilitySlotsLevelRequirementList",
+            "guildBuildingLevelDict",
+            "guildActionTypeBuffsDict",
+            "communityBuffs",
+            "mooPassBuffs",
             "labyrinthRoomProgress",
             "labyrinthBattleMonsters",
             "equipmentActionTypeBuffsDict",
@@ -193,7 +193,21 @@
           ]
             .map((key) => [key, state[key]])
             .concat([
-              ["character", state.character ? { combatLevel: state.character.combatLevel } : undefined],
+              [
+                "character",
+                state.character
+                  ? {
+                      combatLevel: state.character.combatLevel,
+                      ...(Object.prototype.hasOwnProperty.call(state.character, "guildId")
+                        ? { guildId: state.character.guildId }
+                        : {})
+                    }
+                  : undefined
+              ],
+              [
+                "characterInfo",
+                state.characterInfo ? { mooPassExpireTime: state.characterInfo.mooPassExpireTime } : undefined
+              ],
               [
                 "combatUnit",
                 state.combatUnit
@@ -202,8 +216,16 @@
               ]
             ])
         )
-      )
-    });
+      );
+      clonedState.abilityDetailDict = state.abilityDetailDict;
+      clonedState.itemDetailDict = state.itemDetailDict;
+      clonedState.abilitySlotsLevelRequirementList = state.abilitySlotsLevelRequirementList;
+      return {
+        identity: ctx.storageIdentity(),
+        labyrinthUpgradeLevels: structuredClone(ctx.resolveLabyrinthUpgradeLevels()),
+        state: clonedState
+      };
+    };
     ctx.findExperienceRecommendation = async (params) => {
       const scanMode = ctx.getExperienceScanMode();
       const revision = ctx.inputRevision,
@@ -446,23 +468,34 @@
         form.append(summary, scanLabel, precisionLabel, warning, grid);
         control.append(row, form);
       }
-      // Reuse native sprite URLs, without hard-coding versioned asset names.
-      for (const [kind, pattern] of [
+      // Reuse native sprite URLs, without hard-coding versioned asset names; cache once resolved.
+      const spriteCache = (ctx.__experienceSpriteBaseCache ||= { skill: "", monster: "" });
+      const spriteSpecs = [
         ["skill", /\/skills_sprite[^/#]*\.svg#/],
         ["monster", /\/combat_monsters_sprite[^/#]*\.svg#/]
-      ]) {
-        const nativeIcon = [...document.querySelectorAll("svg use")].find((node) => {
-          const href = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
-          return !form.contains(node) && pattern.test(href);
-        });
-        if (!nativeIcon) continue;
-        const href = nativeIcon.getAttribute("href") || nativeIcon.getAttribute("xlink:href");
-        const base = href.slice(0, href.indexOf("#"));
+      ];
+      let allUses = null;
+      for (const [kind, pattern] of spriteSpecs) {
+        let base = spriteCache[kind];
+        if (!base) {
+          if (!allUses) allUses = [...document.querySelectorAll("svg use")];
+          const nativeIcon = allUses.find((node) => {
+            const href = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
+            return !form.contains(node) && pattern.test(href);
+          });
+          if (!nativeIcon) continue;
+          const href = nativeIcon.getAttribute("href") || nativeIcon.getAttribute("xlink:href");
+          base = href.slice(0, href.indexOf("#"));
+          spriteCache[kind] = base;
+        }
+        const appliedAttr = kind === "skill" ? "skillSpriteBase" : "monsterSpriteBase";
+        if (form.dataset[appliedAttr] === base) continue;
         for (const use of form.querySelectorAll(`use[data-${kind}]`)) {
           const next = `${base}#${use.dataset[kind]}`;
           if (use.getAttribute("href") !== next) use.setAttribute("href", next);
           use.parentElement.style.removeProperty("display");
         }
+        form.dataset[appliedAttr] = base;
       }
       const current = ctx.getExperienceTargets();
       if (form.dataset.character !== ctx.storageIdentity()) {

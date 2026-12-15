@@ -149,7 +149,23 @@ test("探照灯按钮位于地图容器外侧，预览实时去重且退出后�
   button.textContent = "X";
   item = "#expert_shroud";
   assert.equal(read(f.document).beaconMode, false);
+  assert.equal(read(f.document).shroudMode, true);
   assert.equal(read(f.document).beaconPreviewCount, null);
+  button.textContent = "使用";
+  assert.equal(read(f.document).shroudMode, false);
+});
+
+test("读取失败房间标记并区分已进入与曾失败状态", () => {
+  const f = fixture();
+  f.nodes[1].querySelector = (selector) => (selector.includes("roomEntered") ? {} : null);
+  f.nodes[2].querySelector = (selector) => (selector.includes("roomFailCount") ? {} : null);
+  const map = read(f.document);
+  assert.equal(map.cells[1].entered, true);
+  assert.equal(map.cells[1].failed, false);
+  assert.equal(map.cells[2].entered, true);
+  assert.equal(map.cells[2].failed, true);
+  assert.equal(map.cells[3].entered, false);
+  assert.equal(map.cells[3].failed, false);
 });
 
 test("原生队列按编号排序，重复编号保守忽略，顺序改变会影响连接", () => {

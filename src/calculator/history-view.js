@@ -352,11 +352,9 @@
       if (closeButton) {
         closeButton.title = ctx.t("roomLogClose");
       }
-      const signature = JSON.stringify([
-        title.textContent,
-        ctx.roomLogSessions,
+      const signature = `${title.textContent}|${ctx.roomLogRevision || 0}|${ctx.roomLogSessions.length}|${
         ctx.roomLogSessions.some((session) => !session.completed) ? Math.floor(Date.now() / 1000) : 0
-      ]);
+      }`;
       if (ctx.roomLogRenderedList === list && ctx.roomLogRenderSignature === signature) return;
       ctx.roomLogRenderedList = list;
       ctx.roomLogRenderSignature = signature;

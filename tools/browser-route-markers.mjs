@@ -17,7 +17,16 @@ try {
     await page.setContent(
       `<style>body{background:#161722;color:white;font:14px system-ui}main{margin:80px auto;width:330px}#grid{display:grid;grid-template-columns:repeat(5,64px);gap:2px}.cell{height:64px;position:relative;background:#30334c;font-size:11px}.cleared{background:#484e80}</style><main><p>模拟地图：旧房间不占编号，回头不重复编号。</p><div id="grid">${Array.from({ length: 25 }, (_, id) => `<div class="cell ${[0, 5].includes(id) ? "cleared" : ""}" data-id="${id}">${id === 0 ? "入口" : id === 1 ? "已进入" : id === 5 ? "已通关" : ""}</div>`).join("")}</div></main>`
     );
-    for (const file of ["src/core.js", "src/ui/theme.js", "src/ui/beacon-view.js", "src/ui/planner-view.js"])
+    for (const file of [
+      "src/core.js",
+      "src/ui/sidebar.js",
+      "src/runtime/beacons.js",
+      "src/ui/theme.js",
+      "src/ui/companion-tools.js",
+      "src/ui/beacon-view.js",
+      "src/ui/panel-layout.js",
+      "src/ui/planner-view.js"
+    ])
       await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
     const before = await page.locator("#grid").boundingBox();
     const cost = await page.evaluate(() => {
@@ -64,7 +73,7 @@ try {
       0
     );
     assert.equal(await page.locator(".mwi-lab-route-summary,.mwi-lab-route-next,.mwi-lab-revealed-count").count(), 0);
-    assert.doesNotMatch(await page.locator("#mwi-labyrinth-planner").textContent(), /还需|下一格|已揭示|虚线待探索/);
+    assert.doesNotMatch(await page.locator("#mwi-labyrinth-planner").textContent(), /还需|已揭示|虚线待探索/);
     assert.deepEqual(await page.locator("#grid").boundingBox(), before);
     await page.screenshot({ path: path.join(output, `markers-${width}.png`) });
     await page.evaluate(() => {
@@ -84,9 +93,13 @@ try {
     );
     for (const file of [
       "src/core.js",
+      "src/ui/sidebar.js",
       "src/runtime/map-reader.js",
+      "src/runtime/beacons.js",
       "src/ui/theme.js",
+      "src/ui/companion-tools.js",
       "src/ui/beacon-view.js",
+      "src/ui/panel-layout.js",
       "src/ui/planner-view.js"
     ])
       await live.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
@@ -249,7 +262,7 @@ try {
     assert.deepEqual(await live.locator('[class*="LabyrinthPanel_roomGrid"]').boundingBox(), mapBefore);
     if (width < 700) await live.locator(".mwi-lab-launcher").click();
     assert.equal(await live.locator(".mwi-lab-revealed-count").count(), 0);
-    assert.doesNotMatch(await live.locator(".mwi-lab-route-section").textContent(), /还需|下一格|已揭示|虚线待探索/);
+    assert.doesNotMatch(await live.locator(".mwi-lab-route-section").textContent(), /还需|已揭示|虚线待探索/);
     await live.screenshot({ path: path.join(output, `simplified-panel-${width}.png`) });
     // Native beacon classes change without changing the path-planning input.
     const plansBeforePreview = await live.evaluate(() => window.testPlans.length);

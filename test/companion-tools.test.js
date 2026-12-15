@@ -451,12 +451,12 @@ test("GreasyFork 探测：覆盖 reachable / unreachable / 超时 / 并发去重
   );
   assert.equal(privateCalls, 1);
 
-  // 6. 默认 fetch 参数严格符合 CORS 零预检规格
+  // 6. 默认 fetch 参数使用 no-cors 探测并接受 opaque 响应
   const originalFetch = globalThis.fetch;
   const fetchCalls = [];
   globalThis.fetch = async (url, init) => {
     fetchCalls.push({ url, init });
-    return { ok: true, status: 200 };
+    return { ok: false, status: 0, type: "opaque" };
   };
   try {
     const defaultFetchSession = memoryStorage();
@@ -465,7 +465,7 @@ test("GreasyFork 探测：覆盖 reachable / unreachable / 超时 / 并发去重
     assert.equal(fetchCalls.length, 1);
     assert.equal(fetchCalls[0].url, "https://greasyfork.org/favicon.ico");
     assert.equal(fetchCalls[0].init.method, "GET");
-    assert.equal(fetchCalls[0].init.mode, "cors");
+    assert.equal(fetchCalls[0].init.mode, "no-cors");
     assert.equal(fetchCalls[0].init.credentials, "omit");
     assert.equal(fetchCalls[0].init.cache, "no-store");
     assert.ok(fetchCalls[0].init.signal);

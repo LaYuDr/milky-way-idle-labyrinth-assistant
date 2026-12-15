@@ -36,6 +36,19 @@
   const NULL_STORAGE_KEY = {};
   const fallbackProbeCacheByStorage = new WeakMap();
   const inFlightProbeByStorage = new WeakMap();
+  const prefsCacheByStorage = new WeakMap();
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    try {
+      window.addEventListener("storage", (event) => {
+        if (!event || !event.key || event.key === STORAGE_KEY) {
+          const store = defaultStorage();
+          if (store) prefsCacheByStorage.delete(store);
+        }
+      });
+    } catch {
+      /* Ignore listener registration errors in restricted contexts. */
+    }
+  }
 
   function defaultStorage() {
     try {
@@ -125,12 +138,12 @@
     if (typeof fetch !== "function") return false;
     const res = await fetch(url, {
       method: "GET",
-      mode: "cors",
+      mode: "no-cors",
       credentials: "omit",
       cache: "no-store",
       signal
     });
-    return Boolean(res && res.ok === true);
+    return Boolean(res && (res.ok === true || res.type === "opaque"));
   }
 
   function normalizeProbeResult(value) {
@@ -224,16 +237,25 @@
   function loadPrefs(storage = defaultStorage()) {
     const fallback = { schema: 1, bannerDismissed: false, customUrl: "" };
     if (!storage) return fallback;
+    const cacheable = typeof storage === "object" || typeof storage === "function";
+    if (cacheable && prefsCacheByStorage.has(storage)) {
+      return { ...prefsCacheByStorage.get(storage) };
+    }
+    let result = fallback;
     try {
       const raw = storage.getItem(STORAGE_KEY);
-      if (!raw) return fallback;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
-      return {
-        schema: 1,
-        bannerDismissed: parsed.bannerDismissed === true,
-        customUrl: validateUrl(parsed.customUrl, { allowLocalhost: true })
-      };
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          result = {
+            schema: 1,
+            bannerDismissed: parsed.bannerDismissed === true,
+            customUrl: validateUrl(parsed.customUrl, { allowLocalhost: true })
+          };
+        }
+      }
+      if (cacheable) prefsCacheByStorage.set(storage, result);
+      return { ...result };
     } catch {
       return fallback;
     }
@@ -263,12 +285,15 @@
     if (storage) {
       try {
         storage.setItem(STORAGE_KEY, JSON.stringify(next));
+        if (typeof storage === "object" || typeof storage === "function") {
+          prefsCacheByStorage.set(storage, next);
+        }
       } catch {
         ok = false;
       }
     }
     notify();
-    return { ok, prefs: next };
+    return { ok, prefs: { ...next } };
   }
 
   function subscribe(listener) {

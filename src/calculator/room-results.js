@@ -7,18 +7,95 @@
       JSON.parse(value, (_key, v) =>
         v && typeof v === "object" && Object.keys(v).length === 1 && v.mwiLabNumber === "Infinity" ? Infinity : v
       );
+    const savedAtFormatter = typeof Intl?.DateTimeFormat === "function" ? new Intl.DateTimeFormat() : null;
+    const formatSavedAt = (ts) => (savedAtFormatter ? savedAtFormatter.format(ts) : new Date(ts).toLocaleString());
     let scope = "",
       records = new Map(),
+      recordsRevision = 0,
+      writeRevision = 0,
+      lastRestoreSig = "",
+      lastRestoreCells = null,
       dirty = false,
       saveTimer = null;
     const pending = new Map();
     ctx.roomResultsStorageError = false;
+    function normalizeFloorKey(raw) {
+      if (typeof raw !== "string" || !raw) return "";
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length === 3) {
+          return JSON.stringify([String(parsed[0] ?? ""), String(parsed[1] ?? ""), Number(parsed[2])]);
+        }
+      } catch {
+        /* Keep raw key when non-JSON. */
+      }
+      return raw;
+    }
+    ctx.getRoomEvaluations = (floorKey) => {
+      const state = ctx.getGameState?.() || null;
+      const liveScope = ctx.roomResultScope(state);
+      const activeScope = scope || liveScope;
+      if (floorKey && activeScope && normalizeFloorKey(floorKey) !== normalizeFloorKey(activeScope)) return {};
+      if (floorKey && !activeScope) return {};
+
+      const rows = Array.isArray(state?.characterLabyrinth?.roomData) ? state.characterLabyrinth.roomData : null;
+      const shroudItemHrid = state?.characterLabyrinth?.shroudItemHrid || null;
+      const manualIgnoreSkip = Boolean(state?.characterSetting?.labyrinthManualPathIgnoreSkip);
+      const out = {};
+
+      const toEval = (roomKey, clearChance, expectedSecondsPerClear) => {
+        if (!Number.isFinite(clearChance)) return null;
+        const p = Math.min(1, Math.max(0, Number(clearChance)));
+        const t_f = 120;
+        let t_s = 120;
+        if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
+          const derived = expectedSecondsPerClear - ((1 - p) * t_f + 1) / p;
+          t_s = Math.min(120, Math.max(1, derived));
+        }
+        const [x, y] = roomKey.split(",").map(Number);
+        const room = rows?.[y]?.[x] || null;
+        const lv = Number(room?.recommendedLevel);
+        const rawSigma =
+          shroudItemHrid && Number.isFinite(lv) ? root.MwiLabyrinthShrouds?.success?.(shroudItemHrid, lv) : null;
+        const sigma = Number.isFinite(rawSigma) ? rawSigma : null;
+        let queueable = true;
+        if (room && !manualIgnoreSkip && typeof root.MwiLabyrinthRules?.getRoomTypeKey === "function") {
+          const typeKey = root.MwiLabyrinthRules.getRoomTypeKey(room);
+          if (typeKey && typeof ctx.resolveAutomationSkipThreshold === "function" && Number.isFinite(lv)) {
+            const threshold = ctx.resolveAutomationSkipThreshold(null, typeKey, state);
+            const effLevel =
+              room.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE
+                ? ctx.getAutomationCombatBaseLevel?.(state)
+                : ctx.getSkillLevel?.(state?.characterSkillMap, room.skillHrid);
+            if (Number.isFinite(threshold) && Number.isFinite(effLevel) && effLevel > 0) {
+              queueable = lv - effLevel < threshold;
+            }
+          }
+        }
+        return { p, t_s, t_f, σ: sigma, queueable };
+      };
+
+      for (const [roomKey, entry] of records.entries()) {
+        const r = entry?.result;
+        if (!r || !Number.isFinite(r.clearChance)) continue;
+        const ev = toEval(roomKey, r.clearChance, r.expectedSecondsPerClear);
+        if (ev) out[roomKey] = ev;
+      }
+      if (ctx.latestRoomEstimateByRoomKey instanceof Map) {
+        for (const [roomKey, est] of ctx.latestRoomEstimateByRoomKey.entries()) {
+          if (Object.hasOwn(out, roomKey) || !est) continue;
+          const ev = toEval(roomKey, est.clearChance, est.expectedSeconds ?? est.expectedSecondsPerClear);
+          if (ev) out[roomKey] = ev;
+        }
+      }
+      return out;
+    };
     ctx.flushRoomResults = () => {
       if (saveTimer !== null) ctx.clearTimeout(saveTimer);
       saveTimer = null;
       if (dirty && scope) {
         const owner = JSON.parse(scope)[0];
-        pending.set(owner, { schema: 1, scope, rooms: [...records.values()] });
+        pending.set(owner, { schema: 1, scope, rooms: [...records.values()], rev: ++writeRevision });
         dirty = false;
       }
       for (const [owner, payload] of pending) {
@@ -26,7 +103,10 @@
           const raw = encode(payload);
           if (raw.length > 2000000) continue;
           ctx.storage.setItem(key, raw, owner);
-          if (ctx.storage.getItem(key, owner) === raw) pending.delete(owner);
+          const stored = ctx.storage.getItem(key, owner);
+          if (stored && stored.length === raw.length && stored.slice(-32) === raw.slice(-32)) {
+            pending.delete(owner);
+          }
         } catch {
           // Keep the pending snapshot for retry; never write it under the live owner.
         }
@@ -102,22 +182,30 @@
       const skillingPreview = ctx.skillingPreviewByCell.get(cell) || null;
       const combatPreview = ctx.combatPreviewByCell.get(cell) || null;
       if (!result && !skillingPreview && !combatPreview) return;
-      const entry = decode(
-        encode({
-          key: roomKey,
-          savedAt: Date.now(),
-          result: result
-            ? {
-                clearChance: result.clearChance,
-                expectedSecondsPerClear: result.expectedSecondsPerClear ?? Infinity,
-                debug: String(result.debug || "")
-              }
-            : null,
-          skillingPreview,
-          combatPreview
-        })
-      );
+      const cloneValue = (val) => {
+        if (val === null || val === undefined) return null;
+        try {
+          return structuredClone(val);
+        } catch {
+          return decode(encode(val));
+        }
+      };
+      const entry = {
+        key: roomKey,
+        savedAt: Date.now(),
+        result: result
+          ? {
+              clearChance: result.clearChance,
+              expectedSecondsPerClear: result.expectedSecondsPerClear ?? Infinity,
+              debug: String(result.debug || "")
+            }
+          : null,
+        skillingPreview: cloneValue(skillingPreview),
+        combatPreview: cloneValue(combatPreview)
+      };
       records.set(roomKey, entry);
+      recordsRevision += 1;
+      lastRestoreSig = "";
       dirty = true;
       if (saveTimer === null) saveTimer = ctx.setTimeout(ctx.flushRoomResults, 250);
     };
@@ -138,9 +226,15 @@
         if (records.delete(roomKey)) removed = true;
       }
       if (removed) {
+        recordsRevision += 1;
+        lastRestoreSig = "";
         dirty = true;
         if (saveTimer === null) saveTimer = ctx.setTimeout(ctx.flushRoomResults, 250);
       }
+    };
+    ctx.getSavedRoomResult = (state, roomKey) => {
+      if (!roomKey || !scope || ctx.roomResultScope(state) !== scope) return null;
+      return records.get(roomKey) || null;
     };
     ctx.hasSavedRoomResult = (state, roomKey) => {
       if (ctx.roomResultScope(state) !== scope || !records.has(roomKey)) return false;
@@ -170,23 +264,39 @@
       if (!ctx.roomResultScope(state) || ctx.roomResultScope(state) !== scope) return;
       const rows = state.characterLabyrinth.roomData;
       if (!Array.isArray(rows) || !rows.length || !rows[0]?.length) return;
-      const width = rows[0].length,
-        cells = ctx.findRoomGridCells(rows.flat().length);
-      if (cells.length !== rows.flat().length) return;
-      rows.flat().forEach((room, index) => {
-        const roomKey = `${index % width},${Math.floor(index / width)}`;
+      const width = rows[0].length;
+      const flatRooms = rows.flat();
+      const cells = ctx.findRoomGridCells(flatRooms.length);
+      if (cells.length !== flatRooms.length) return;
+      for (let index = 0; index < flatRooms.length; index++) {
+        const room = flatRooms[index];
         if (
           !room?.roomType ||
-          records.has(roomKey) ||
-          ![ctx.LABYRINTH_TREASURE_ROOM_TYPE, ctx.LABYRINTH_DESCEND_ROOM_TYPE].includes(room.roomType)
+          (room.roomType !== ctx.LABYRINTH_TREASURE_ROOM_TYPE && room.roomType !== ctx.LABYRINTH_DESCEND_ROOM_TYPE)
         )
-          return;
+          continue;
+        const roomKey = `${index % width},${Math.floor(index / width)}`;
+        if (records.has(roomKey)) continue;
         const preview = ctx.buildRewardOnlyPreview(state, room);
         if (preview) {
           ctx.setCellSkillingPreview(cells[index], preview);
           ctx.saveRoomResult(state, roomKey, null, cells[index]);
         }
-      });
+      }
+      const sameCells =
+        Array.isArray(lastRestoreCells) &&
+        lastRestoreCells.length === cells.length &&
+        cells.every((cell, i) => cell === lastRestoreCells[i]);
+      let displaySig = `${scope}|${recordsRevision}|${records.size}`;
+      for (const entry of records.values()) {
+        const [x, y] = entry.key.split(",").map(Number);
+        const cell = x < width && y < rows.length ? cells[y * width + x] : null;
+        if (!cell) continue;
+        const displayable = entry.result ? ctx.isRoomResultDisplayable(state, entry.key, cell) : true;
+        const hasBadge = entry.result ? Boolean(cell.querySelector(`.${ctx.BADGE_CLASS}`)) : true;
+        displaySig += `|${entry.key}:${displayable ? 1 : 0}:${hasBadge ? 1 : 0}`;
+      }
+      if (sameCells && displaySig === lastRestoreSig) return;
       for (const entry of records.values()) {
         const [x, y] = entry.key.split(",").map(Number),
           cell = x < width && y < rows.length ? cells[y * width + x] : null;
@@ -204,7 +314,7 @@
             cell,
             r.clearChance,
             r.expectedSecondsPerClear,
-            `${r.debug}\n上次计算：${new Date(entry.savedAt).toLocaleString()}`
+            `${r.debug}\n上次计算：${formatSavedAt(entry.savedAt)}`
           );
         }
         if (entry.result && !ctx.latestRoomEstimateByRoomKey.has(entry.key))
@@ -214,6 +324,8 @@
         if (entry.combatPreview && !ctx.combatPreviewByCell.has(cell))
           ctx.setCellCombatPreview(cell, entry.combatPreview);
       }
+      lastRestoreCells = cells;
+      lastRestoreSig = displaySig;
     };
     const refresh = ctx.refreshControlPanelPlacement;
     ctx.refreshControlPanelPlacement = () => {

@@ -43,3 +43,19 @@
 - `src/calculator/curve-engine.js`：统一生活与战斗 1~300+ 级曲线表管理、P0/P1/P2 三级优先级调度器、迷宫页门控的后台两阶段自适应预计算，以及战斗房四项升级收益的悬停按需多核分块计算。
 
 `skilling.js` 升级为零分配双缓冲精确 DP 与强化 +5 标量展开求解器，并维护 1~300+ 级内存生活曲线表；`combat-engine.js` 在不改动固定上游资产字节的前提下，通过前置 Worker 垫片实现进度消息节流（80ms）、`WebAssembly.Module` 主线程共享预编译、`runBatch` 零拷贝批处理、优先级队列抢占与 60 秒热保活线程池。
+
+## 统一路线规划（速通 / 收益）
+
+路线规划将旧版速通寻路（`src/core.js`）与收益规划（`src/planner/*`）整合为单一入口与单一渲染管线，并列入 `tools/runtime-sources.mjs`（详见 `docs/PATH_PLANNING.md` 与 `docs/DEEP_PLANNER.md`）：
+
+- `src/core.js`：保持速通寻路算法不变，导出 `planningOrigins` 作为速通与收益两条引擎的唯一连通起点/队列规则来源。
+- `src/planner/route-plan.js`：无 DOM 纯函数模块，定义统一结果结构 `RoutePlan`、速通/收益适配器、收益策略四级执行顺序推导与队列分段、本层默认策略四规则、`route-display:v1 → v2` 存储迁移、条件建议提示判定及置信上界防抖动判定。
+- `src/planner/rules.js`：无 DOM 共享规则内核（移植客户端 `isRoomPathable` 含孤岛吸收、`isValidShroudTarget`、`getShroudSuccessRate`、`getBeaconRevealRooms`、`wouldRoomBeSkipped`、`canMakeAdditionalProgress`、`getGridSize`），内置 16 项服务端变体开关与计数器式随机流，同时供运行时与本地沙盒共用。
+- `src/planner/steiner.js`：A 层节点加权、带奖励、带斗篷预算维度的 Dreyfus–Wagner Steiner 树 DP，支持根节点外必选节点 `requiredIds` 与支配规则。
+- `src/planner/belief.js`：粒子信念模块，支持按索引零跳步采样 `sampleParticleAt`，以精确隐藏宝箱计数为约束，按 20 种房型在 `U[20F, 20F+20]` 上的离散混合分布查表并输出四类房间判定。
+- `src/planner/rollout.js`：B 层共同随机数 Rollout、粒子块分片评估、精确 Chan 并行矩合并、连续减半与探照灯信息价值（遵守探照灯菜单规划数量上限）。
+- `src/planner/values.js`：代币当量口径折算、火把期望消耗 `1 − 保留率`、3D 保序单调化跨层价值表与影子价格兜底。
+- `src/runtime/deep-planner-worker.js`：全核 Blob Web Worker 池宿主与共享调度器 `MwiLabyrinthScheduler`（与 `combat-engine.js` 协同：收益规划优先、单步卡顿降档、60 秒空闲释放、可转移 `ArrayBuffer` 回传与规范序 Chan 合并，保证 1/4/全核逐位一致）。
+- `src/ui/planner-view.js` / `src/ui/deep-planner-view.js` / `src/ui/beacon-view.js`：`planner-view.js` 承载“隐藏 / 速通 / 收益”三选一控件、条件提示、下一步栏与唯一 `.mwi-lab-route` 地图渲染器（斗篷统一为“篷”）；`deep-planner-view.js` 仅负责平铺收益面板内容（分段、对比表、口径与全核/留一核切换），从 `calculator.getRoomEvaluations(floorKey)` 只读获取胜率；`beacon-view.js` 保持常显并按策略切换揭示数 / 信息价值双口径。
+
+离线实验与回测工具位于 `tools/harness/sandbox/`（`engine.js`、`replay.js`）及 `tools/sandbox-cli.mjs` / `tools/sandbox-worker.mjs` / `tools/bench-route-planner.mjs`，不进入运行时清单。

@@ -5,8 +5,26 @@
     let store = null,
       active = null,
       lastSnapshot = "",
+      lastObservedOwner = "",
+      lastObservedLab = null,
+      lastObservedFloor = null,
+      lastObservedPath = null,
+      lastObservedTorch = null,
+      lastObservedShroud = null,
+      lastObservedBeacon = null,
+      lastObservedRooms = null,
       commandCounter = 0,
       warning = "";
+    function resetObservedCache() {
+      lastObservedOwner = "";
+      lastObservedLab = null;
+      lastObservedFloor = null;
+      lastObservedPath = null;
+      lastObservedTorch = null;
+      lastObservedShroud = null;
+      lastObservedBeacon = null;
+      lastObservedRooms = null;
+    }
     const clientId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const seenMessages = new WeakSet();
     let restoreSend = null;
@@ -39,21 +57,45 @@
       if (!owner) {
         active = null;
         lastSnapshot = "";
+        resetObservedCache();
         return;
       }
       if (active && active.identity !== owner) {
         active = null;
         lastSnapshot = "";
+        resetObservedCache();
       }
       const labyrinth = override === undefined ? state?.characterLabyrinth : override;
       if (!labyrinth) {
         active = null;
         lastSnapshot = "";
+        resetObservedCache();
+        return;
+      }
+      if (
+        source === "state" &&
+        owner === lastObservedOwner &&
+        labyrinth === lastObservedLab &&
+        labyrinth.currentFloor === lastObservedFloor &&
+        labyrinth.pathData === lastObservedPath &&
+        labyrinth.torchCount === lastObservedTorch &&
+        labyrinth.shroudCount === lastObservedShroud &&
+        labyrinth.beaconCount === lastObservedBeacon &&
+        labyrinth.roomData === lastObservedRooms
+      ) {
         return;
       }
       const observation = model.snapshot(labyrinth, owner, Date.now(), source);
       if (!observation) return;
       active = observation;
+      lastObservedOwner = owner;
+      lastObservedLab = labyrinth;
+      lastObservedFloor = labyrinth.currentFloor;
+      lastObservedPath = labyrinth.pathData;
+      lastObservedTorch = labyrinth.torchCount;
+      lastObservedShroud = labyrinth.shroudCount;
+      lastObservedBeacon = labyrinth.beaconCount;
+      lastObservedRooms = labyrinth.roomData;
       const signature = JSON.stringify({ ...observation, at: 0, source: "" });
       if (signature === lastSnapshot) return;
       lastSnapshot = signature;
@@ -91,6 +133,7 @@
             if (active?.identity === owner) append("removed", null, "server");
             active = null;
             lastSnapshot = "";
+            resetObservedCache();
           } else ctx.observeArchiveState(state, "server", msg.labyrinth);
         } else if (msg.type === "labyrinth_room_progress") {
           if (!active || active.identity !== owner) ctx.observeArchiveState(state);

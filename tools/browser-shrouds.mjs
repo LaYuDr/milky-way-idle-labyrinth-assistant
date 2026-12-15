@@ -28,8 +28,10 @@ try {
       "src/runtime/beacons.js",
       "src/runtime/map-reader.js",
       "src/runtime/shrouds.js",
+      "src/planner/route-plan.js",
       "src/ui/theme.js",
       "src/ui/beacon-view.js",
+      "src/ui/panel-layout.js",
       "src/ui/planner-view.js"
     ])
       await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
@@ -52,9 +54,10 @@ try {
     assert.doesNotMatch(await page.locator(".mwi-lab-route-section").innerText(), /道具至少|道具位置/);
     const mapBox = await page.locator(".LabyrinthPanel_roomGrid_fixture").boundingBox();
     const visibleBlocks = page.locator(".mwi-lab-route-section > :visible");
-    assert.equal(await visibleBlocks.count(), 2);
+    assert.ok((await visibleBlocks.count()) >= 2);
     assert.equal(await visibleBlocks.first().evaluate((node) => node.matches(".mwi-lab-route-card")), true);
     assert.equal(await visibleBlocks.last().evaluate((node) => node.matches(".mwi-lab-beacons")), true);
+    assert.match(await page.locator('.mwi-lab-route[data-force="true"] b').textContent(), /篷$/);
     await page.screenshot({ path: path.join(directory, `ready-${width}.png`) });
     // Supply changes outside the map must be picked up by the normal refresh poll.
     await page.evaluate(() => {

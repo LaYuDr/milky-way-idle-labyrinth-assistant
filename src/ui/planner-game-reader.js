@@ -1,5 +1,4 @@
 // Generated from the planning assistant's web/game-reader.js by scripts/sync-plugin-game-reader.mjs.
-/* eslint-disable no-unused-vars */
 (function () {
   "use strict";
   const userscriptPage = typeof unsafeWindow === "undefined" ? globalThis : unsafeWindow;
@@ -22,6 +21,55 @@
     }
     return result;
   }
+  var KNOWN_HRIDS = {},
+    UNIQUE_TO_BUFF = {};
+  for (const [u, k, base, step] of [
+    ["experience", "experience", 0.2, 0.005],
+    ["combat", "combat_drop_quantity", 0.2, 0.005],
+    ["gathering", "gathering_quantity", 0.2, 0.005],
+    ["production", "production_efficiency", 0.14, 0.003],
+    ["enhancing", "enhancing_speed", 0.2, 0.005]
+  ]) {
+    const hrid = (KNOWN_HRIDS[k] = "/community_buff_types/" + k);
+    UNIQUE_TO_BUFF["/buff_uniques/" + u + "_community_buff"] = { hrid, base, step };
+  }
+  var ALLOWED_SLOTS = new Set(
+    "head,body,legs,feet,hands,weapon,off_hand,pouch,back,neck,earrings,ring,charm".split(",")
+  );
+  var ks = new Set([...ALLOWED_SLOTS, "trinket"]);
+  var MONSTER_TAILS =
+    "cyclops,dryad,frost_sniper,giant_mantis,giant_scorpion,mimic,pyre_hunter,salamander,shadow_archer,siren".split(
+      ","
+    );
+  var upgradeFieldMap =
+    "damage:CombatDamage,attack_speed:AttackSpeed,cast_speed:CastSpeed,critical_rate:CriticalRate,experience:Experience"
+      .split(",")
+      .map((p) => {
+        const [k, f] = p.split(":");
+        return [k, "labyrinth" + f + "Level"];
+      });
+  var TIER_KEYS = "beginner,novice,adept,veteran,elite,champion".split(",");
+  var achTierSet = new Set(TIER_KEYS);
+  var achRe = /^\/buff_uniques\/achievement_(beginner|novice|adept|veteran|elite|champion)_/;
+  var shRe = /^\/guild_buffs\/([a-z0-9_]+)_(?:combat|skilling)$/;
+  var shaK = (() => {
+    const k = [];
+    for (let n = 2; k.length < 64; n++) {
+      let p = 1;
+      for (let d = 2; d * d <= n; d++)
+        if (n % d === 0) {
+          p = 0;
+          break;
+        }
+      if (p) k.push(Math.floor((Math.cbrt(n) % 1) * 4294967296));
+    }
+    return k;
+  })();
+  var mEnc = mEnc || null,
+    mFib = mFib || null,
+    mNod = mNod || null,
+    mPrf = mPrf || new Map();
+
   function plannerCharacterName(character) {
     return (
       [
@@ -53,10 +101,7 @@
     const host = String(location.hostname || "")
       .toLowerCase()
       .replace(/^www\./, "");
-    if (
-      location.protocol !== "https:" ||
-      !["milkywayidle.com", "milkywayidlecn.com", "test.milkywayidle.com", "test.milkywayidlecn.com"].includes(host)
-    )
+    if (location.protocol !== "https:" || !/^(?:test\.)?milkywayidle(?:cn)?\.com$/.test(host))
       throw Error(english ? "Open this bookmark on a Milky Way Idle game page." : "请在银河奶牛游戏页面读取。");
     const doc = pageWindow.document || document;
     const characterOf = (s) => s?.character ?? s?.characterDTO ?? s?.characterInfo;
@@ -71,12 +116,26 @@
         : null;
     };
     let state;
-    for (const node of doc.querySelectorAll('[class*="GamePage_gamePage"], [class^="GamePage"]')) {
-      for (let f of gameFibers(node)) {
-        for (let depth = 0; f && depth < 64; depth++, f = f.return) if ((state = valid(f))) break;
+    const cf = mFib?.deref?.();
+    if (cf && !(mNod?.deref?.()?.isConnected === true && (state = valid(cf)))) mFib = mNod = null;
+    const cache = (f, n) => {
+      if (typeof WeakRef < "u" && n?.isConnected === true) {
+        mFib = new WeakRef(f);
+        mNod = new WeakRef(n);
+      }
+    };
+    if (!state) {
+      for (const node of doc.querySelectorAll('[class*="GamePage_gamePage"], [class^="GamePage"]')) {
+        for (let f of gameFibers(node)) {
+          for (let depth = 0; f && depth < 64; depth++, f = f.return)
+            if ((state = valid(f))) {
+              cache(f, node);
+              break;
+            }
+          if (state) break;
+        }
         if (state) break;
       }
-      if (state) break;
     }
     for (const game of state ? [] : [pageWindow.mwiHelper?.game, pageWindow.mwi?.game]) {
       state = valid({ stateNode: { state: game?.state ?? game } });
@@ -89,17 +148,23 @@
       const queue = [
         ...gameFibers(root),
         rawRoot?._reactRootContainer,
-        rawRoot?._reactRootContainer?._internalRoot,
-        ...Array.from(doc.querySelectorAll("div"), (el) => (el?.wrappedJSObject || el)?._reactRootContainer).filter(
-          Boolean
-        )
-      ];
-      while (queue.length && seen.size < 50000) {
-        const f = queue.pop();
+        rawRoot?._reactRootContainer?._internalRoot
+      ].filter(Boolean);
+      if (!queue.length && doc.querySelectorAll) {
+        for (const el of doc.querySelectorAll("div")) {
+          const c = (el?.wrappedJSObject || el)?._reactRootContainer;
+          if (c) queue.push(c);
+        }
+      }
+      for (let i = 0; i < queue.length && seen.size < 50000; i++) {
+        const f = queue[i];
         if (!f || seen.has(f)) continue;
         seen.add(f);
-        if ((state = valid(f))) break;
-        queue.push(f.child, f.sibling, f.current, f.stateNode?.current);
+        if ((state = valid(f))) {
+          cache(f, root);
+          break;
+        }
+        for (const n of [f.child, f.sibling, f.current, f.stateNode?.current]) if (n) queue.push(n);
       }
     }
     if (!state)
@@ -134,20 +199,6 @@
       if (typeof v === "number" && Number.isFinite(v)) return v;
       if (typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v.trim())) return Number(v.trim());
       return null;
-    };
-    const KNOWN_HRIDS = {
-      experience: "/community_buff_types/experience",
-      combat_drop_quantity: "/community_buff_types/combat_drop_quantity",
-      gathering_quantity: "/community_buff_types/gathering_quantity",
-      production_efficiency: "/community_buff_types/production_efficiency",
-      enhancing_speed: "/community_buff_types/enhancing_speed"
-    };
-    const UNIQUE_TO_BUFF = {
-      "/buff_uniques/experience_community_buff": { hrid: KNOWN_HRIDS.experience, base: 0.2, step: 0.005 },
-      "/buff_uniques/combat_community_buff": { hrid: KNOWN_HRIDS.combat_drop_quantity, base: 0.2, step: 0.005 },
-      "/buff_uniques/gathering_community_buff": { hrid: KNOWN_HRIDS.gathering_quantity, base: 0.2, step: 0.005 },
-      "/buff_uniques/production_community_buff": { hrid: KNOWN_HRIDS.production_efficiency, base: 0.14, step: 0.003 },
-      "/buff_uniques/enhancing_community_buff": { hrid: KNOWN_HRIDS.enhancing_speed, base: 0.2, step: 0.005 }
     };
     const byHrid = new Map();
     const record = (rawHrid, level, expireTime = null) => {
@@ -185,7 +236,8 @@
       }
     }
 
-    const actMap = state?.communityActionTypeBuffsMap || state?.communityActionTypeBuffs;
+    const actMap =
+      state?.communityActionTypeBuffsDict || state?.communityActionTypeBuffsMap || state?.communityActionTypeBuffs;
     if (actMap) {
       for (const [, list] of gameEntries(actMap, true)) {
         for (const b of Array.isArray(list) ? list : []) {
@@ -206,13 +258,11 @@
     }
 
     let mooPass = null;
-    const mpMap = state?.mooPassActionTypeBuffsMap || state?.mooPassBuffsMap;
-    if (mpMap != null) {
-      const vals = gameEntries(mpMap, true).map(([, v]) => v);
-      mooPass = vals.some((list) => Array.isArray(list) && list.length > 0);
-    }
+    const mpMap = state?.mooPassActionTypeBuffsDict || state?.mooPassActionTypeBuffsMap || state?.mooPassBuffsMap;
+    if (mpMap != null) mooPass = gameEntries(mpMap, true).some(([, v]) => Array.isArray(v) && v.length > 0);
+    if (mooPass === null && Array.isArray(state?.mooPassBuffs)) mooPass = state.mooPassBuffs.length > 0;
     if (mooPass === null) {
-      for (const src of [state, character, state?.user, state?.account]) {
+      for (const src of [state, state?.characterInfo, character, state?.user, state?.account]) {
         const exp = src?.mooPassExpireTime || src?.mooPassExpiresAt;
         if (typeof exp === "string" && exp) {
           const ts = Date.parse(exp);
@@ -227,15 +277,14 @@
       }
     }
 
-    if (
-      (byHrid.size === 0 || mooPass === null) &&
-      typeof document !== "undefined" &&
-      typeof document.querySelectorAll === "function"
-    ) {
-      const icons = document.querySelectorAll("svg use[href], svg use[xlink\\:href]") || [];
+    const doc = pageWindow.document || (typeof document < "u" ? document : null);
+    if ((byHrid.size === 0 || mooPass === null) && doc?.querySelectorAll) {
+      const icons =
+        doc.querySelectorAll('[class*="Header_"] svg use,[class*="Buff"] svg use,[class*="buff"] svg use') || [];
       for (const useEl of icons) {
         if (typeof useEl?.getAttribute !== "function") continue;
         const href = String(useEl.getAttribute("href") || useEl.getAttribute("xlink:href") || "");
+        if (!href) continue;
         const container =
           (typeof useEl.closest === "function" &&
             useEl.closest('[class*="Buff"], [class*="buff"], [class*="Header_"]')) ||
@@ -361,9 +410,6 @@
     if (!source || typeof source !== "object") return undefined;
     const ca = "/action_types/combat";
     const lv = new Map((abilities || []).map((r) => [r.abilityHrid, r.level]));
-    const ks = new Set(
-      "head,body,legs,feet,hands,weapon,off_hand,pouch,back,neck,earrings,ring,charm,trinket".split(",")
-    );
     const best = new Map();
     for (const { itemHrid: h, itemLocationHrid: l, enhancementLevel: e, count: c } of items) {
       if (c > 0 && !String(l).includes("market")) best.set(h, Math.max(best.get(h) || 0, e || 0));
@@ -380,7 +426,7 @@
     const rr = gameEntries(source),
       doc = pageWindow.document || document,
       da = "data-loadout-id";
-    const dm = !rr.some(([, e]) => ord(e) !== undefined) && doc?.querySelectorAll ? new Map() : null;
+    const dm = rr.length > 1 && !rr.some(([, e]) => ord(e) !== undefined) && doc?.querySelectorAll ? new Map() : null;
     if (dm)
       for (const el of doc.querySelectorAll("[" + da + "]")) {
         const i = +(el.getAttribute?.(da) ?? el.dataset?.loadoutId);
@@ -449,13 +495,6 @@
   }
 
   function extractLabyrinthProfile(state, character, items, abilities) {
-    const MONSTER_TAILS =
-      "cyclops,dryad,frost_sniper,giant_mantis,giant_scorpion,mimic,pyre_hunter,salamander,shadow_archer,siren".split(
-        ","
-      );
-    const ALLOWED_SLOTS = new Set(
-      "head,body,legs,feet,hands,weapon,off_hand,pouch,back,neck,earrings,ring,charm".split(",")
-    );
     const num = (v) => {
       if (typeof v === "number" && Number.isFinite(v)) return v;
       if (typeof v === "string" && /^[+-]?\d+(?:\.\d+)?$/.test(v.trim())) return Number(v.trim());
@@ -486,13 +525,6 @@
       critical_rate: 0,
       experience: 0
     };
-    const upgradeFieldMap = [
-      ["damage", "labyrinthCombatDamageLevel"],
-      ["attack_speed", "labyrinthAttackSpeedLevel"],
-      ["cast_speed", "labyrinthCastSpeedLevel"],
-      ["critical_rate", "labyrinthCriticalRateLevel"],
-      ["experience", "labyrinthExperienceLevel"]
-    ];
     for (const [key, field] of upgradeFieldMap) {
       const val = clampUpgrade(info?.[field] ?? character?.[field]);
       if (val !== null) {
@@ -523,7 +555,7 @@
     let coffeeCrate = "";
     let foodCrate = "";
     let cratesDetected = false;
-    if (!runActive && hasSettingCrates) {
+    if (hasSettingCrates && (!runActive || !hasLabCrates)) {
       coffeeCrate = String(setting.labyrinthCoffeeCrateHrid || "");
       foodCrate = String(setting.labyrinthFoodCrateHrid || "");
       cratesDetected = true;
@@ -533,18 +565,13 @@
       foodCrate = String(lab.foodCrateItemHrid || "");
       cratesDetected = true;
       if (coffeeCrate || foodCrate) detected = true;
-    } else if (hasSettingCrates) {
-      coffeeCrate = String(setting.labyrinthCoffeeCrateHrid || "");
-      foodCrate = String(setting.labyrinthFoodCrateHrid || "");
-      cratesDetected = true;
-      detected = true;
     }
     const crates = { coffee: coffeeCrate, food: foodCrate };
 
     const maxEnhByItem = new Map();
     for (const it of Array.isArray(items) ? items : []) {
-      if (!it?.itemHrid || !(Number(it.count) > 0)) continue;
-      const enh = Math.max(0, Math.floor(Number(it.enhancementLevel || 0)));
+      if (!it?.itemHrid || !(Number(it.count) > 0) || String(it.itemLocationHrid || "").includes("market")) continue;
+      const enh = Math.max(0, Math.min(20, Math.floor(Number(it.enhancementLevel || 0))));
       const prev = maxEnhByItem.get(it.itemHrid);
       if (prev === undefined || enh > prev) maxEnhByItem.set(it.itemHrid, enh);
     }
@@ -579,6 +606,7 @@
     const skipThresholds = {};
 
     if (setting) {
+      let curAb = null;
       for (const tail of MONSTER_TAILS) {
         const monsterHrid = "/monsters/" + tail;
         const suffix = toPascal(tail);
@@ -601,6 +629,7 @@
         detected = true;
         if (!rawLoadout) continue;
         const equipment = {};
+        let th = false;
         for (const [locKey, rawRef] of gameEntries(rawLoadout.wearableMap, true)) {
           const parsed = parseGameWearable(rawRef);
           if (!parsed || typeof parsed.itemHrid !== "string" || !parsed.itemHrid) continue;
@@ -609,25 +638,28 @@
             .replace(/^\/item_locations\//, "")
             .replace(/^\/equipment_types\//, "");
           const slot = rawSlot === "main_hand" || rawSlot === "two_hand" ? "weapon" : rawSlot;
-          if (!ALLOWED_SLOTS.has(slot)) continue;
+          if (!ALLOWED_SLOTS.has(slot) || (slot === "weapon" && th)) continue;
           const enh = rawLoadout.useExactEnhancement
             ? parsed.enhancementLevel
             : (maxEnhByItem.get(parsed.itemHrid) ?? parsed.enhancementLevel);
-          equipment[slot] = { itemHrid: parsed.itemHrid, enhancementLevel: Math.max(0, Math.floor(enh)) };
+          equipment[slot] = { itemHrid: parsed.itemHrid, enhancementLevel: Math.max(0, Math.min(20, Math.floor(enh))) };
+          if (rawSlot === "two_hand") th = true;
         }
+        if (th) delete equipment.off_hand;
         const rawAbMap = rawLoadout.abilityMap || {};
         const useCurrentAbilities = rawLoadout.actionTypeHrid === "" && gameEntries(rawAbMap, true).length === 0;
-        const abMap = useCurrentAbilities ? {} : rawAbMap;
-        if (useCurrentAbilities) {
+        if (useCurrentAbilities && !curAb) {
+          curAb = {};
           const rawCur = state?.characterAbilityMap ?? state?.characterAbilityDict ?? state?.characterAbilities;
           for (const [, v] of gameEntries(rawCur, true)) {
             const sn = Number(v?.slotNumber || 0);
-            if (sn >= 1 && sn <= 5 && v?.abilityHrid) abMap[sn] = String(v.abilityHrid);
+            if (sn >= 1 && sn <= 5 && v?.abilityHrid) curAb[sn] = String(v.abilityHrid);
           }
         }
+        const abMap = useCurrentAbilities ? curAb : rawAbMap;
         const abList = [];
         for (let slot = 1; slot <= 5; slot += 1) {
-          const abHrid = String(abMap[slot] || abMap[String(slot)] || "");
+          const abHrid = String(gameEntry(abMap, slot) || "");
           if (!abHrid) {
             abList.push({ abilityHrid: "", level: 1 });
           } else {
@@ -680,7 +712,6 @@
   }
 
   function extractCharacterAchievements(state, character) {
-    const TIER_KEYS = ["beginner", "novice", "adept", "veteran", "elite", "champion"];
     const achievements = {};
     const achievementTiers = {};
     let foundAnySource = false;
@@ -693,6 +724,8 @@
       state?.achievementMap,
       character?.achievements
     ];
+    const isDone = (o) =>
+      o?.isCompleted === true || o?.completed === true || Boolean(o?.completedTime || o?.completedAt);
     for (const src of sources) {
       if (!src) continue;
       foundAnySource = true;
@@ -702,9 +735,7 @@
             achievements[item] = true;
           } else if (item && typeof item === "object") {
             const hrid = String(item.achievementHrid || item.hrid || "");
-            const done =
-              item.isCompleted === true || item.completed === true || Boolean(item.completedTime || item.completedAt);
-            if (hrid.startsWith("/achievements/") && done) achievements[hrid] = true;
+            if (hrid.startsWith("/achievements/") && isDone(item)) achievements[hrid] = true;
           }
         }
       } else {
@@ -713,8 +744,7 @@
             if (String(k).startsWith("/achievements/")) achievements[String(k)] = true;
           } else if (v && typeof v === "object") {
             const hrid = String(v.achievementHrid || v.hrid || k || "");
-            const done = v.isCompleted === true || v.completed === true || Boolean(v.completedTime || v.completedAt);
-            if (hrid.startsWith("/achievements/") && done) achievements[hrid] = true;
+            if (hrid.startsWith("/achievements/") && isDone(v)) achievements[hrid] = true;
           }
         }
       }
@@ -727,7 +757,7 @@
       for (const [, list] of gameEntries(buffMap, true)) {
         for (const b of Array.isArray(list) ? list : []) {
           const u = String(b?.uniqueHrid || "");
-          const m = u.match(/^\/buff_uniques\/achievement_(beginner|novice|adept|veteran|elite|champion)_/);
+          const m = achRe.exec(u);
           if (m) achievementTiers[m[1]] = true;
         }
       }
@@ -741,7 +771,7 @@
         const tail = String(v?.achievementTierHrid || v?.tierHrid || k || "")
           .replace(/^\/achievement_tiers\//, "")
           .toLowerCase();
-        if (!TIER_KEYS.includes(tail)) continue;
+        if (!achTierSet.has(tail)) continue;
         if (v === true || v === 1 || v?.isCompleted === true || v?.completed === true || v?.enabled === true) {
           achievementTiers[tail] = true;
         }
@@ -760,23 +790,14 @@
   function mwiSha256Hex(input) {
     const str = String(input ?? "");
     let bytes;
-    if (typeof TextEncoder === "function") {
-      bytes = new TextEncoder().encode(str);
+    if (typeof TextEncoder < "u") {
+      bytes = (mEnc || (mEnc = new TextEncoder())).encode(str);
     } else {
       const utf8 = unescape(encodeURIComponent(str));
       bytes = new Uint8Array(utf8.length);
       for (let i = 0; i < utf8.length; i++) bytes[i] = utf8.charCodeAt(i);
     }
-    const K = [
-      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-      0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-      0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-      0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-      0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-      0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-      0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-      0xc67178f2
-    ];
+    const K = shaK;
     let h0 = 0x6a09e667,
       h1 = 0xbb67ae85,
       h2 = 0x3c6ef372,
@@ -855,7 +876,13 @@
     }
     const env = host.startsWith("test.") ? "test" : "live";
     const scope = account ? "account-proof-v1|" + env : "owner-proof-v1|" + env + "|" + charId;
-    return "v1:" + mwiSha256Hex("mwi-" + scope + "|" + userId + "|" + userCreatedAt);
+    const ck = scope + "|" + userId + "|" + userCreatedAt,
+      hit = mPrf.get(ck);
+    if (hit) return hit;
+    const p = "v1:" + mwiSha256Hex("mwi-" + ck);
+    if (mPrf.size >= 32) mPrf.delete(mPrf.keys().next().value);
+    mPrf.set(ck, p);
+    return p;
   }
 
   function capturePlannerCharacter(lang, game = findMwiGameState(lang)) {
@@ -876,18 +903,9 @@
     }
     let buffs;
     for (const source of [state, character, state.guild]) {
-      for (const k of [
-        "characterGuildBuffMap",
-        "characterGuildBuffDict",
-        "characterGuildBuffs",
-        "characterGuildBuffLevelMap",
-        "characterGuildBuffLevelDict",
-        "guildBuffLevelMap",
-        "guildBuffLevelDict",
-        "guildBuffLevels",
-        "guildBuffMap",
-        "guildBuffDict"
-      ])
+      for (const k of "characterGuildBuffMap,characterGuildBuffDict,characterGuildBuffs,characterGuildBuffLevelMap,characterGuildBuffLevelDict,guildBuffLevelMap,guildBuffLevelDict,guildBuffLevels,guildBuffMap,guildBuffDict".split(
+        ","
+      ))
         if (source?.[k] != null) {
           buffs = source[k];
           break;
@@ -953,6 +971,8 @@
       cleanedGameMode === "standard" || cleanedGameMode === "ironcow" || cleanedGameMode === "legacy_ironcow"
         ? cleanedGameMode
         : null;
+    const gb = state.guildBuildingLevelDict ?? state.guildBuildingLevelMap,
+      hasGb = hasGameEntries(gb);
     return {
       schema: "mwi-planner-character-v1",
       server: "api." + host,
@@ -971,7 +991,15 @@
       ...(currentCombat ? { currentCombat } : {}),
       abilities,
       rooms: levels(state.characterHouseRoomDict ?? state.characterHouseRoomMap, "houseRoomHrid"),
-      shrines: levels(buffs ?? ([null, 0].includes(character.guildId) ? [] : null), "guildBuffHrid"),
+      shrines: [null, 0].includes(character.guildId)
+        ? []
+        : (levels(buffs ?? null, "guildBuffHrid")?.map((r) => {
+            const m = hasGb && shRe.exec(r.guildBuffHrid || "");
+            if (!m) return r;
+            const rc = gameEntry(gb, "/guild_shrines/" + m[1]);
+            const cap = number(typeof rc === "object" && rc !== null ? (rc.level ?? rc.currentLevel) : rc);
+            return { ...r, level: Math.min(r.level || 0, Math.max(0, Math.floor(cap ?? 0))) };
+          }) ?? null),
       ...(ach ? { achievements: ach.achievements, achievementTiers: ach.achievementTiers } : {}),
       communityBuffs: extractLiveCommunityBuffs(state, character),
       ...(labyrinth ? { labyrinth } : {})
@@ -1159,7 +1187,15 @@
     const worn = Object.fromEntries(items.map((i) => [i.itemLocationHrid, i]));
     const equipment =
       extractGameLoadouts(
-        { 1: { name: "1", actionTypeHrid: "/action_types/combat", wearableMap: worn, useExactEnhancement: true } },
+        {
+          1: {
+            name: "1",
+            ordinal: 0,
+            actionTypeHrid: "/action_types/combat",
+            wearableMap: worn,
+            useExactEnhancement: true
+          }
+        },
         [],
         []
       )?.[0]?.equipment || {};
@@ -1289,101 +1325,6 @@
     return { ...meta, player };
   }
 
-  function findMwiAccountState(host = location.hostname) {
-    const cleanHost = String(host || location.hostname || "")
-      .toLowerCase()
-      .replace(/^www\./, "");
-    const root = (pageWindow.document || document).getElementById("root");
-    const start =
-      root && Object.keys(root).find((k) => k.startsWith("__reactContainer") || k.startsWith("__reactFiber"));
-    const queue = start ? [root[start]] : [];
-    const seen = new Set();
-    let user = null;
-    let characters = null;
-    const pickUser = (obj) => {
-      const u = obj?.user;
-      if (
-        u &&
-        typeof u === "object" &&
-        Number.isSafeInteger(Number(u.id)) &&
-        Number(u.id) > 0 &&
-        typeof u.createdAt === "string" &&
-        u.createdAt.trim()
-      )
-        return u;
-      return null;
-    };
-    const pickChars = (obj) => {
-      for (const key of ["characters", "characterList", "accountCharacters"]) {
-        const list = obj?.[key];
-        if (!Array.isArray(list) || !list.length) continue;
-        const valid = list.filter(
-          (c) => c && typeof c === "object" && Number.isSafeInteger(Number(c.id)) && Number(c.id) > 0
-        );
-        if (valid.length) return valid;
-      }
-      return null;
-    };
-    while (queue.length && seen.size < 2500 && (!user || !characters)) {
-      const f = queue.pop();
-      if (!f || seen.has(f)) continue;
-      seen.add(f);
-      for (const bag of [f.stateNode?.state, f.stateNode?.props, f.memoizedProps, f.memoizedState]) {
-        if (!bag || typeof bag !== "object") continue;
-        if (!user) user = pickUser(bag);
-        if (!characters) characters = pickChars(bag);
-        if (bag.memoizedState && typeof bag.memoizedState === "object") {
-          if (!user) user = pickUser(bag.memoizedState);
-          if (!characters) characters = pickChars(bag.memoizedState);
-        }
-      }
-      queue.push(f.child, f.sibling, f.current, f.stateNode?.current);
-    }
-    return user ? { host: cleanHost, user, characters } : null;
-  }
-
-  // Observe /characterSelect (or /v1/characters) to bind all characters on the same account.
-  async function plannerCharacterSelectProofs(host = location.hostname, fetchCharacters = globalThis.fetch) {
-    const account = findMwiAccountState(host);
-    if (!account?.user?.createdAt) return null;
-    const userId = Number(account.user.id);
-    let chars = Array.isArray(account.characters) ? account.characters : [];
-    if (!chars.length && fetchCharacters) {
-      const test = account.host.startsWith("test.");
-      const domain = account.host.replace(/^test\./, "");
-      const response = await fetchCharacters("https://" + (test ? "api-test." : "api.") + domain + "/v1/characters", {
-        credentials: "include"
-      });
-      if (response.ok) {
-        const body = await response.json();
-        if (Array.isArray(body?.characters)) chars = body.characters;
-      }
-    }
-    const valid = chars
-      .filter((c) => {
-        const id = Number(c?.id);
-        const uid = c?.userID ?? c?.userId;
-        return Number.isSafeInteger(id) && id > 0 && (!uid || Number(uid) === userId);
-      })
-      .slice(0, 4);
-    if (!valid.length) return null;
-    const state = { user: account.user };
-    const accountProof = computeOwnerProof(account.host, state, { id: Number(valid[0].id), userID: userId }, true);
-    if (!accountProof) return null;
-    const proofs = Object.fromEntries(
-      valid
-        .map((c) => [Number(c.id), computeOwnerProof(account.host, state, { id: Number(c.id), userID: userId })])
-        .filter(([, proof]) => Boolean(proof))
-    );
-    if (!Object.keys(proofs).length) return null;
-    return {
-      accountProof,
-      proofs,
-      env: account.host.startsWith("test.") ? "test" : "live",
-      characterIds: Object.keys(proofs).map(Number)
-    };
-  }
-
   // Only the game's own character-selection endpoint is used for legacy account verification.
   async function plannerSiblingProofs(game, fetchCharacters = globalThis.fetch) {
     if (!fetchCharacters || !game.state.user?.createdAt) return {};
@@ -1401,332 +1342,6 @@
         .filter((c) => Number.isSafeInteger(c.id) && c.id > 0)
         .map((c) => [c.id, computeOwnerProof(game.host, game.state, { ...game.character, id: c.id })])
     );
-  }
-
-  const PLANNER_COMBAT_ACTION_RE = /^\/actions\/combat\/[a-z0-9_]+$/;
-  const PLANNER_COMBAT_SLOTS = new Set([
-    "head",
-    "body",
-    "legs",
-    "feet",
-    "hands",
-    "weapon",
-    "off_hand",
-    "pouch",
-    "back",
-    "neck",
-    "earrings",
-    "ring",
-    "charm",
-    "trinket"
-  ]);
-  const PLANNER_COMBAT_SKILLS = new Set(["stamina", "intelligence", "attack", "melee", "defense", "ranged", "magic"]);
-
-  function plannerNormalizeTier(raw) {
-    if (raw == null || raw === "") return null;
-    const n = Number(raw);
-    return Number.isInteger(n) && n >= 0 && n <= 5 ? n : null;
-  }
-
-  function plannerExtractBattleUnits(players) {
-    const list = Array.isArray(players) ? players : gameEntries(players).map(([, v]) => v);
-    const out = [];
-    for (const unit of list) {
-      if (!unit || typeof unit !== "object") continue;
-      const cid = Number(unit.character?.id ?? unit.characterId ?? unit.characterID ?? unit.id);
-      const name = plannerCharacterName(unit.character || unit);
-      if (!(Number.isSafeInteger(cid) && cid > 0) && !name) continue;
-      const maxHp = Math.floor(Number(unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints));
-      const maxMp = Math.floor(Number(unit.maxManapoints ?? unit.combatDetails?.maxManapoints));
-      const combatLevel = Math.floor(Number(unit.combatDetails?.combatStats?.combatLevel ?? unit.combatLevel));
-      const rawAbilities = Array.isArray(unit.combatAbilities) ? unit.combatAbilities : unit.abilities;
-      const abilities = Array.isArray(rawAbilities)
-        ? rawAbilities
-            .map((a) => {
-              const hrid = typeof a === "string" ? a : a?.abilityHrid;
-              if (typeof hrid !== "string" || !hrid.startsWith("/abilities/")) return null;
-              const lv = Math.floor(Number(a?.level));
-              return Number.isFinite(lv) && lv > 0 ? { abilityHrid: hrid, level: lv } : { abilityHrid: hrid };
-            })
-            .filter(Boolean)
-            .slice(0, 5)
-        : [];
-      out.push({
-        ...(Number.isSafeInteger(cid) && cid > 0 ? { characterId: cid } : {}),
-        ...(name ? { name } : {}),
-        ...(Number.isFinite(maxHp) && maxHp > 0 ? { maxHitpoints: maxHp } : {}),
-        ...(Number.isFinite(maxMp) && maxMp > 0 ? { maxManapoints: maxMp } : {}),
-        ...(Number.isFinite(combatLevel) && combatLevel > 0 ? { combatLevel } : {}),
-        ...(abilities.length ? { abilities } : {})
-      });
-    }
-    return out;
-  }
-
-  function plannerActiveCombatAction(game, recentActions) {
-    const sources = [
-      game?.state?.characterActions,
-      recentActions,
-      game?.state?.currentActions,
-      game?.state?.currentAction ? [game.state.currentAction] : null
-    ];
-    for (const src of sources) {
-      const rows = Array.isArray(src) ? src : gameEntries(src).map(([, v]) => v);
-      const active = rows.find((row) => row && typeof row === "object" && row.isDone !== true);
-      if (!active) continue;
-      const actionHrid = typeof active.actionHrid === "string" ? active.actionHrid : "";
-      if (!PLANNER_COMBAT_ACTION_RE.test(actionHrid)) return null;
-      const difficultyTier = plannerNormalizeTier(active.difficultyTier ?? active.tier);
-      const partyId = Number(active.partyId ?? active.partyID ?? 0);
-      return {
-        actionHrid,
-        difficultyTier,
-        partyId: Number.isSafeInteger(partyId) && partyId > 0 ? partyId : 0
-      };
-    }
-    return null;
-  }
-
-  // Only returns a result when the player has genuinely started combat (never idle or draft party lobby).
-  function plannerActiveCombat(game, { battleEvent = null, recentActions = null, partyInfo = undefined } = {}) {
-    if (!game?.character?.id) return null;
-    const ownerId = Number(game.character.id);
-    const ownerName = plannerCharacterName(game.character);
-    const info = partyInfo !== undefined ? partyInfo : plannerPartyInfo(game);
-    const party = info ? plannerCurrentParty(game, info) : { id: 0, members: [] };
-    const activeAction = plannerActiveCombatAction(game, recentActions);
-    const isBattleMsg = battleEvent?.type === "new_battle";
-    const battleAction = isBattleMsg
-      ? [battleEvent?.actionHrid, battleEvent?.combatActionHrid, battleEvent?.zoneHrid].find(
-          (v) => typeof v === "string" && PLANNER_COMBAT_ACTION_RE.test(v)
-        )
-      : undefined;
-    const battleMatchesAction = !activeAction || !battleAction || battleAction === activeAction.actionHrid;
-    const battleUnits = isBattleMsg && battleMatchesAction ? plannerExtractBattleUnits(battleEvent.players) : [];
-    const ownerInBattle =
-      isBattleMsg &&
-      battleMatchesAction &&
-      (!battleUnits.length ||
-        battleUnits.some((u) => (u.characterId && u.characterId === ownerId) || (ownerName && u.name === ownerName)));
-    if (!activeAction && !ownerInBattle) return null;
-
-    const partyStatus = String(info?.party?.status || info?.party?.partyStatus || "").toLowerCase();
-    const partyInCombat = Boolean(
-      party.id > 0 &&
-      (activeAction?.partyId === party.id ||
-        (activeAction &&
-          !activeAction.partyId &&
-          party.actionHrid &&
-          party.actionHrid === activeAction.actionHrid &&
-          (battleUnits.length > 1 || info?.party?.isInCombat === true || partyStatus.includes("combat"))) ||
-        (ownerInBattle &&
-          (battleUnits.length > 1 || info?.party?.isInCombat === true || partyStatus.includes("combat"))))
-    );
-
-    const actionHrid = activeAction?.actionHrid || battleAction || (partyInCombat ? party.actionHrid : "");
-    if (!PLANNER_COMBAT_ACTION_RE.test(actionHrid || "")) return null;
-
-    const difficultyTier =
-      activeAction?.difficultyTier ??
-      (battleMatchesAction ? plannerNormalizeTier(battleEvent?.difficultyTier ?? battleEvent?.tier) : null) ??
-      (partyInCombat ? plannerNormalizeTier(party.difficultyTier) : null) ??
-      0;
-
-    return {
-      roomType: partyInCombat || battleUnits.length > 1 ? "party" : "solo",
-      partyId: partyInCombat ? party.id : activeAction?.partyId || 0,
-      actionHrid,
-      difficultyTier,
-      trigger: ownerInBattle ? "new_battle" : "active_action",
-      battleUnits
-    };
-  }
-
-  function plannerExtractWornEquipmentFromSnapshot(snap) {
-    const eq = {};
-    let twoHand = false;
-    for (const row of Array.isArray(snap?.items) ? snap.items : []) {
-      const loc = String(row?.itemLocationHrid || "");
-      if (!loc.startsWith("/item_locations/") || loc === "/item_locations/inventory" || loc.includes("market"))
-        continue;
-      const rawSlot = loc.slice("/item_locations/".length);
-      const slot = rawSlot === "main_hand" || rawSlot === "two_hand" ? "weapon" : rawSlot;
-      if (!PLANNER_COMBAT_SLOTS.has(slot)) continue;
-      if (!isGameItemHrid(row.itemHrid) || !(Number(row.count) > 0)) continue;
-      if (rawSlot === "two_hand") twoHand = true;
-      eq[slot] = {
-        itemHrid: row.itemHrid,
-        enhancementLevel: Math.max(0, Math.min(20, Math.floor(Number(row.enhancementLevel) || 0)))
-      };
-    }
-    if (twoHand) delete eq.off_hand;
-    return eq;
-  }
-
-  function plannerCanonicalObject(obj) {
-    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
-    const out = {};
-    for (const key of Object.keys(obj).sort()) out[key] = plannerCanonicalObject(obj[key]);
-    return out;
-  }
-
-  function plannerCombatRoomRecord(game, snap, partyRecord, activeCombat, now = Date.now()) {
-    if (!snap || !activeCombat || !PLANNER_COMBAT_ACTION_RE.test(activeCombat.actionHrid || "")) return null;
-    const env = /test[.-]/.test(String(snap.server || game?.host || "")) ? "test" : "live";
-    const characterId = Number(snap.characterId);
-    if (!Number.isSafeInteger(characterId) || characterId <= 0) return null;
-    const ownerKey = env + ":" + characterId;
-
-    const levels = {};
-    for (const row of Array.isArray(snap.skills) ? snap.skills : []) {
-      const sk = String(row?.id || "")
-        .split("/")
-        .pop();
-      const lv = Math.floor(Number(row?.level));
-      if (PLANNER_COMBAT_SKILLS.has(sk) && Number.isFinite(lv) && lv > 0) levels[sk] = lv;
-    }
-    if (!Object.keys(levels).length) return null;
-
-    const abilityLevels = {};
-    for (const row of Array.isArray(snap.abilities) ? snap.abilities : []) {
-      const lv = Math.floor(Number(row?.level));
-      if (typeof row?.abilityHrid === "string" && row.abilityHrid.startsWith("/abilities/") && lv > 0) {
-        abilityLevels[row.abilityHrid] = lv;
-      }
-    }
-    const houseRooms = {};
-    for (const row of Array.isArray(snap.rooms) ? snap.rooms : []) {
-      const lv = Math.floor(Number(row?.level));
-      if (typeof row?.houseRoomHrid === "string" && row.houseRoomHrid.startsWith("/house_rooms/") && lv >= 0) {
-        houseRooms[row.houseRoomHrid] = lv;
-      }
-    }
-    const guildBuffs = {};
-    for (const row of Array.isArray(snap.shrines) ? snap.shrines : []) {
-      const lv = Math.floor(Number(row?.level));
-      if (typeof row?.guildBuffHrid === "string" && row.guildBuffHrid.endsWith("_combat") && lv >= 0) {
-        guildBuffs[row.guildBuffHrid] = lv;
-      }
-    }
-    const achievements =
-      snap.achievements && typeof snap.achievements === "object"
-        ? Object.fromEntries(
-            Object.entries(snap.achievements).filter(([k, v]) => k.startsWith("/achievements/") && v === true)
-          )
-        : {};
-
-    const equipment = plannerExtractWornEquipmentFromSnapshot(snap);
-    const currentCombat = snap.currentCombat && typeof snap.currentCombat === "object" ? snap.currentCombat : {};
-
-    const membersById = new Map();
-    if (activeCombat.roomType === "party") {
-      const partyMembers =
-        partyRecord?.ownerKey === ownerKey &&
-        (!activeCombat.partyId || partyRecord.id === activeCombat.partyId) &&
-        Array.isArray(partyRecord.members)
-          ? partyRecord.members
-          : [];
-      for (const row of partyMembers) {
-        const cid = Number(row?.characterId);
-        if (!Number.isSafeInteger(cid) || cid <= 0 || cid === characterId) continue;
-        membersById.set(cid, {
-          characterId: cid,
-          name: String(row.name || "")
-            .trim()
-            .slice(0, 64),
-          loadoutId: Number(row.loadoutId) || 0,
-          expectsSelectedLoadout: Number(row.loadoutId) > 0,
-          ...(row.loadoutStatus ? { loadoutStatus: row.loadoutStatus } : {}),
-          observed: {
-            hasProfile: Boolean(row.profile?.player),
-            hasLoadout: Boolean(row.loadout?.preset),
-            inBattle: false
-          },
-          ...(row.profile?.player
-            ? { profile: { observedAt: row.profile.observedAt || now, player: row.profile.player } }
-            : {}),
-          ...(row.loadout?.preset
-            ? {
-                loadout: {
-                  observedAt: row.loadoutViewedAt || row.loadout.observedAt || now,
-                  preset: row.loadout.preset
-                }
-              }
-            : {})
-        });
-      }
-      for (const unit of Array.isArray(activeCombat.battleUnits) ? activeCombat.battleUnits : []) {
-        const cid =
-          Number(unit.characterId) ||
-          [...membersById.values()].find((m) => unit.name && m.name === unit.name)?.characterId ||
-          0;
-        if (!Number.isSafeInteger(cid) || cid <= 0 || cid === characterId) continue;
-        const existing = membersById.get(cid) || {
-          characterId: cid,
-          name: String(unit.name || "")
-            .trim()
-            .slice(0, 64),
-          loadoutId: 0,
-          expectsSelectedLoadout: false,
-          observed: { hasProfile: false, hasLoadout: false, inBattle: true }
-        };
-        existing.name =
-          existing.name ||
-          String(unit.name || "")
-            .trim()
-            .slice(0, 64);
-        existing.observed.inBattle = true;
-        const { characterId: _dropCid, ...safeUnit } = unit;
-        if (Object.keys(safeUnit).length) existing.battleUnit = safeUnit;
-        membersById.set(cid, existing);
-      }
-    }
-    const members = [...membersById.values()].sort((a, b) => a.characterId - b.characterId).slice(0, 4);
-    const roomType =
-      activeCombat.roomType === "party" || members.length > 0 || activeCombat.partyId > 0 ? "party" : "solo";
-
-    const signature = JSON.stringify(
-      plannerCanonicalObject({
-        ownerKey,
-        roomType,
-        actionHrid: activeCombat.actionHrid,
-        difficultyTier: activeCombat.difficultyTier,
-        equipment,
-        currentCombat,
-        levels,
-        members: members.map((m) => ({ characterId: m.characterId, loadoutId: m.loadoutId }))
-      })
-    );
-    const id = "cr_" + mwiSha256Hex(signature).slice(0, 20);
-
-    return {
-      schema: "mwi-combat-room-v1",
-      id,
-      ownerKey,
-      server: snap.server,
-      characterId,
-      characterName: snap.name,
-      roomType,
-      partyId: activeCombat.partyId || 0,
-      actionHrid: activeCombat.actionHrid,
-      difficultyTier: activeCombat.difficultyTier,
-      trigger: activeCombat.trigger,
-      firstSeenAt: now,
-      lastSeenAt: now,
-      battleCount: 1,
-      ...(snap.communityBuffs ? { communityBuffs: snap.communityBuffs } : {}),
-      self: {
-        gameMode: snap.gameMode || "standard",
-        levels,
-        abilityLevels,
-        equipment,
-        currentCombat,
-        houseRooms,
-        guildBuffs,
-        achievements
-      },
-      members
-    };
   }
 
   // Invite history also contains passive roster observations. Only read confirmed profile views.
@@ -1850,6 +1465,14 @@
     readerOptions = { itemKinds, supplyFields };
     return readerOptions;
   }
+  function fetchWithTimeout(url, options, timeoutMs) {
+    if (typeof AbortController !== "function") return pageWindow.fetch(url, options);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return Promise.resolve(pageWindow.fetch(url, { ...options, signal: controller.signal })).finally(() =>
+      clearTimeout(timer)
+    );
+  }
   globalThis.MwiPlannerViewedFragment = (game, raw, loadout, at) =>
     plannerViewedFragment(game, raw, loadout, at, linkReaderOptions());
   function captureStableLinkGame() {
@@ -1882,8 +1505,9 @@
     }
     const teammates = teammate ? [teammate] : [];
     let party;
-    if ("partyInfo" in game.state) {
-      const current = plannerCurrentParty(game);
+    const partyInfo = plannerPartyInfo(game);
+    if (partyInfo !== undefined) {
+      const current = plannerCurrentParty(game, partyInfo);
       const ownerKey = (game.host.startsWith("test.") ? "test:" : "live:") + game.character.id;
       const members = current.members.map((row) => {
         const member = {
@@ -1913,7 +1537,7 @@
     }
     // The guild reader only returns minimized records belonging to this character.
     try {
-      teammates.push(...(pageWindow.__mwiGuildCreditBridge?.viewedForPlanner?.(game.character.id) || []));
+      teammates.push(...(pageWindow.__mwiGuildCreditBridge?.viewedForPlanner?.(game.character.id, game) || []));
     } catch {
       /* Optional assistant. */
     }
@@ -1922,9 +1546,7 @@
       .catch(() => []);
     if (snapshot.accountProof) {
       try {
-        const proofs = await plannerSiblingProofs(game, (url, options) =>
-          pageWindow.fetch(url, { ...options, signal: AbortSignal.timeout(3000) })
-        );
+        const proofs = await plannerSiblingProofs(game, (url, options) => fetchWithTimeout(url, options, 3000));
         if (Object.keys(proofs).length) snapshot.siblingProofs = proofs;
       } catch {
         /* The current character still has its own proof. */

@@ -48,7 +48,7 @@
 #mwi-labyrinth-planner .mwi-lab-content{padding:0 10px 10px;max-height:none;overflow:visible;display:flex;flex-direction:column;gap:12px;}
 #mwi-labyrinth-planner .mwi-lab-route-section{display:flex;flex-direction:column;gap:10px;}
 #mwi-labyrinth-planner .mwi-lab-card{background:#171928;border:1px solid #30344d;border-radius:8px;padding:8px;box-sizing:border-box;}
-#mwi-labyrinth-planner .mwi-lab-route-card{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:45px;padding:7px 8px;}
+#mwi-labyrinth-planner .mwi-lab-route-card{display:flex;flex-direction:column;align-items:stretch;gap:7px;padding:7px 8px;}
 #mwi-labyrinth-planner .mwi-lab-segmented{display:flex;align-items:center;background:#24283f;border-radius:6px;padding:2px;gap:0;}
 #mwi-labyrinth-planner .mwi-lab-pill-toggle{position:relative;display:flex;align-items:center;cursor:pointer;margin:0;padding:4px 10px;line-height:16px;border-radius:4px;font-size:12px;font-weight:600;color:#9da6be;white-space:nowrap;}
 #mwi-labyrinth-planner .mwi-lab-pill-toggle input,#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;}
@@ -143,7 +143,7 @@
 #mwi-labyrinth-calc-auto-estimate-control a.mwi-labyrinth-calc-companion-inline:hover{color:var(--ml-accent);}
 .mwi-labyrinth-calc-auto-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;min-width:0;}
 #mwi-labyrinth-calc-auto-estimate-control .mwi-labyrinth-calc-curve-precision{display:inline-flex;align-items:center;gap:4px;margin:0;font-size:11px;color:var(--ml-muted);cursor:pointer;white-space:nowrap;}
-#mwi-labyrinth-calc-auto-estimate-control .mwi-labyrinth-calc-curve-action{font-size:11px;min-height:24px;padding:2px 8px;border-radius:var(--ml-radius-sm);border:1px solid var(--ml-line-strong);background:var(--ml-surface-soft);color:var(--ml-text);cursor:pointer;white-space:nowrap;}
+#mwi-labyrinth-calc-auto-estimate-control .mwi-labyrinth-calc-curve-action{font-size:11px;min-height:24px;padding:2px 8px;border-radius:var(--ml-control-radius);border:1px solid var(--ml-field-line);background:var(--ml-raised);color:var(--ml-text);cursor:pointer;white-space:nowrap;}
 #mwi-labyrinth-calc-auto-estimate-control .mwi-labyrinth-calc-curve-action[data-stage="ready"]{border-color:rgba(134,239,172,.45);color:#bbf7d0;}
 #mwi-labyrinth-calc-auto-estimate-control [data-curve-full-precision]{width:14px;min-width:14px;height:14px;margin:0;}
 #mwi-labyrinth-calc-auto-estimate-control .mwi-labyrinth-calc-auto-budget{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--ml-muted);}

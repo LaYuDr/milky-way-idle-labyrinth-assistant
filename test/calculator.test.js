@@ -549,7 +549,7 @@ test("经验扫描可取消，设置覆盖全部十项且按角色隔离", async
   assert.equal(visited, 8);
 });
 
-test("胜率条样式及五档颜色与参考插件原版一致", async () => {
+test("胜率条保留五档映射并采用统一底部融合停靠条样式", async () => {
   const { ctx } = await fixture();
   assert.deepEqual([1, 0.9, 0.7, 0.5, 0.1].map(ctx.getBadgeColor), [
     "#1fbf60",
@@ -558,15 +558,21 @@ test("胜率条样式及五档颜色与参考插件原版一致", async () => {
     "#d27a1f",
     "#d84b4b"
   ]);
-  const reference = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/reference-badge-style.json"), "utf8"));
   const appearance = fs
     .readFileSync(path.join(__dirname, "../src/calculator/appearance.js"), "utf8")
     .replaceAll("ctx.", "");
-  const badgeCss = (source) =>
-    source
-      .slice(source.indexOf(".${BADGE_CLASS} {"), source.indexOf(".${LIVE_ACTION_RATE_CLASS} {"))
-      .replace(/\s+/g, " ");
-  assert.equal(badgeCss(appearance), reference.badgeCss.replace(/\s+/g, " "));
+  const badgeCss = appearance.slice(
+    appearance.indexOf(".${BADGE_CLASS} {"),
+    appearance.indexOf(".${LIVE_ACTION_RATE_CLASS} {")
+  );
+  assert.match(badgeCss, /left:\s*1px;/);
+  assert.match(badgeCss, /right:\s*1px;/);
+  assert.match(badgeCss, /bottom:\s*1px;/);
+  assert.match(badgeCss, /height:\s*12px;/);
+  assert.match(badgeCss, /LabyrinthPanel_progressOverlay/);
+  for (const tier of ["1", "2", "3", "4", "5"]) {
+    assert.ok(badgeCss.includes(`[data-tier="${tier}"]`), `missing harmonized tier ${tier}`);
+  }
 });
 
 test("专业升级的下一档代币花费与预览使用同一等级快照", async () => {
@@ -1398,8 +1404,11 @@ test("实时提醒覆盖最后等待、完成及统一的两秒提示阈值", as
   };
   const estimate = ctx.computeLabyrinthLiveSkillingEstimate(progress);
   assert.equal(estimate.attemptsLeft, 0);
-  assert.equal(estimate.restart.saving, 8);
-  assert.match(ctx.formatLabyrinthLiveEstimateText(estimate), /可考虑重开，预计省约 8 秒/);
+  // C = initialTravel (3s) + operationDelay (2s) = 5s; R = 1s => saving = 10 + 1 - 5 = 6s.
+  assert.equal(estimate.restart.saving, 6);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(estimate), /建议撤离后重新开始，省约 6 秒/);
+  assert.doesNotMatch(ctx.formatLabyrinthLiveEstimateTitle(estimate), /不计.*火把|尝试次数/);
+  assert.match(ctx.formatLabyrinthLiveEstimateTitle(estimate), /重开耗时 5 秒/);
   for (const [remaining, state, label] of [
     [4000, "continue", "等待本场结束"],
     [1000, "continue", "等待本场结束"]
@@ -1415,6 +1424,26 @@ test("实时提醒覆盖最后等待、完成及统一的两秒提示阈值", as
   assert.equal(ctx.getRestartAdviceState(done), "done");
   assert.match(ctx.formatLabyrinthLiveEstimateText(done), /已达目标/);
   assert.doesNotMatch(ctx.formatLabyrinthLiveEstimateTitle(done), /现在重开约/);
+
+  // Fast skilling room (4s action, mid-action wait=1s, live win rate ~0.5% vs fresh ~49%):
+  // one-step saving is capped by wait (1s <= 2s), but optimal stopping is already in restart region
+  // and commitSaving (~30s) >> 2s, so it must still recommend restart instead of flickering to "continue".
+  const fastHopeless = ctx.computeLabyrinthLiveSkillingEstimate({
+    actionCounter: 21,
+    actionTimeMs: 4000,
+    successRate: 0.55,
+    doubleProgressChance: 0.1,
+    progressPerAction: 118,
+    targetWorkValue: 2170,
+    currentWorkValue: 472,
+    timeoutAt: new Date(now + 33000).toISOString()
+  });
+  assert.ok(fastHopeless.clearChance < 0.02);
+  assert.equal(fastHopeless.restart.decision, "restart");
+  assert.ok(fastHopeless.restart.saving <= 2);
+  assert.ok(fastHopeless.restart.commitSaving > 20);
+  assert.equal(ctx.getRestartAdviceState(fastHopeless), "restart");
+  assert.match(ctx.formatLabyrinthLiveEstimateText(fastHopeless), /建议撤离后重新开始，省约 \d+ 秒/);
 });
 
 test("完整战斗扫描找到六次未达标之后的回升，模式按角色保存且仍可取消", async () => {
@@ -1756,4 +1785,333 @@ test("战斗预计通关耗时计入每场入场时间，且有效战斗等级�
     }),
     Math.floor(0.1 * (100 + 90 + 100 + 100 + 110) + 0.5 * 110)
   );
+});
+
+test("实时重开建议默认开启，支持站点开关、WS廉价预过滤、时钟锚定、停更/hrid校验与战斗房平铺卡片", async () => {
+  const { ctx, sandbox, store } = await fixture({ identity: "live-combat" });
+  assert.equal(ctx.restartAdviceEnabled, true);
+  assert.equal(ctx.getEffectiveRestartTiming(), null);
+  const disabled = await fixture({ identity: "live-off", enableRestartAdvice: false });
+  assert.equal(disabled.ctx.restartAdviceEnabled, false);
+
+  // Site-scoped restart advice toggle persists under mwi-labyrinth: prefix and defaults to true.
+  ctx.setRestartAdviceEnabled(false);
+  assert.equal(ctx.restartAdviceEnabled, false);
+  assert.equal(store.get(ctx.RESTART_ADVICE_STORAGE_KEY), "false");
+  assert.equal(ctx.loadRestartAdviceEnabled(), false);
+  ctx.setRestartAdviceEnabled(true);
+  assert.equal(ctx.restartAdviceEnabled, true);
+  assert.equal(store.get(ctx.RESTART_ADVICE_STORAGE_KEY), "true");
+
+  let now = 1700000000000;
+  sandbox.__getNow = () => now;
+  vm.runInContext("Date.now = () => globalThis.__getNow()", sandbox);
+  ctx.gameTravelTiming = { restart: 3, retry: 1 };
+  const effective = ctx.getEffectiveRestartTiming();
+  assert.deepEqual({ ...effective }, { initialTravel: 3, operationDelay: 2, restart: 5, retry: 1 });
+
+  // Skilling restart exposes freshChance, commitSeconds, and removes torch/attempt disclaimer.
+  const skillingEst = ctx.computeLabyrinthLiveSkillingEstimate({
+    actionCounter: 1,
+    actionTimeMs: 10000,
+    successRate: 0.65,
+    doubleProgressChance: 0.1,
+    progressPerAction: 100,
+    targetWorkValue: 1000,
+    currentWorkValue: 0,
+    timeoutAt: new Date(now + 110000).toISOString()
+  });
+  assert.ok(skillingEst.restart.freshChance > skillingEst.clearChance);
+  assert.ok(skillingEst.restart.commitSeconds >= skillingEst.restart.continueSeconds);
+  const skillingTitle = ctx.formatLabyrinthLiveEstimateTitle(skillingEst);
+  assert.match(skillingTitle, /开局胜率/);
+  assert.match(skillingTitle, /打完本场约/);
+  assert.match(skillingTitle, /撤离后重新开始/);
+  assert.doesNotMatch(skillingTitle, /火把|尝试次数/);
+
+  // Skilling clock skew anchoring: local clock 35s slower than server timeoutAt still resolves exact remaining time.
+  const skewedProgress = {
+    type: "labyrinth_room_progress",
+    actionCounter: 1,
+    actionTimeMs: 10000,
+    successRate: 0.65,
+    doubleProgressChance: 0.1,
+    progressPerAction: 100,
+    targetWorkValue: 1000,
+    currentWorkValue: 0,
+    timeoutAt: new Date(now + 110000 + 35000).toISOString()
+  };
+  ctx.recordLiveSkillingPacket(skewedProgress, now);
+  const skewedEst = ctx.computeLabyrinthLiveSkillingEstimate(skewedProgress);
+  assert.ok(skewedEst.restart, "anchored skilling packet should survive +35s clock skew");
+  assert.equal(skewedEst.restart.decision, "restart");
+
+  // WS cheap pre-filter: battle_updated outside labyrinth never calls getGameState();
+  // inside labyrinth it also avoids calling getGameState() on every battle_updated tick.
+  let stateReads = 0;
+  ctx.getGameState = () => {
+    stateReads += 1;
+    return null;
+  };
+  ctx.liveLabyrinthContextActive = false;
+  ctx.handleLiveActionRateWsMessage(JSON.stringify({ type: "battle_updated", battleId: "b-outside" }));
+  assert.equal(stateReads, 0);
+  let scheduled = 0;
+  const origSchedule = ctx.scheduleLiveCombatRefresh;
+  ctx.scheduleLiveCombatRefresh = () => {
+    scheduled += 1;
+  };
+  ctx.liveLabyrinthContextActive = true;
+  ctx.handleLiveActionRateWsMessage(JSON.stringify({ type: "battle_updated", battleId: "b-1" }));
+  assert.equal(stateReads, 0);
+  assert.equal(scheduled, 1);
+  ctx.scheduleLiveCombatRefresh = origSchedule;
+
+  // Combat room real-time estimate using saved room baseline (and no fake saved-summary/estimate fallback).
+  const room = {
+    roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+    monsterHrid: "/monsters/shadow_archer",
+    recommendedLevel: 95
+  };
+  const makeState = ({
+    elapsedSec,
+    monsterHp,
+    playerHp = 1000,
+    battleId = "b-1",
+    monsterHrid = "/monsters/shadow_archer",
+    roomMonsterHrid = "/monsters/shadow_archer",
+    clockSkewSec = 0
+  }) => ({
+    character: { id: "live-combat" },
+    characterLabyrinth: {
+      startedAt: "2026-12-12T00:00:00Z",
+      currentFloor: 10,
+      pathData: JSON.stringify([{ x: 0, y: 0 }]),
+      roomData: [[{ ...room, monsterHrid: roomMonsterHrid }]]
+    },
+    battleId,
+    combatStartTime: new Date(now - (elapsedSec - clockSkewSec) * 1000).toISOString(),
+    labyrinthBattleMonsters: [{ combatMonsterHrid: monsterHrid, currentHitpoints: monsterHp, maxHitpoints: 10000 }],
+    combatUnitInBattle: { character: { id: "live-combat" }, currentHitpoints: playerHp, maxHitpoints: 1000 }
+  });
+
+  // Verify saved-summary / latestRoomEstimateByRoomKey are NOT fabricated into baselines.
+  ctx.latestRoomEstimateByRoomKey.set("0,0", { clearChance: 0.48, expectedSeconds: 235 });
+  ctx.getSavedRoomResult = () => ({ result: { clearChance: 0.48, expectedSecondsPerClear: 235 } });
+  const noFake = ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
+  assert.equal(noFake.stats, null);
+
+  // Verify curve lookup requests minTrials >= 200 (or user trials when < 200).
+  const seenMinTrials = [];
+  ctx.getInitClientData = () => ({ combatMonsterDetailMap: {} });
+  ctx.extractCombatProfile = () => ({ profileHash: "p1", monsterHrid: room.monsterHrid });
+  ctx.lookupCombatLevelSync = (_profile, _lv, minTrials) => {
+    seenMinTrials.push(minTrials);
+    return null;
+  };
+  ctx.saveCombatSimTrialsSetting(400);
+  ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
+  assert.equal(seenMinTrials.at(-1), 200);
+  ctx.saveCombatSimTrialsSetting(120);
+  ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
+  assert.equal(seenMinTrials.at(-1), 120);
+  ctx.saveCombatSimTrialsSetting(400);
+  ctx.lookupCombatLevelSync = null;
+
+  const fullBaseline = {
+    trials: 2500,
+    successes: 1200,
+    failedByDeath: 0,
+    failedByTimeout: 1300,
+    totalSpentSeconds: 1200 * 102 + 1300 * 120,
+    minElapsedSeconds: 74,
+    maxElapsedSeconds: 120,
+    durationM2SecondsSquared: 2500 * 115,
+    durationSuccessComomentSeconds: 1200 * (102 - 111.36)
+  };
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: { monsterHrid: room.monsterHrid, liveCombatBaseline: fullBaseline }
+  });
+
+  // Combat clock skew anchoring via new_battle: server combatStartTime is +45s off local clock.
+  ctx.resetLiveRoomHealth();
+  ctx.recordLiveCombatPacket(
+    { type: "new_battle", battleId: "b-skew", combatStartTime: new Date(now + 45000).toISOString() },
+    now
+  );
+  now += 5000; // 5s elapsed locally
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-skew" }, now);
+  const warmup = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 5, monsterHp: 9900, battleId: "b-skew", clockSkewSec: 45 })
+  );
+  assert.ok(Math.abs(warmup.elapsedSeconds - 5) < 0.01);
+  assert.equal(ctx.getRestartAdviceState(warmup), "warmup");
+  // Combat win rate is formatted as integer %.
+  assert.match(ctx.formatLabyrinthLiveEstimateText(warmup), /^ 实时约 \d+%｜开局 \d+%｜观察中$/);
+
+  // Behind pace (40s elapsed, 88% HP left): requires 2 consecutive evaluations >= 1s apart before restart.
+  now += 35000; // 40s elapsed
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-skew" }, now);
+  const behind1 = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 40, monsterHp: 8800, battleId: "b-skew", clockSkewSec: 45 })
+  );
+  assert.equal(ctx.getRestartAdviceState(behind1), "continue");
+  assert.equal(behind1.restart.confirming, true);
+
+  now += 1000; // 41s elapsed (>= 1s later)
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-skew" }, now);
+  const behind2 = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 41, monsterHp: 8800, battleId: "b-skew", clockSkewSec: 45 })
+  );
+  assert.equal(ctx.getRestartAdviceState(behind2), "restart");
+  assert.ok(behind2.clearChance < behind2.freshChance);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(behind2), /实时约 \d+%｜开局 \d+%｜建议撤离后重新开始，省约 \d+ 秒/);
+  assert.match(ctx.formatLabyrinthLiveEstimateTitle(behind2), /打完本场约/);
+  assert.doesNotMatch(ctx.formatLabyrinthLiveEstimateTitle(behind2), /火把|尝试次数/);
+
+  // Stale battle_updated (> 3s without update): withdraws restart advice.
+  now += 3500;
+  const stale = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 44.5, monsterHp: 8800, battleId: "b-skew", clockSkewSec: 45 })
+  );
+  assert.equal(stale.dataHealth, "stale");
+  assert.equal(ctx.getRestartAdviceState(stale), "stale");
+  assert.equal(stale.restart, null);
+  assert.match(stale.restartUnavailable, /停更/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(stale), /数据已停更/);
+
+  // Resume battle_updated -> fresh again; ahead of pace continues.
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-skew" }, now);
+  const ahead = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 44.5, monsterHp: 4000, battleId: "b-skew", clockSkewSec: 45 })
+  );
+  assert.equal(ahead.dataHealth, "fresh");
+  assert.equal(ctx.getRestartAdviceState(ahead), "continue");
+  assert.ok(ahead.clearChance > ahead.freshChance);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(ahead), /继续本场/);
+
+  // Monster hrid mismatch -> withdraws advice and clears unreliable win rate.
+  const hridMismatch = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({
+      elapsedSec: 45,
+      monsterHp: 8800,
+      battleId: "b-skew",
+      monsterHrid: "/monsters/siren",
+      roomMonsterHrid: "/monsters/shadow_archer"
+    })
+  );
+  assert.equal(hridMismatch.dataHealth, "mismatch");
+  assert.equal(ctx.getRestartAdviceState(hridMismatch), "mismatch");
+  assert.equal(hridMismatch.restart, null);
+  assert.match(hridMismatch.restartUnavailable, /不一致/);
+
+  // BattleId mismatch against latest WS battleId -> withdraws advice.
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-newer" }, now);
+  const idMismatch = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 45, monsterHp: 8800, battleId: "b-skew" })
+  );
+  assert.equal(idMismatch.dataHealth, "mismatch");
+  assert.equal(idMismatch.restart, null);
+  assert.match(idMismatch.restartUnavailable, /战斗编号/);
+
+  // Low trials (< 200) -> low-confidence, shows win rate, suppresses restart.
+  ctx.resetLiveRoomHealth();
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: {
+      monsterHrid: room.monsterHrid,
+      liveCombatBaseline: {
+        trials: 80,
+        successes: 38,
+        failedByDeath: 0,
+        failedByTimeout: 42,
+        totalSpentSeconds: 38 * 100 + 42 * 120,
+        durationSuccessComomentSeconds: 38 * (100 - (38 * 100 + 42 * 120) / 80)
+      }
+    }
+  });
+  const lowConf = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 50, monsterHp: 9000, battleId: "b-low" })
+  );
+  assert.equal(ctx.getRestartAdviceState(lowConf), "low-confidence");
+  assert.ok(Number.isFinite(lowConf.clearChance));
+  assert.match(ctx.formatLabyrinthLiveEstimateText(lowConf), /低置信/);
+
+  // Death-dominated room -> suppresses restart and labels "未计己方血量".
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: {
+      monsterHrid: room.monsterHrid,
+      liveCombatBaseline: {
+        trials: 400,
+        successes: 200,
+        failedByDeath: 160,
+        failedByTimeout: 40,
+        totalSpentSeconds: 200 * 60 + 160 * 40 + 40 * 120,
+        durationSuccessComomentSeconds: 200 * (60 - 58)
+      }
+    }
+  });
+  const deathDom = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 50, monsterHp: 9000, battleId: "b-death" })
+  );
+  assert.equal(ctx.getRestartAdviceState(deathDom), "death-dominated");
+  assert.match(ctx.formatLabyrinthLiveEstimateText(deathDom), /未计己方血量/);
+
+  // Dryad room -> normal behind-pace suppressed with "怪物会回血"; timeout-certain allowed after 2 evals >= 1s.
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: { monsterHrid: "/monsters/dryad", liveCombatBaseline: fullBaseline }
+  });
+  const dryadNormal = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({
+      elapsedSec: 50,
+      monsterHp: 8400,
+      battleId: "b-dryad",
+      monsterHrid: "/monsters/dryad",
+      roomMonsterHrid: "/monsters/dryad"
+    })
+  );
+  assert.equal(ctx.getRestartAdviceState(dryadNormal), "dryad");
+  assert.match(ctx.formatLabyrinthLiveEstimateText(dryadNormal), /怪物会回血/);
+
+  ctx.recordLiveCombatPacket(
+    { type: "new_battle", battleId: "b-dryad-hopeless", combatStartTime: new Date(now - 100000).toISOString() },
+    now - 100000
+  );
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-dryad-hopeless" }, now);
+  const dryadCertain1 = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({
+      elapsedSec: 100,
+      monsterHp: 9600,
+      battleId: "b-dryad-hopeless",
+      monsterHrid: "/monsters/dryad",
+      roomMonsterHrid: "/monsters/dryad"
+    })
+  );
+  assert.equal(ctx.getRestartAdviceState(dryadCertain1), "continue");
+  now += 1000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-dryad-hopeless" }, now);
+  const dryadCertain2 = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({
+      elapsedSec: 101,
+      monsterHp: 9600,
+      battleId: "b-dryad-hopeless",
+      monsterHrid: "/monsters/dryad",
+      roomMonsterHrid: "/monsters/dryad"
+    })
+  );
+  assert.equal(ctx.getRestartAdviceState(dryadCertain2), "restart");
+  assert.match(ctx.formatLabyrinthLiveEstimateTitle(dryadCertain2), /超时必败/);
+  assert.match(ctx.formatLabyrinthLiveEstimateTitle(dryadCertain2), /怪物会回血/);
+
+  // Missing travel timing: still computes live win rate, suppresses restart advice.
+  ctx.resetLiveRoomHealth();
+  ctx.gameTravelTiming = null;
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: { monsterHrid: room.monsterHrid, liveCombatBaseline: fullBaseline }
+  });
+  const noTiming = ctx.computeLabyrinthLiveCombatEstimate(
+    makeState({ elapsedSec: 40, monsterHp: 8800, battleId: "b-notiming" })
+  );
+  assert.ok(Number.isFinite(noTiming.clearChance));
+  assert.equal(noTiming.restart, null);
+  assert.match(noTiming.restartUnavailable, /移动耗时/);
 });

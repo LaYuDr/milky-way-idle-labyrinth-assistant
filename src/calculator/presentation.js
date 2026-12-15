@@ -24,6 +24,8 @@
         panel.prepend(action);
         action.append(button, budget);
       }
+      const restartToggle = panel.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS}`);
+      if (restartToggle) advanced.append(restartToggle);
       panel.append(advanced);
       return panel;
     };

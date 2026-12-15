@@ -212,5 +212,5 @@
     };
     return map;
   }
-  return { recommend, analyze, bestPair, plan, apply };
+  return { patterns, recommend, analyze, bestPair, plan, apply };
 });

@@ -479,16 +479,17 @@
       };
       ctx.renderRoomDistributionPanel();
 
-      const isRunStale = () =>
+      const isRunStale = (checkContext = true) =>
         ctx.destroyed ||
         options.snapshot?.isStale() ||
         runToken !== ctx.roomDistributionRunToken ||
         !ctx.roomDistributionEnabled ||
         ctx.isRoomDistributionUnsupportedDevice() ||
-        ctx.getRoomDistributionContext()?.labyrinthSignature !== context.labyrinthSignature;
+        (checkContext && ctx.getRoomDistributionContext()?.labyrinthSignature !== context.labyrinthSignature);
 
       try {
         let lastUiAt = 0;
+        const clearStatsCache = new Map();
         const syncDistributionUi = (force = false) => {
           const now = ctx.window.performance?.now?.() ?? Date.now();
           if (!force && now - lastUiAt < 80) return;
@@ -508,7 +509,7 @@
 
         const combatTasks = [];
         for (const entry of entries) {
-          if (isRunStale()) return false;
+          if (isRunStale(true)) return false;
           if (!entry.isCombat) {
             const skProfile =
               typeof ctx.extractSkillingProfile === "function"
@@ -517,13 +518,14 @@
                   })
                 : null;
             for (const roomLevel of levels) {
-              if (isRunStale()) return false;
+              if (isRunStale(false)) return false;
               const room = ctx.createAutomationRoomFromEntry(entry, roomLevel);
               try {
                 const result = ctx.computeRoomClearChance(state, initClientData, room, maxEnhancementByItem, {
                   labyrinthUpgradeLevels,
                   summaryOnly: true,
-                  profile: skProfile
+                  profile: skProfile,
+                  clearStatsCache
                 });
                 if (result && Number.isFinite(Number(result.clearChance))) {
                   chances.push(ctx.clamp01(Number(result.clearChance)));
@@ -531,7 +533,7 @@
                   failedCount += 1;
                 }
               } catch (error) {
-                if (isRunStale()) return false;
+                if (isRunStale(false)) return false;
                 failedCount += 1;
                 console.warn(`[Lab Clear Rate] distribution sample failed: ${entry.key} Lv.${roomLevel}`, error);
               }
