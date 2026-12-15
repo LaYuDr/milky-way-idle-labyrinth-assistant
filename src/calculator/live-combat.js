@@ -10,6 +10,7 @@
   const MIN_PRIOR_TRIALS = 200;
   const RESTART_ENTER_SAVING_SECONDS = 5;
   const RESTART_EXIT_SAVING_SECONDS = 2;
+  const RESTART_STAY_ONE_STEP_TOLERANCE_SECONDS = 0.75;
   const RESTART_CONFIRM_COUNT = 2;
   const RESTART_CONFIRM_SPAN_MS = 1000;
   const WILSON_MIN_FRESH_UPPER = 0.01;
@@ -766,15 +767,20 @@
       suppressedReason = "dryad_heal";
     }
 
-    const canRestartNow =
+    const canEvaluateRestart =
       !suppressedReason &&
       elapsedSeconds >= warmupSeconds &&
       remainingSeconds > 0 &&
-      inRestartRegion &&
       liveChance < calibrated.freshChance - 0.005;
+    const canRestartNow = canEvaluateRestart && inRestartRegion;
     const qualifiesRestart =
       canRestartNow && inPessimisticRestartRegion && pessimisticSaving > RESTART_ENTER_SAVING_SECONDS;
-    const staysRestart = canRestartNow && saving >= RESTART_EXIT_SAVING_SECONDS;
+    // Apply hysteresis to the one-step boundary too so a single crit does not cancel a high-saving
+    // restart advice while full-room saving remains >= 2s and waiting 2s barely beats restarting.
+    const staysRestart =
+      canEvaluateRestart &&
+      oneStepSaving >= -RESTART_STAY_ONE_STEP_TOLERANCE_SECONDS &&
+      saving >= RESTART_EXIT_SAVING_SECONDS;
 
     let decision = "continue";
     if (remainingSeconds <= 1e-6) {

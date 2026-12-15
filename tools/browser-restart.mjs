@@ -303,7 +303,7 @@ try {
     assert.match(await notice.innerText(), /实时约 \d+%｜开局 \d+%｜低置信/);
     const lowCardText = await liveCard.innerText();
     assert.match(lowCardText, /低置信/);
-    assert.match(lowCardText, /先验样本仅 80 场（<200），不触发重开/);
+    assert.match(lowCardText, /样本 80 场 \(<200\)/);
     assert.doesNotMatch(lowCardText, /建议撤离重开|不会自动操作/);
     assert.match(await liveCard.getAttribute("title"), /不会自动撤离或重新开始/);
     await assertNoOverflow(notice, "combat-low-notice");
@@ -360,8 +360,8 @@ try {
     assert.match(await notice.innerText(), /实时约 \d+%｜开局 \d+%｜怪物会回血/);
     const dryadCardText = await liveCard.innerText();
     assert.match(dryadCardText, /树精 Lv\.95/);
-    assert.match(dryadCardText, /怪物会回血，仅超时必败时提示重开/);
-    assert.doesNotMatch(dryadCardText, /建议撤离重开|不会自动操作/);
+    assert.match(dryadCardText, /怪物会回血/);
+    assert.doesNotMatch(dryadCardText, /建议撤离重开|不会自动操作|原地连点/);
     assert.match(await liveCard.getAttribute("title"), /不会自动撤离或重新开始/);
     await assertNoOverflow(notice, "combat-dryad-notice");
     await assertNoOverflow(liveCard, "combat-dryad-card");
@@ -379,9 +379,150 @@ try {
     });
     assert.equal(await notice.count(), 0);
     assert.equal(await liveCard.isHidden(), true);
+
+    // Quick-restart two-step button flow (sidebar live card + top Header button).
+    await page.evaluate(() => {
+      window.qrCalls = [];
+      const ctx = window.testApi.context;
+      ctx.gameTravelTiming = { restart: 3, retry: 1 };
+      window.progress = {
+        actionCounter: 1,
+        actionTimeMs: 10000,
+        successRate: 0.65,
+        doubleProgressChance: 0.1,
+        progressPerAction: 100,
+        targetWorkValue: 1000,
+        currentWorkValue: 0,
+        timeoutAt: new Date(Date.now() + 110000).toISOString()
+      };
+      window.qrState = {
+        characterActions: [{ id: 501, actionHrid: "/actions/labyrinth/explore" }],
+        characterSetting: { insertToFrontOnStartNow: false },
+        characterInfo: { actionQueueCap: 3 },
+        labyrinthRoomProgress: window.progress,
+        characterLabyrinth: {
+          startedAt: "run-browser-1",
+          currentFloor: 3,
+          isActive: true,
+          torchCount: 4,
+          pathData: JSON.stringify([{ x: 0, y: 0 }]),
+          roomData: [
+            [
+              {
+                roomType: ctx.LABYRINTH_SKILLING_ROOM_TYPE,
+                skillHrid: "/skills/milking",
+                recommendedLevel: 120,
+                entryCount: 1,
+                isCleared: false
+              }
+            ]
+          ]
+        }
+      };
+      ctx.getGameState = () => window.qrState;
+      ctx.getQuickRestartHandlers = () => ({
+        cancel: (id) => window.qrCalls.push(["cancel", id]),
+        start: (...args) => window.qrCalls.push(["start", args[0], args[9]])
+      });
+      ctx.refreshLiveActionRateDisplay(window.qrState);
+    });
+    const cardRestartBtn = liveCard.locator(".mwi-labyrinth-calc-live-card__restart-btn");
+    const cardCancelBtn = liveCard.locator(".mwi-labyrinth-calc-live-card__cancel-btn");
+    const headerQuickRestart = page.locator("#mwi-labyrinth-calc-quick-restart");
+    assert.equal(await cardRestartBtn.isVisible(), true);
+    assert.match(await cardRestartBtn.innerText(), /撤离重开（1\/2）/);
+    assert.equal(await cardRestartBtn.getAttribute("data-emphasis"), "primary");
+    assert.equal(await headerQuickRestart.count(), 0);
+    await assertNoOverflow(liveCard, "quick-restart-step1-card");
+    const measureCardBtn = async () => {
+      const btn = await cardRestartBtn.boundingBox();
+      const card = await liveCard.boundingBox();
+      return { relX: btn.x - card.x, relY: btn.y - card.y, width: btn.width, height: btn.height };
+    };
+    const step1CardBox = await measureCardBtn();
+
+    // Step 1 click: cancels current explore action and stays pending until server state updates.
+    await cardRestartBtn.click();
+    assert.equal(await cardRestartBtn.isDisabled(), true);
+    assert.equal(await cardRestartBtn.getAttribute("aria-busy"), "true");
+    assert.match(await cardRestartBtn.innerText(), /撤离中…/);
+    assert.deepEqual(await page.evaluate(() => window.qrCalls), [["cancel", 501]]);
+
+    // Server clears action & progress -> card stays visible at Step 2 with ZERO button shift!
+    await page.evaluate(() => {
+      window.qrState = {
+        ...window.qrState,
+        characterActions: [],
+        labyrinthRoomProgress: null
+      };
+    });
+    await page.clock.fastForward(160);
+    assert.equal(await liveCard.isVisible(), true);
+    assert.equal(await cardRestartBtn.isDisabled(), false);
+    assert.match(await cardRestartBtn.innerText(), /重新进入（2\/2）/);
+    assert.equal(await cardCancelBtn.isVisible(), true);
+    assert.equal(await headerQuickRestart.count(), 0);
+    const step2CardBox = await measureCardBtn();
+    assert.ok(
+      Math.abs(step2CardBox.relX - step1CardBox.relX) <= 1 &&
+        Math.abs(step2CardBox.relY - step1CardBox.relY) <= 1 &&
+        Math.abs(step2CardBox.width - step1CardBox.width) <= 1 &&
+        Math.abs(step2CardBox.height - step1CardBox.height) <= 1,
+      `card restart button shifted (${width}px): ${JSON.stringify({ step1CardBox, step2CardBox })}`
+    );
+    await assertNoOverflow(liveCard, "quick-restart-step2-card");
+    await page.screenshot({ path: path.join(directory, `quick-restart-step2-${width}.png`) });
+
+    // Step 2 click on the same card button: dispatches new explore action with isStartNow=true.
+    await cardRestartBtn.click();
+    assert.equal(await cardRestartBtn.isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => window.qrCalls), [
+      ["cancel", 501],
+      ["start", "/actions/labyrinth/explore", true]
+    ]);
+    // Server starts explore (3s travel): stays visible in anti-misclick reentering lock!
+    await page.evaluate(() => {
+      window.qrState = {
+        ...window.qrState,
+        characterActions: [{ id: 502, actionHrid: "/actions/labyrinth/explore" }]
+      };
+    });
+    await page.clock.fastForward(160);
+    assert.equal(await liveCard.isVisible(), true);
+    assert.equal(await cardRestartBtn.isDisabled(), true);
+    assert.match(await cardRestartBtn.innerText(), /重返房间中…/);
+    const reenterCardBox = await measureCardBtn();
+    assert.ok(
+      Math.abs(reenterCardBox.relY - step1CardBox.relY) <= 1 &&
+        Math.abs(reenterCardBox.width - step1CardBox.width) <= 1,
+      `reentering button shifted (${width}px): ${JSON.stringify({ step1CardBox, reenterCardBox })}`
+    );
+
+    // New room attempt arrives -> unlocks seamlessly back to Step 1 (1/2) at the exact same position!
+    await page.evaluate(() => {
+      window.qrState = {
+        ...window.qrState,
+        labyrinthRoomProgress: {
+          ...window.progress,
+          actionCounter: 0,
+          timeoutAt: new Date(Date.now() + 120000).toISOString()
+        }
+      };
+      window.testApi.context.refreshLiveActionRateDisplay(window.qrState);
+    });
+    assert.equal(await cardRestartBtn.isDisabled(), false);
+    assert.match(await cardRestartBtn.innerText(), /重开（1\/2）/);
+    const nextRoundCardBox = await measureCardBtn();
+    assert.ok(
+      Math.abs(nextRoundCardBox.relY - step1CardBox.relY) <= 1 &&
+        Math.abs(nextRoundCardBox.width - step1CardBox.width) <= 1,
+      `next-round button shifted (${width}px): ${JSON.stringify({ step1CardBox, nextRoundCardBox })}`
+    );
+
     await page.evaluate(() => window.testApi.destroy());
     await page.clock.fastForward(2000);
     assert.equal(await notice.count(), 0);
+    assert.equal(await headerQuickRestart.count(), 0);
     assert.deepEqual(errors, []);
     results.push({ width, passed: true });
     await page.close();

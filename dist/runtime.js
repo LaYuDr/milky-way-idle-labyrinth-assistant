@@ -8625,10 +8625,10 @@ SOFTWARE.
 #mwi-labyrinth-planner .mwi-lab-content[hidden],#mwi-labyrinth-planner[hidden]{display:none;}
 #mwi-labyrinth-planner .mwi-lab-launcher-head{display:flex;align-items:center;gap:6px;min-width:0;}
 #mwi-labyrinth-planner .mwi-lab-launcher strong{font-size:14px;font-weight:700;color:#fff;}
-#mwi-labyrinth-planner .mwi-lab-content{padding:0 10px 10px;max-height:none;overflow:visible;display:flex;flex-direction:column;gap:12px;}
-#mwi-labyrinth-planner .mwi-lab-route-section{display:flex;flex-direction:column;gap:10px;}
+#mwi-labyrinth-planner .mwi-lab-content{padding:0 10px 10px;max-height:none;overflow:visible;display:flex;flex-direction:column;gap:8px;}
+#mwi-labyrinth-planner .mwi-lab-route-section{display:flex;flex-direction:column;gap:8px;}
 #mwi-labyrinth-planner .mwi-lab-card{background:#171928;border:1px solid #30344d;border-radius:8px;padding:8px;box-sizing:border-box;}
-#mwi-labyrinth-planner .mwi-lab-route-card{display:flex;flex-direction:column;align-items:stretch;gap:7px;padding:7px 8px;}
+#mwi-labyrinth-planner .mwi-lab-route-card{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:42px;padding:7px 8px;}
 #mwi-labyrinth-planner .mwi-lab-segmented{display:flex;align-items:center;background:#24283f;border-radius:6px;padding:2px;gap:0;}
 #mwi-labyrinth-planner .mwi-lab-pill-toggle{position:relative;display:flex;align-items:center;cursor:pointer;margin:0;padding:4px 10px;line-height:16px;border-radius:4px;font-size:12px;font-weight:600;color:#9da6be;white-space:nowrap;}
 #mwi-labyrinth-planner .mwi-lab-pill-toggle input,#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer;}
@@ -8674,14 +8674,14 @@ SOFTWARE.
 #mwi-labyrinth-planner a.mwi-lab-companion-sublink{color:var(--ml-accent);text-decoration:none;font-weight:500;}
 #mwi-labyrinth-planner a.mwi-lab-companion-sublink:hover{text-decoration:underline;}
 #mwi-labyrinth-planner .mwi-lab-beacons{margin:0;padding:0;border:0;}
-#mwi-labyrinth-planner .mwi-lab-beacon-card{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:55px;}
-#mwi-labyrinth-planner .mwi-lab-beacon-info{display:flex;flex-direction:column;gap:4px;min-width:0;}
+#mwi-labyrinth-planner .mwi-lab-beacon-card{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:52px;}
+#mwi-labyrinth-planner .mwi-lab-beacon-info{display:flex;flex-direction:column;gap:3px;min-width:0;}
 #mwi-labyrinth-planner .mwi-lab-beacons header{display:flex;align-items:center;justify-content:flex-start;gap:6px;margin:0;}
 #mwi-labyrinth-planner .mwi-lab-beacons header strong{font-size:12px;font-weight:650;color:#edf0fa;}
-#mwi-labyrinth-planner .mwi-lab-beacons header small{font-size:11px;font-weight:500;color:#e9c487;background:#483c30;padding:1px 4px;border-radius:3px;line-height:1.3;}
+#mwi-labyrinth-planner .mwi-lab-beacons header small{font-size:11px;font-weight:500;color:#e9c487;background:#483c30;padding:1px 5px;border-radius:4px;line-height:1.3;}
 #mwi-labyrinth-planner .mwi-lab-beacon-info .mwi-lab-beacon-preview{font-size:12px;font-weight:650;color:#91dfcb;margin:0;line-height:1.3;}
 #mwi-labyrinth-planner .mwi-lab-beacon-actions{display:flex;align-items:center;margin:0;}
-#mwi-labyrinth-planner .mwi-lab-beacon-stepper{display:flex;align-items:center;background:#24283f;border:1px solid #383d5d;border-radius:4px;height:28px;overflow:hidden;gap:0;}
+#mwi-labyrinth-planner .mwi-lab-beacon-stepper{display:flex;align-items:center;background:#24283f;border:1px solid #383d5d;border-radius:6px;height:28px;overflow:hidden;gap:0;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper button{border:0;background:transparent;color:#cbd5e1;font-size:13px;font-weight:500;padding:0;width:22px;min-width:22px;height:26px;min-height:0;}
 #mwi-labyrinth-planner input.mwi-lab-beacon-quantity{width:26px;height:26px;border:0;background:transparent;color:#fff;font-size:13px;font-weight:700;text-align:center;padding:0;appearance:textfield;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper[data-unlocked="true"]{border-color:#e9c487;}
@@ -8696,7 +8696,7 @@ SOFTWARE.
 #mwi-labyrinth-planner .mwi-lab-calculate-action .mwi-labyrinth-calc-clear-rate-control__settings-label{display:none;}
 #mwi-labyrinth-planner .mwi-lab-calculate-action input[type="number"]{width:28px;min-height:0;height:16px;border:0;border-radius:0;background:transparent;padding:0;color:inherit;font-size:10px;font-weight:400;text-align:right;appearance:textfield;}
 #mwi-labyrinth-planner .mwi-lab-calculate-action .mwi-labyrinth-calc-clear-rate-control__settings-unit{font-size:10px;font-weight:400;line-height:16px;}
-#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__log-toggle,#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle{position:relative;display:flex;align-items:center;justify-content:center;margin:0;min-height:28px;height:28px;border-radius:6px;background:#24283f;border:1px solid transparent;color:#cbd5e1;font-size:12px;font-weight:600;padding:0 6px;}
+#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__log-toggle,#mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle{position:relative;display:flex;align-items:center;justify-content:center;margin:0;min-height:28px;height:28px;border-radius:6px;background:#24283f;border:1px solid #30344d;color:#edf0fa;font-size:12px;font-weight:600;padding:0 6px;transition:background-color .15s ease,border-color .15s ease;}
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:hover:not(:has(:disabled)){background:var(--ml-hover-active);border-color:var(--ml-field-line);}
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:active:not(:has(:disabled)){background:var(--ml-inset);}
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:has(:disabled){opacity:.55;cursor:default;}
@@ -9863,27 +9863,16 @@ SOFTWARE.
 #mwi-labyrinth-planner .mwi-lab-beacons button[data-limit="true"]{color:var(--ml-warn,#e9c487);background:var(--ml-notice-bg,#3a3340);}
 #mwi-labyrinth-planner .mwi-lab-beacons button:active:not(:disabled){background:var(--ml-hover-active,#454e68);}
 #mwi-labyrinth-planner .mwi-lab-beacons :is(button,input):focus-visible{outline:2px solid var(--ml-accent,#8cdecd);outline-offset:-2px;}
-.mwi-lab-beacon-pin{position:absolute!important;grid-area:auto!important;box-sizing:border-box!important;pointer-events:none!important;z-index:6;display:inline-flex!important;align-items:center!important;justify-content:center!important;font:800 8.5px/12px system-ui,-apple-system,sans-serif!important;background:rgba(14,34,52,.94)!important;color:#c8ecff!important;border:1px solid #67c8ff!important;border-radius:7px!important;padding:0 3px!important;min-width:18px!important;height:14px!important;text-align:center!important;white-space:nowrap!important;box-shadow:0 1px 3px rgba(0,0,0,.75)!important;transition:opacity .14s ease;}
-.mwi-lab-beacon-pin[data-center="true"]{min-width:24px!important;height:18px!important;padding:0 5px!important;border-radius:9px!important;font-size:10.5px!important;line-height:16px!important;}
-.mwi-lab-beacon-pin[data-focus="true"]{background:#67c8ff!important;color:#0b1e2e!important;border-color:#d9f3ff!important;}
-.mwi-lab-beacon-range{position:absolute!important;inset:0!important;grid-area:auto!important;box-sizing:border-box!important;border-radius:inherit;pointer-events:none!important;z-index:1;background:rgba(82,178,236,.16);border:0 solid rgba(103,200,255,.72);transition:background-color .14s ease,border-color .14s ease,opacity .14s ease;}
-.mwi-lab-beacon-range[data-active="true"]{background:rgba(82,178,236,.28);border-color:#9be0ff;}
-.mwi-lab-beacon-range[data-contour~="t"]{border-top-width:1.5px;}
-.mwi-lab-beacon-range[data-contour~="r"]{border-right-width:1.5px;}
-.mwi-lab-beacon-range[data-contour~="b"]{border-bottom-width:1.5px;}
-.mwi-lab-beacon-range[data-contour~="l"]{border-left-width:1.5px;}
-[data-mwi-lab-beacon-center]::before{content:"";position:absolute;inset:3px;z-index:5;pointer-events:none;background:linear-gradient(#67c8ff,#67c8ff) left top/6px 1.5px no-repeat,linear-gradient(#67c8ff,#67c8ff) left top/1.5px 6px no-repeat,linear-gradient(#67c8ff,#67c8ff) right top/6px 1.5px no-repeat,linear-gradient(#67c8ff,#67c8ff) right top/1.5px 6px no-repeat,linear-gradient(#67c8ff,#67c8ff) left bottom/6px 1.5px no-repeat,linear-gradient(#67c8ff,#67c8ff) left bottom/1.5px 6px no-repeat,linear-gradient(#67c8ff,#67c8ff) right bottom/6px 1.5px no-repeat,linear-gradient(#67c8ff,#67c8ff) right bottom/1.5px 6px no-repeat;opacity:.9;transition:opacity .14s ease;}
-[data-mwi-lab-beacon-center="active"]::before{inset:2px;filter:drop-shadow(0 0 3px rgba(103,200,255,.85));}
+.mwi-lab-beacon-pin{position:absolute!important;box-sizing:border-box!important;pointer-events:none!important;z-index:2;font:600 10px/16px system-ui!important;background:#c5d6e9!important;color:#243448!important;border:0!important;border-radius:50%!important;padding:0!important;width:16px!important;height:16px!important;text-align:center}.mwi-lab-beacon-range{display:none!important;pointer-events:none!important;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper{display:flex;align-items:center;border:1px solid var(--ml-line,#44485c);border-radius:4px;overflow:hidden;gap:3px;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper button{border:0;border-radius:0;min-width:28px;}
 #mwi-labyrinth-planner .mwi-lab-beacon-quantity{width:44px;min-width:0;padding:4px 0;background:transparent;color:inherit;border:0;text-align:center;font:inherit;appearance:textfield;}
 #mwi-labyrinth-planner .mwi-lab-beacon-quantity::-webkit-inner-spin-button{appearance:none;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper span{font-size:11px;color:#b8bfd0;margin-right:3px;}
 #mwi-labyrinth-planner .mwi-lab-beacon-error{color:#efacb2;}
-#mwi-labyrinth-beacon-hover{position:absolute!important;box-sizing:border-box!important;z-index:10;pointer-events:none!important;margin:0!important;padding:0 5px!important;min-width:26px!important;height:17px!important;grid-area:auto!important;justify-self:start!important;align-self:start!important;border:0!important;border-radius:4px!important;background:#cbe8ff!important;color:#10253a!important;font:800 11px/17px system-ui,-apple-system,sans-serif!important;text-align:center!important;white-space:nowrap!important;box-shadow:0 1px 4px rgba(0,0,0,.65)!important;}
-#mwi-labyrinth-beacon-hover[data-center="true"]{min-width:32px!important;height:20px!important;font-size:12px!important;line-height:20px!important;}
-#mwi-labyrinth-beacon-hover[data-zero="true"]{background:#3a4054!important;color:#aeb6cc!important;}
-#mwi-labyrinth-beacon-hover[hidden]{display:none!important;}
+#mwi-labyrinth-beacon-hover{position:absolute!important;box-sizing:border-box!important;z-index:3;pointer-events:none!important;margin:0!important;padding:0!important;width:32px!important;min-width:32px!important;max-width:32px!important;height:20px!important;min-height:20px!important;max-height:20px!important;grid-area:auto!important;justify-self:start!important;align-self:start!important;border:0!important;border-radius:4px!important;background:#c5d8e9!important;color:#23364a!important;font:650 12px/20px system-ui!important;text-align:center!important;white-space:nowrap!important;}#mwi-labyrinth-beacon-hover[hidden]{display:none!important;}
+[data-mwi-lab-beacon-fill]{background-color:#486b7d!important;}
+[data-mwi-lab-beacon-fill="active"]{background-color:#587e91!important;}
 
 `;
   function create(document, reposition, options = {}) {
@@ -10079,16 +10068,6 @@ SOFTWARE.
       clearRanges();
       clearPins();
     }
-    function contourSides(id, size, litSet) {
-      const x = id % size,
-        y = Math.floor(id / size),
-        sides = [];
-      if (y === 0 || !litSet.has(id - size)) sides.push("t");
-      if (x === size - 1 || !litSet.has(id + 1)) sides.push("r");
-      if (y === size - 1 || !litSet.has(id + size)) sides.push("b");
-      if (x === 0 || !litSet.has(id - 1)) sides.push("l");
-      return sides.join(" ");
-    }
     function highlight(index = null) {
       activePoint = index;
       const desired = new Map();
@@ -10106,10 +10085,6 @@ SOFTWARE.
           }
         });
       }
-      const litSet = new Set(desired.keys());
-      const activeSet =
-        index === null ? litSet : new Set([...desired.entries()].filter(([, m]) => m === "active").map(([t]) => t));
-      const size = map?.size || 8;
       for (const [id, entry] of rangeMap.entries()) {
         const nextCell = map?.nodes[id];
         if (!desired.has(id) || entry.cell !== nextCell || !entry.range.isConnected) {
@@ -10122,7 +10097,6 @@ SOFTWARE.
       for (const [target, mode] of desired.entries()) {
         const cell = map.nodes[target];
         if (!cell?.isConnected) continue;
-        const contour = contourSides(target, size, mode === "active" ? activeSet : litSet);
         const existing = rangeMap.get(target);
         if (existing && existing.cell === cell && existing.range.isConnected) {
           if (existing.mode !== mode) {
@@ -10132,30 +10106,15 @@ SOFTWARE.
           } else if (cell.getAttribute("data-mwi-lab-beacon-fill") !== mode) {
             cell.setAttribute("data-mwi-lab-beacon-fill", mode);
           }
-          if (existing.contour !== contour) {
-            existing.contour = contour;
-            existing.range.setAttribute("data-contour", contour);
-          }
           continue;
         }
         const range = el("span", "mwi-lab-beacon-range");
         range.dataset.active = String(mode === "active");
-        range.setAttribute("data-contour", contour);
         range.setAttribute("aria-hidden", "true");
-        // Translucent L1 illumination wash + outer cluster contour; preserves fog vs visible contrast.
+        // Paint the cell background directly without drawing a layer over native labels or icons.
         cell.setAttribute("data-mwi-lab-beacon-fill", mode);
         cell.append(range);
-        rangeMap.set(target, { range, cell, mode, contour });
-      }
-      // Keep beacon center reticle focus state in sync with hovered row / next-action focus.
-      if (currentPlan && map) {
-        currentPlan.points.forEach((point, i) => {
-          const entry = pinMap.get(point.id);
-          if (!entry?.cell?.isConnected) return;
-          const isFocus = i === index || point.id === nextFocusBeaconId;
-          entry.cell.setAttribute("data-mwi-lab-beacon-center", isFocus ? "active" : "true");
-          if (entry.marker) entry.marker.dataset.focus = String(isFocus);
-        });
+        rangeMap.set(target, { range, cell, mode });
       }
     }
     function measurePinPlacement(id, dot = false) {
@@ -10170,7 +10129,9 @@ SOFTWARE.
         localHeight = cell.clientHeight;
       const originX = rect.left + cell.clientLeft * scaleX,
         originY = rect.top + cell.clientTop * scaleY;
-      // Never cover native levels, icons, queue numbers, progress, win-rate dock, or route chips.
+      const width = dot ? 4 : 16,
+        height = dot ? 4 : 16;
+      // Never cover native levels, icons, queue numbers, progress or other assistants.
       const occupied = [...cell.querySelectorAll("*")]
         .filter((n) => !isBeaconOverlayNode(n) && (n.childElementCount === 0 || n.matches("svg,img,canvas")))
         .map((n) => n.getBoundingClientRect())
@@ -10181,19 +10142,13 @@ SOFTWARE.
           top: (r.top - originY) / scaleY,
           bottom: (r.bottom - originY) / scaleY
         }));
-      const emptyCell = occupied.length === 0;
-      const width = dot ? 4 : emptyCell ? 24 : 18,
-        height = dot ? 4 : emptyCell ? 18 : 14;
-      const slots = emptyCell
-        ? [[(localWidth - width) / 2, (localHeight - height) / 2]]
-        : [
-            [2, Math.max(14, Math.round((localHeight - height) / 2))],
-            [2, Math.max(2, localHeight - height - 15)],
-            [localWidth - width - 2, Math.round((localHeight - height) / 2)],
-            [2, localHeight - height - 2],
-            [localWidth - width - 2, localHeight - height - 2],
-            [localWidth - width - 2, 2]
-          ];
+      const slots = [
+        [localWidth - width - 2, localHeight - height - 2],
+        [2, localHeight - height - 2],
+        [localWidth - width - 2, 2],
+        [localWidth - width - 2, localHeight / 2 - height / 2],
+        [2, localHeight / 2 - height / 2]
+      ];
       const slot = slots.find(
         ([x, y]) =>
           x >= 0 &&
@@ -10202,22 +10157,20 @@ SOFTWARE.
           y + height <= localHeight &&
           !occupied.some((r) => x < r.right + 1 && x + width > r.left - 1 && y < r.bottom + 1 && y + height > r.top - 1)
       );
-      return slot ? { cell, slot, emptyCell } : null;
+      return slot ? { cell, slot } : null;
     }
     function applyPinPlacement(id, label, placement, existingMarker = null, dot = false) {
       if (!placement) {
         existingMarker?.remove();
         return null;
       }
-      const { cell, slot, emptyCell } = placement;
+      const { cell, slot } = placement;
       const marker =
         existingMarker && existingMarker.parentElement === cell
           ? existingMarker
           : el("span", dot ? "mwi-lab-beacon-best" : "mwi-lab-beacon-pin", label);
       marker.id = `mwi-labyrinth-beacon-${dot ? "best" : "pin"}-${id}`;
       marker.setAttribute("aria-hidden", "true");
-      marker.dataset.center = String(emptyCell && !dot);
-      marker.dataset.focus = String(id === nextFocusBeaconId);
       if (marker.textContent !== label) marker.textContent = label;
       marker.style.left = `${slot[0]}px`;
       marker.style.top = `${slot[1]}px`;
@@ -10228,7 +10181,7 @@ SOFTWARE.
     function syncPins(points, forceLayout = false) {
       const gridZoom = map?.grid?.style?.zoom || "";
       const zoomChanged = gridZoom !== lastPinZoom;
-      const desired = new Map(points.map((point, i) => [point.id, `✦${i + 1}`]));
+      const desired = new Map(points.map((point, i) => [point.id, String(i + 1)]));
       for (const [id, entry] of pinMap.entries()) {
         const nextCell = map?.nodes[id];
         if (!desired.has(id) || entry.cell !== nextCell || (entry.marker && !entry.marker.isConnected)) {
@@ -10244,7 +10197,6 @@ SOFTWARE.
         if (!cell?.isConnected) continue;
         const siblingCount = nonBeaconChildCount(cell);
         const existing = pinMap.get(id);
-        const isFocus = id === nextFocusBeaconId;
         if (
           existing &&
           !forceLayout &&
@@ -10253,28 +10205,22 @@ SOFTWARE.
           existing.siblingCount === siblingCount &&
           (!existing.marker || existing.marker.isConnected)
         ) {
-          unchanged.push({ existing, cell, label, isFocus });
+          unchanged.push({ existing, label });
         } else {
-          toMeasure.push({ id, cell, label, existing, isFocus, siblingCount });
+          toMeasure.push({ id, cell, label, existing, siblingCount });
         }
       }
-      // Phase 1: Batch geometry reads before any pin DOM writes.
       for (const item of toMeasure) {
         item.placement = measurePinPlacement(item.id, false);
       }
-      // Phase 2: Batch DOM writes for unchanged and newly measured pins.
-      for (const { existing, cell, label, isFocus } of unchanged) {
+      for (const { existing, label } of unchanged) {
         if (existing.marker && existing.label !== label) {
           existing.marker.textContent = label;
         }
-        if (existing.marker) existing.marker.dataset.focus = String(isFocus);
-        cell.setAttribute("data-mwi-lab-beacon-center", isFocus ? "active" : "true");
         existing.label = label;
       }
-      for (const { id, cell, label, existing, isFocus, siblingCount, placement } of toMeasure) {
+      for (const { id, cell, label, existing, siblingCount, placement } of toMeasure) {
         const marker = applyPinPlacement(id, label, placement, existing?.marker || null, false);
-        if (marker) cell.setAttribute("data-mwi-lab-beacon-center", isFocus ? "active" : "true");
-        else cell.removeAttribute("data-mwi-lab-beacon-center");
         pinMap.set(id, { marker, cell, label, siblingCount });
       }
       lastPinZoom = gridZoom;
@@ -10300,7 +10246,6 @@ SOFTWARE.
       ) {
         if (hoverState.placed && hoverState.count !== count) {
           hoverPreview.textContent = `+${count}`;
-          hoverPreview.dataset.zero = String(count === 0);
           hoverPreview.setAttribute("aria-label", `本次可新揭示 ${count} 格`);
           hoverState.count = count;
         }
@@ -10328,26 +10273,21 @@ SOFTWARE.
       }
       for (const n of cell.querySelectorAll("svg,img,canvas,progress,[role=progressbar]"))
         occupied.push(n.getBoundingClientRect());
-      const emptyCell = occupied.filter((r) => r.width && r.height).length === 0;
       hoverPreview.textContent = `+${count}`;
-      hoverPreview.dataset.zero = String(count === 0);
-      hoverPreview.dataset.center = String(emptyCell);
       hoverPreview.setAttribute("aria-label", `本次可新揭示 ${count} 格`);
       hoverPreview.hidden = false;
       cell.append(hoverPreview);
       const width = hoverPreview.offsetWidth,
         height = hoverPreview.offsetHeight;
-      const right = cell.clientWidth - width - 2,
-        bottom = cell.clientHeight - height - 2;
-      const slots = emptyCell
-        ? [[(cell.clientWidth - width) / 2, (cell.clientHeight - height) / 2]]
-        : [
-            [right, 2],
-            [right, (cell.clientHeight - height) / 2],
-            [right, bottom],
-            [2, bottom],
-            [2, 2]
-          ];
+      const right = cell.clientWidth - width - 3,
+        bottom = cell.clientHeight - height - 3;
+      const slots = [
+        [right, 3],
+        [right, (cell.clientHeight - height) / 2],
+        [right, bottom],
+        [3, bottom],
+        [3, 3]
+      ];
       const slot = slots.find(
         ([x, y]) =>
           x >= 0 &&
@@ -11287,49 +11227,16 @@ SOFTWARE.
 #mwi-labyrinth-planner input { accent-color:#91d8e4; }
 #mwi-labyrinth-planner :focus-visible { outline:2px solid #9bdfe9; outline-offset:2px; }
 [data-mwi-lab-grid="true"] { position:relative!important; }
-.mwi-lab-path-svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; transition:opacity .16s ease; }
-[data-mwi-lab-native-yield="true"] :is(.mwi-lab-route, .mwi-lab-path-svg, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, .mwi-lab-entered-tick) { opacity:.22!important; }
-[data-mwi-lab-native-yield="true"] [data-mwi-lab-beacon-center]::before { opacity:.22!important; }
-.mwi-lab-route { position:absolute; inset:1px; grid-area:auto; color:#6de2d6; border-radius:3px; border:1.5px dashed rgba(109,226,214,.85); pointer-events:none; z-index:4; box-sizing:border-box; transition:opacity .14s ease; }
-.mwi-lab-route[data-known="true"] { border-style:solid; border-color:currentColor; box-shadow:inset 0 0 6px rgba(109,226,214,.10); }
-.mwi-lab-route[data-batch-later="true"] { opacity:.68; }
-.mwi-lab-route[data-treasure="true"] { color:#f2c96d; border-color:#f2c96d; box-shadow:inset 0 0 8px rgba(242,201,109,.14); }
-.mwi-lab-route[data-treasure="true"][data-known="false"] { border-style:dashed; box-shadow:none; }
-.mwi-lab-route[data-force="true"] { color:#ff9e4f; border-style:solid; border-color:#ff9e4f; background:repeating-linear-gradient(-45deg,rgba(255,158,79,.15) 0 3px,rgba(255,158,79,.03) 3px 6px); box-shadow:inset 0 0 8px rgba(255,158,79,.14); }
-.mwi-lab-route[data-force-ref="true"] { color:#f47a7a; border-style:dashed; border-color:#f47a7a; background:repeating-linear-gradient(-45deg,rgba(244,122,122,.14) 0 3px,transparent 3px 6px); box-shadow:none; }
-.mwi-lab-route[data-grind="true"] { color:#e8b85a; border-style:solid; border-color:#e8b85a; box-shadow:inset 2px 0 0 rgba(239,75,75,.7); }
-.mwi-lab-route[data-next-focus="true"] { border-width:2px; box-shadow:0 0 0 1px rgba(67,196,173,.45),inset 0 0 10px rgba(109,226,214,.24); animation:mwiLabNextPulse 2.2s ease-in-out infinite; }
-.mwi-lab-route[data-force="true"][data-next-focus="true"] { box-shadow:0 0 0 1px rgba(255,158,79,.5),inset 0 0 10px rgba(255,158,79,.26); }
-@keyframes mwiLabNextPulse { 0%,100%{filter:brightness(1);} 50%{filter:brightness(1.26);} }
-@media (prefers-reduced-motion: reduce) { .mwi-lab-route[data-next-focus="true"] { animation:none; } }
-.mwi-lab-route b { position:absolute; left:0; top:0; z-index:6; min-width:13px; height:13px; padding:0 2.5px; box-sizing:border-box; border:1px solid currentColor; border-radius:3px; background:#131624; color:inherit; font:800 9px/11px system-ui,-apple-system,sans-serif; text-align:center; white-space:nowrap; box-shadow:0 1px 2px rgba(0,0,0,.65); }
-.mwi-lab-route b[data-center="true"] { min-width:20px; height:20px; padding:0 5px; border-radius:10px; font-size:12px; line-height:18px; }
-.mwi-lab-route[data-next-focus="true"] b { background:#6de2d6; color:#0e1d1c; border-color:#b7f6ef; }
-.mwi-lab-route[data-force="true"] b { background:#331f10; color:#ffd09e; border-color:#ff9e4f; border-radius:2px 5px 2px 5px; padding:0 2px; font-size:8.5px; }
-.mwi-lab-route[data-force="true"][data-next-focus="true"] b { background:#ff9e4f; color:#1f1206; border-color:#ffd3a3; }
-.mwi-lab-route[data-force-ref="true"] b { background:#2f1418; color:#ffb0b0; border-color:#f47a7a; border-style:dashed; border-radius:2px 5px 2px 5px; }
-.mwi-lab-route[data-treasure="true"] b { background:#2b2312; color:#f2c96d; border-color:#f2c96d; }
-.mwi-lab-route[data-treasure="true"][data-strategy="gain"] b { background:#f2c96d; color:#1e1608; }
-.mwi-lab-route b[hidden] { display:none; }
-.mwi-lab-route[data-overflow="true"]::after { content:""; position:absolute; top:1px; right:1px; width:5px; height:5px; border-radius:50%; background:currentColor; }
-.mwi-lab-entered-tick { position:absolute; left:1px; top:16px; grid-area:auto; width:2.5px; height:12px; border-radius:2px; z-index:5; pointer-events:none; background:rgba(215,224,245,.82); transition:opacity .14s ease; }
-.mwi-lab-entered-tick[data-failed="true"] { background:#ff7a8a; box-shadow:0 0 4px rgba(255,122,138,.5); }
-[data-mwi-lab-beacon-center] > .mwi-lab-entered-tick { display:none; }
+.mwi-lab-route { position:absolute; left:3px; right:3px; bottom:2px; height:14px; border:0; border-bottom:3px dashed #91d8e4; pointer-events:none; z-index:2; box-sizing:border-box; }
+.mwi-lab-route[data-known="true"] { border-bottom-style:solid; }
+.mwi-lab-route b { position:absolute; right:0; bottom:1px; padding:0 2px; color:#91d8e4; background:#161722; font:700 10px/11px sans-serif; }
+.mwi-lab-route[data-treasure="true"] { border-color:#efc778; }
+.mwi-lab-route[data-treasure="true"] b { color:#efc778; }
+.mwi-lab-route[data-force="true"] { border-color:#ffad66; border-bottom-style:double; border-bottom-width:4px; }
+.mwi-lab-route[data-force="true"] b { color:#ffad66; }
 #mwi-labyrinth-planner .mwi-lab-beacon-advice { color:#efc778; }
-#mwi-labyrinth-planner .mwi-lab-route-card{flex-direction:column;align-items:stretch;gap:7px;}
-#mwi-labyrinth-planner .mwi-lab-route-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;}
-#mwi-labyrinth-planner .mwi-lab-strategy-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;}
-#mwi-labyrinth-planner .mwi-lab-strategy-label{font-size:12px;color:#9da6be;white-space:nowrap;}
-#mwi-labyrinth-planner .mwi-lab-strategy-group{display:flex;align-items:center;background:#24283f;border-radius:6px;padding:2px;gap:2px;flex:1 1 auto;min-width:0;}
-#mwi-labyrinth-planner .mwi-lab-strategy-btn{flex:1 1 0;min-width:0;min-height:24px;height:24px;padding:0 4px;border:0;border-radius:4px;background:transparent;color:#9da6be;font-size:12px;font-weight:600;line-height:24px;white-space:nowrap;}
-#mwi-labyrinth-planner .mwi-lab-strategy-btn:hover:not(:disabled){background:#343b55;color:#edf0fa;border:0;}
-#mwi-labyrinth-planner .mwi-lab-strategy-btn[aria-checked="true"]{background:#43c4ad;color:#10201f;}
-#mwi-labyrinth-planner .mwi-lab-strategy-btn[data-strategy="off"][aria-checked="true"]{background:#3a415d;color:#edf0fa;}
-#mwi-labyrinth-planner .mwi-lab-gain-suggest{margin:0;padding:4px 7px;border-radius:5px;background:rgba(233,196,135,.12);border:1px solid rgba(233,196,135,.35);color:#e9c487;font-size:11px;line-height:1.35;}
-#mwi-labyrinth-planner .mwi-lab-next-action{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:rgba(67,196,173,.12);border:1px solid rgba(67,196,173,.3);font-size:12px;}
-#mwi-labyrinth-planner .mwi-lab-next-action strong{font-size:12px;font-weight:700;color:#91dfcb;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-#mwi-labyrinth-planner .mwi-lab-next-gain{flex:0 0 auto;padding:1px 6px;border-radius:4px;background:rgba(67,196,173,.2);color:#91dfcb;font-size:11px;font-weight:700;line-height:1.4;}
 `;
+  const GAIN_ROUTE_UI_ENABLED = false;
 
   function fallbackMigrate(rawV2, rawV1) {
     const parse = (raw) => {
@@ -11458,7 +11365,8 @@ SOFTWARE.
     const floorLabel = document.createElement("label"),
       floorInput = document.createElement("input"),
       floorHelp = document.createElement("p"),
-      displayError = document.createElement("p");
+      displayError = document.createElement("p"),
+      floorButton = document.createElement("button");
     floorLabel.className = "mwi-lab-floor-setting";
     floorInput.type = "number";
     floorInput.min = "1";
@@ -11468,67 +11376,22 @@ SOFTWARE.
     floorHelp.id = "mwi-labyrinth-route-floor-help";
     floorHelp.className = "mwi-lab-muted";
     floorInput.setAttribute("aria-describedby", floorHelp.id);
-    floorLabel.append("速通至第", floorInput, "层");
+    floorLabel.append("速通", floorInput, "层");
     floorInput.setAttribute("aria-label", "快速通过至第几层");
     displayError.className = "mwi-lab-display-error";
     displayError.setAttribute("role", "status");
     displayError.hidden = true;
+    floorButton.type = "button";
+    floorButton.className = "mwi-lab-floor-toggle";
+    floorButton.textContent = "本层";
 
-    const topRow = document.createElement("div");
-    topRow.className = "mwi-lab-route-row";
-    topRow.append(toggleLabel, floorLabel);
-
-    // Three-way per-floor strategy selector (replaces old "本层" toggle and "深层规划" button).
-    const strategyRow = document.createElement("div");
-    strategyRow.className = "mwi-lab-strategy-row";
-    const strategyLabel = document.createElement("span");
-    strategyLabel.className = "mwi-lab-strategy-label";
-    strategyLabel.textContent = "本层策略";
-    const strategyGroup = document.createElement("div");
-    strategyGroup.className = "mwi-lab-strategy-group";
-    strategyGroup.setAttribute("role", "radiogroup");
-    strategyGroup.setAttribute("aria-label", "本层策略");
-
-    const strategyButtons = new Map();
-    for (const [value, text] of [
-      ["off", "隐藏"],
-      ["speed", "速通"],
-      ["gain", "收益"]
-    ]) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mwi-lab-strategy-btn";
-      btn.dataset.strategy = value;
-      btn.textContent = text;
-      btn.setAttribute("role", "radio");
-      btn.setAttribute("aria-checked", "false");
-      strategyGroup.append(btn);
-      strategyButtons.set(value, btn);
-    }
-    strategyRow.append(strategyLabel, strategyGroup);
+    const routeSegment = document.createElement("div");
+    routeSegment.className = "mwi-lab-segmented";
+    routeSegment.append(toggleLabel, floorButton);
 
     const routeCard = document.createElement("div");
     routeCard.className = "mwi-lab-card mwi-lab-route-card";
-    routeCard.append(topRow, strategyRow);
-
-    const suggestBox = document.createElement("p");
-    suggestBox.className = "mwi-lab-gain-suggest";
-    suggestBox.setAttribute("role", "status");
-    suggestBox.hidden = true;
-    suggestBox.textContent = "建议：本层可能需要收益规划";
-
-    const nextBox = document.createElement("div");
-    nextBox.className = "mwi-lab-next-action";
-    nextBox.hidden = true;
-    const nextTitle = document.createElement("strong");
-    const nextGain = document.createElement("span");
-    nextGain.className = "mwi-lab-next-gain";
-    nextGain.hidden = true;
-    nextBox.append(nextTitle, nextGain);
-    // Numbers that found no free spot inside their room are listed here instead.
-    const hiddenOrderBox = document.createElement("p");
-    hiddenOrderBox.className = "mwi-lab-muted mwi-lab-route-hidden-order";
-    hiddenOrderBox.hidden = true;
+    routeCard.append(routeSegment, floorLabel);
 
     const note = document.createElement("p");
     note.className = "mwi-lab-muted mwi-lab-route-notice";
@@ -11540,7 +11403,7 @@ SOFTWARE.
       calculationSlot = document.createElement("div"),
       launcherTitle = document.createElement("strong");
     routeSection.className = "mwi-lab-route-section";
-    routeSection.append(routeCard, floorHelp, displayError, suggestBox, nextBox, hiddenOrderBox, note);
+    routeSection.append(routeCard, floorHelp, displayError, note);
 
     const zoomKey = "mwi-labyrinth:map-zoom:v1";
     let zoomPercent = 100,
@@ -11619,7 +11482,6 @@ SOFTWARE.
       lastState = null,
       lastCalculator = null,
       activeGainPlan = null,
-      gainStatus = null,
       anchor,
       layoutHost = null,
       frame = null;
@@ -11632,21 +11494,21 @@ SOFTWARE.
       }
     });
 
-    const deepView = root.MwiLabyrinthDeepPlannerView
-      ? root.MwiLabyrinthDeepPlannerView.create(document, {
-          onLayoutChange: schedulePosition,
-          getMaxBeacons: () => beaconView.getPlannedQuantity?.(),
-          onPlan(plan, status = null) {
-            activeGainPlan = plan;
-            gainStatus = status;
-            if (effectiveStrategy() === "gain") {
-              beaconView.setGainBeacon?.(plan?.beacon || null);
-              draw();
-              position();
+    const deepView =
+      GAIN_ROUTE_UI_ENABLED && root.MwiLabyrinthDeepPlannerView
+        ? root.MwiLabyrinthDeepPlannerView.create(document, {
+            onLayoutChange: schedulePosition,
+            getMaxBeacons: () => beaconView.getPlannedQuantity?.(),
+            onPlan(plan) {
+              activeGainPlan = plan;
+              if (effectiveStrategy() === "gain") {
+                beaconView.setGainBeacon?.(plan?.beacon || null);
+                draw();
+                position();
+              }
             }
-          }
-        })
-      : null;
+          })
+        : null;
 
     if (deepView) {
       routeSection.append(deepView.element);
@@ -11803,220 +11665,7 @@ SOFTWARE.
 
     function clear() {
       document.querySelectorAll(".mwi-lab-route, .mwi-lab-path-svg").forEach((e) => e.remove());
-      hiddenOrderBox.hidden = true;
       beaconView.setNextFocus?.(null);
-    }
-    function clearEnteredTicks() {
-      document.querySelectorAll(".mwi-lab-entered-tick").forEach((e) => e.remove());
-    }
-    function clearGridAttrs() {
-      document.querySelectorAll("[data-mwi-lab-grid],[data-mwi-lab-native-yield]").forEach((g) => {
-        g.removeAttribute("data-mwi-lab-grid");
-        g.removeAttribute("data-mwi-lab-native-yield");
-      });
-    }
-    function syncGridState(map) {
-      if (!map?.grid) return;
-      map.grid.setAttribute("data-mwi-lab-grid", "true");
-      if (map.beaconMode || map.shroudMode) map.grid.setAttribute("data-mwi-lab-native-yield", "true");
-      else map.grid.removeAttribute("data-mwi-lab-native-yield");
-    }
-    function syncEnteredTicks(map) {
-      if (!map?.nodes || !map?.cells) {
-        clearEnteredTicks();
-        return;
-      }
-      const activeNodes = new Set(map.nodes);
-      for (const stale of document.querySelectorAll(".mwi-lab-entered-tick")) {
-        if (!activeNodes.has(stale.parentElement)) stale.remove();
-      }
-      for (let id = 0; id < map.cells.length; id++) {
-        const cell = map.cells[id],
-          node = map.nodes[id];
-        if (!node?.isConnected) continue;
-        const existing = [...node.children].find((c) => c.classList?.contains("mwi-lab-entered-tick"));
-        const want = Boolean(cell && !cell.visited && cell.revealed && cell.entered);
-        if (!want) {
-          existing?.remove();
-          continue;
-        }
-        const failed = String(Boolean(cell.failed));
-        if (existing) {
-          if ((existing.dataset.failed || "false") !== failed) existing.dataset.failed = failed;
-          continue;
-        }
-        const tick = document.createElement("span");
-        tick.className = "mwi-lab-entered-tick";
-        tick.setAttribute("aria-hidden", "true");
-        tick.dataset.failed = failed;
-        node.append(tick);
-      }
-    }
-
-    const routeLayoutKeys = new WeakMap();
-    function isNonBlockingOverlay(node) {
-      return (
-        Boolean(node.closest?.(".mwi-lab-route")) ||
-        node.classList?.contains("mwi-lab-beacon-range") ||
-        node.classList?.contains("mwi-lab-entered-tick")
-      );
-    }
-    // Leaf content (level, icon, win-rate badge, native labels, beacon pins) the chip must not cover.
-    function routeLayoutKey(cell) {
-      let leaves = 0,
-        text = 0;
-      for (const n of cell.querySelectorAll("*"))
-        if (!isNonBlockingOverlay(n) && n.childElementCount === 0) {
-          leaves++;
-          text += n.textContent.length;
-        }
-      const centerFlag = cell.hasAttribute("data-mwi-lab-beacon-center") ? "1" : "0";
-      return `${leaves}|${text}|${centerFlag}|${cell.offsetWidth}|${lastMap?.grid?.style?.zoom || ""}`;
-    }
-    // Batch DOM reads before writes across all route chips to avoid per-chip layout thrashing.
-    function layoutRouteChips(force = false) {
-      const markers = [...document.querySelectorAll(".mwi-lab-route")];
-      const work = [];
-      const placedByMarker = new Map();
-
-      // Phase 0: Check keys (read) and collect markers requiring layout.
-      for (const marker of markers) {
-        const cell = marker.parentElement;
-        const chip = marker.firstElementChild;
-        if (!cell || !chip) {
-          placedByMarker.set(marker, true);
-          continue;
-        }
-        const key = routeLayoutKey(cell);
-        if (!force && routeLayoutKeys.get(marker) === key) {
-          placedByMarker.set(marker, marker.dataset.overflow !== "true");
-          continue;
-        }
-        routeLayoutKeys.set(marker, key);
-        const hiddenByQueue = !chip.textContent || Boolean(cell.querySelector('[class*="LabyrinthPanel_queueNumber"]'));
-        work.push({ marker, cell, chip, hiddenByQueue });
-      }
-
-      // Phase 1: Batch prep writes (reset overflow/center/hidden).
-      const active = [];
-      for (const item of work) {
-        item.marker.dataset.overflow = "false";
-        delete item.chip.dataset.center;
-        item.chip.hidden = item.hiddenByQueue;
-        if (item.hiddenByQueue) {
-          placedByMarker.set(item.marker, true);
-        } else {
-          active.push(item);
-        }
-      }
-
-      // Phase 2: Batch geometry reads for cells & occupied elements.
-      const measurable = [];
-      for (const item of active) {
-        const { cell } = item;
-        const rect = cell.getBoundingClientRect();
-        const ow = cell.offsetWidth;
-        const oh = cell.offsetHeight;
-        if (!rect.width || !rect.height || !ow || !oh) {
-          placedByMarker.set(item.marker, true);
-          continue;
-        }
-        const sx = rect.width / ow,
-          sy = rect.height / oh,
-          ox = rect.left + cell.clientLeft * sx,
-          oy = rect.top + cell.clientTop * sy,
-          W = cell.clientWidth,
-          H = cell.clientHeight;
-        const occupied = [...cell.querySelectorAll("*")]
-          .filter((n) => !isNonBlockingOverlay(n) && (n.childElementCount === 0 || n.matches("svg,img,canvas")))
-          .map((n) => {
-            const r = n.getBoundingClientRect();
-            if (!r.width || !r.height) return null;
-            const isIcon = n.matches("svg,img,canvas") || Boolean(n.closest?.('[class*="LabyrinthPanel_roomIcon"]'));
-            const pad = isIcon && W <= 56 ? Math.min(4.5, (r.width / sx) * 0.24) : 0;
-            return {
-              isIcon,
-              left: (r.left - ox) / sx + pad,
-              right: (r.right - ox) / sx - pad,
-              top: (r.top - oy) / sy + pad,
-              bottom: (r.bottom - oy) / sy - pad
-            };
-          })
-          .filter((r) => r && r.right > r.left && r.bottom > r.top);
-        const canCenter = !occupied.length && !cell.hasAttribute("data-mwi-lab-beacon-center");
-        item.W = W;
-        item.H = H;
-        item.occupied = occupied;
-        item.canCenter = canCenter;
-        measurable.push(item);
-      }
-
-      // Phase 3: Batch data-center writes before reading chip sizes.
-      for (const item of measurable) {
-        if (item.canCenter) item.chip.dataset.center = "true";
-      }
-
-      // Phase 4: Batch chip dimension reads.
-      for (const item of measurable) {
-        item.cw = item.chip.offsetWidth;
-        item.ch = item.chip.offsetHeight;
-      }
-
-      // Phase 5: Pure slot calculation & batched position/overflow writes.
-      const inset = 1; // .mwi-lab-route sits 1px inside the cell.
-      const m = 2;
-      for (const item of measurable) {
-        const { W, H, cw, ch, occupied, canCenter, chip, marker } = item;
-        // Deterministic TR -> MR single-axis priority before other fallback slots.
-        const slots = canCenter
-          ? [[(W - cw) / 2, (H - ch) / 2]]
-          : [
-              [W - cw - m, m],
-              [W - cw - m, Math.max(14, (H - ch) / 2)],
-              [m, Math.max(m, H - ch - 15)],
-              [m, (H - ch) / 2],
-              [m, m],
-              [m, H - ch - m],
-              [(W - cw) / 2, H - ch - m],
-              [(W - cw) / 2, m],
-              [W - cw - m, H - ch - m]
-            ];
-        const gap = W <= 56 ? 0 : 1;
-        const fits = (list) =>
-          slots.find(
-            ([x, y]) =>
-              x >= 0 &&
-              y >= 0 &&
-              x + cw <= W &&
-              y + ch <= H &&
-              !list.some(
-                (r) => x < r.right + gap && x + cw > r.left - gap && y < r.bottom + gap && y + ch > r.top - gap
-              )
-          );
-        // Pass 1: avoid all content including icons. Pass 2 (compact 46px cells): keep text/badges clear over hiding.
-        const slot = fits(occupied) || (W <= 56 ? fits(occupied.filter((r) => !r.isIcon)) : null);
-        if (!slot) {
-          chip.hidden = true;
-          marker.dataset.overflow = "true";
-          placedByMarker.set(marker, false);
-        } else {
-          chip.style.left = `${slot[0] - inset}px`;
-          chip.style.top = `${slot[1] - inset}px`;
-          placedByMarker.set(marker, true);
-        }
-      }
-
-      const hidden = [];
-      for (const marker of markers) {
-        const placed = placedByMarker.get(marker) !== false;
-        const id = Number(marker.dataset.cellId);
-        if (!placed && Number.isInteger(id) && lastMap?.size)
-          hidden.push(
-            `${marker.firstElementChild.textContent} (${id % lastMap.size},${Math.floor(id / lastMap.size)})`
-          );
-      }
-      hiddenOrderBox.textContent = hidden.length ? `序号未显示：${hidden.join(" · ")}` : "";
-      hiddenOrderBox.hidden = !hidden.length;
     }
 
     function effectiveStrategy() {
@@ -12027,51 +11676,28 @@ SOFTWARE.
         floor: lastMap?.floor ?? null,
         override: floorOverride
       });
-      if (chosen === "gain" && !deepView) return "speed";
+      if (chosen === "gain" && (!GAIN_ROUTE_UI_ENABLED || !deepView)) return "speed";
       return chosen;
     }
 
     function updateDisplayControls() {
       const strategy = effectiveStrategy();
-      const hasMap = Boolean(lastMap && lastResult);
-      for (const [val, btn] of strategyButtons.entries()) {
-        const selected = strategy === val;
-        btn.setAttribute("aria-checked", String(selected));
-        btn.dataset.active = String(selected);
-        btn.disabled = !hasMap || (val === "gain" && !deepView);
-      }
+      const visible = strategy !== "off";
+      floorButton.textContent = "本层";
+      floorButton.dataset.active = String(floorOverride === "speed");
+      floorButton.title = visible ? "点击隐藏本层路线" : "点击显示本层路线";
+      floorButton.setAttribute("aria-pressed", String(visible));
+      floorButton.disabled = !lastMap || !lastResult;
       floorHelp.hidden = !(lastMap && stopBeforeFloor !== null && lastMap.floor == null);
-      floorHelp.textContent = floorHelp.hidden ? "" : "暂未识别当前层，可手动选择本层策略";
-
-      // Conditional read-only gain suggestion (design §4.1; never auto-enables).
-      if (hasMap && deepView && routePlanApi?.shouldSuggestGainStrategy && strategy !== "gain") {
-        const roomEvaluations =
-          lastCalculator?.getRoomEvaluations?.(lastMap.floorKey) ||
-          lastCalculator?.context?.getRoomEvaluations?.(lastMap.floorKey) ||
-          null;
-        const domTreasure = root.MwiLabyrinthDeepPlannerView?.parseDomTreasureCount?.(document, lastMap.grid) || null;
-        const labRem = lastState?.characterLabyrinth?.remainingTreasureRooms;
-        const treasureRemaining = domTreasure ? domTreasure.remaining : Number.isInteger(labRem) ? labRem : null;
-        const check = routePlanApi.shouldSuggestGainStrategy({
-          strategy,
-          speedResult: lastResult,
-          map: lastMap,
-          treasureRemaining,
-          roomEvaluations
-        });
-        suggestBox.hidden = !check.suggest;
-      } else {
-        suggestBox.hidden = true;
-      }
+      floorHelp.textContent = floorHelp.hidden ? "" : "暂未识别当前层，可手动显示本层路线";
     }
 
     function syncStrategyLifecycle() {
       const strategy = effectiveStrategy();
-      if (strategy === "gain" && deepView && lastMap) {
+      if (GAIN_ROUTE_UI_ENABLED && strategy === "gain" && deepView && lastMap) {
         beaconView.setStrategy?.("gain", activeGainPlan?.beacon || null);
         if (!deepView.isActive()) {
           activeGainPlan = null;
-          gainStatus = { pending: true };
           deepView.activate(lastMap, lastState, lastCalculator);
         } else {
           deepView.update(lastMap, lastState, lastCalculator);
@@ -12081,309 +11707,67 @@ SOFTWARE.
           deepView.deactivate();
         }
         activeGainPlan = null;
-        gainStatus = null;
         beaconView.setStrategy?.("speed", null);
       }
     }
 
-    // Grid-level SVG continuous path spine with icon avoidance mask and gap directional chevrons.
-    function renderPathSvg(plan, stepById, treasureById) {
-      const grid = lastMap?.grid;
-      if (!grid?.isConnected || !lastMap?.nodes?.length || !lastMap?.size) return;
-      const W = grid.clientWidth,
-        H = grid.clientHeight;
-      if (!W || !H) return;
-      const size = lastMap.size;
-      const isAdj = (a, b) =>
-        Math.abs((a % size) - (b % size)) + Math.abs(Math.floor(a / size) - Math.floor(b / size)) === 1;
-      const centerOf = (id) => {
-        const node = lastMap.nodes[id];
-        if (!node || !node.offsetWidth || !node.offsetHeight) return null;
-        return [node.offsetLeft + node.offsetWidth / 2, node.offsetTop + node.offsetHeight / 2];
-      };
-      const segments = [];
-      const seenEdge = new Set();
-      const pushSeg = (from, to, kind, dashed, dim) => {
-        if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || !isAdj(from, to)) return;
-        const k = `${from}->${to}`;
-        if (seenEdge.has(k)) return;
-        seenEdge.add(k);
-        segments.push({ from, to, kind, dashed, dim });
-      };
-      const isForceRef = plan.meta?.forceStatus === "insufficient";
-      const firstBatchEnd = plan.strategy === "gain" ? Number(plan.segments?.firstBatchEnd) || 0 : 0;
-      const kindForStep = (st) => {
-        if (!st) return "main";
-        if (st.action === "shroud") return isForceRef ? "shroud-ref" : "shroud";
-        if (plan.strategy === "gain" && treasureById.get(st.id)?.included) return "treasure";
-        return "main";
-      };
-
-      if (plan.strategy === "speed" && Array.isArray(plan.meta?.rawPath) && plan.meta.rawPath.length > 1) {
-        const raw = plan.meta.rawPath;
-        for (let i = 1; i < raw.length; i++) {
-          const from = raw[i - 1],
-            to = raw[i],
-            st = stepById.get(to),
-            cell = lastMap.cells[to];
-          const known = st ? Boolean(st.known) : Boolean(cell?.visited || (cell?.revealed && cell?.passable === true));
-          const kind = kindForStep(st);
-          pushSeg(from, to, kind, !known || kind === "shroud-ref", false);
-        }
-      } else {
-        const connected = new Set();
-        for (let i = 0; i < lastMap.cells.length; i++) {
-          if (lastMap.cells[i]?.visited) connected.add(i);
-        }
-        for (const qid of lastMap.queue || []) connected.add(qid);
-        let prev = Number.isInteger(plan.meta?.source) ? plan.meta.source : null;
-        for (const st of plan.steps || []) {
-          let from = null;
-          if (prev !== null && isAdj(prev, st.id)) from = prev;
-          else {
-            const neighbors = [st.id - 1, st.id + 1, st.id - size, st.id + size].filter(
-              (nid) => nid >= 0 && nid < lastMap.cells.length && isAdj(nid, st.id) && connected.has(nid)
-            );
-            if (neighbors.length) from = neighbors[0];
-          }
-          const kind = kindForStep(st);
-          const dim = Boolean(firstBatchEnd > 0 && Number.isInteger(st.order) && st.order > firstBatchEnd);
-          if (from !== null) pushSeg(from, st.id, kind, !st.known || kind === "shroud-ref", dim);
-          connected.add(st.id);
-          prev = st.id;
-        }
-      }
-
-      if (plan.strategy === "speed") {
-        const primary = (plan.treasures || []).find((t) => t.included && Array.isArray(t.path) && t.path.length > 1);
-        if (primary) {
-          for (let i = 1; i < primary.path.length; i++) {
-            const from = primary.path[i - 1],
-              to = primary.path[i],
-              cell = lastMap.cells[to];
-            const known = Boolean(cell?.visited || (cell?.revealed && cell?.passable === true));
-            pushSeg(from, to, "treasure", !known, false);
-          }
-        }
-      }
-      if (!segments.length) return;
-
-      const ns = "http://www.w3.org/2000/svg";
-      const svg = document.createElementNS(ns, "svg");
-      svg.id = "mwi-labyrinth-path-svg";
-      svg.setAttribute("class", "mwi-lab-path-svg");
-      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-      svg.setAttribute("aria-hidden", "true");
-
-      const defs = document.createElementNS(ns, "defs");
-      const mask = document.createElementNS(ns, "mask");
-      const maskId = "mwi-labyrinth-icon-cut";
-      mask.setAttribute("id", maskId);
-      const rect = document.createElementNS(ns, "rect");
-      rect.setAttribute("width", String(W));
-      rect.setAttribute("height", String(H));
-      rect.setAttribute("fill", "#fff");
-      mask.append(rect);
-      for (let id = 0; id < lastMap.nodes.length; id++) {
-        const node = lastMap.nodes[id],
-          cell = lastMap.cells[id];
-        if (!node || !cell) continue;
-        const hasIcon =
-          Boolean(node.querySelector('[class*="LabyrinthPanel_roomIcon"], svg')) ||
-          (cell.revealed && cell.type !== "unknown");
-        if (!hasIcon) continue;
-        const pt = centerOf(id);
-        if (!pt) continue;
-        const circle = document.createElementNS(ns, "circle");
-        circle.setAttribute("cx", String(pt[0]));
-        circle.setAttribute("cy", String(pt[1]));
-        circle.setAttribute("r", String(Math.min(node.offsetWidth, node.offsetHeight) * 0.29));
-        circle.setAttribute("fill", "#262626");
-        mask.append(circle);
-      }
-      defs.append(mask);
-      svg.append(defs);
-
-      const colors = { main: "#6de2d6", treasure: "#f2c96d", shroud: "#ff9e4f", "shroud-ref": "#f47a7a" };
-      for (const seg of segments) {
-        const p1 = centerOf(seg.from),
-          p2 = centerOf(seg.to);
-        if (!p1 || !p2) continue;
-        const color = colors[seg.kind] || colors.main;
-        const line = document.createElementNS(ns, "line");
-        line.setAttribute("x1", String(p1[0]));
-        line.setAttribute("y1", String(p1[1]));
-        line.setAttribute("x2", String(p2[0]));
-        line.setAttribute("y2", String(p2[1]));
-        line.setAttribute("stroke", color);
-        line.setAttribute("stroke-width", "2.2");
-        line.setAttribute("stroke-linecap", "round");
-        if (seg.dashed) line.setAttribute("stroke-dasharray", "3.5 3");
-        line.setAttribute("opacity", seg.dim ? "0.45" : "0.82");
-        line.setAttribute("mask", `url(#${maskId})`);
-        svg.append(line);
-
-        const mx = (p1[0] + p2[0]) / 2,
-          my = (p1[1] + p2[1]) / 2,
-          angle = (Math.atan2(p2[1] - p1[1], p2[0] - p1[0]) * 180) / Math.PI;
-        const arrow = document.createElementNS(ns, "path");
-        arrow.setAttribute("d", "M-2.5,-2.6 L2.8,0 L-2.5,2.6 Z");
-        arrow.setAttribute("fill", color);
-        arrow.setAttribute("opacity", seg.dim ? "0.6" : "0.95");
-        arrow.setAttribute("transform", `translate(${mx},${my}) rotate(${angle})`);
-        svg.append(arrow);
-      }
-      grid.append(svg);
-    }
-
-    // Single unified map renderer reading only RoutePlan (fix G6; unified tactical visual layer).
+    // Classic compact map overlay: bottom route underline + bottom-right step chip.
     function renderRoutePlan(plan) {
       clear();
       if (!plan || !lastMap?.nodes) return;
-
-      const treasureById = new Map();
-      for (const tr of plan.treasures || []) {
-        if (tr && Number.isInteger(tr.id)) treasureById.set(tr.id, tr);
-      }
-      const stepById = new Map();
-      const isForceRef = plan.meta?.forceStatus === "insufficient";
-      const firstBatchEnd = plan.strategy === "gain" ? Number(plan.segments?.firstBatchEnd) || 0 : 0;
-      const nextStepId = plan.next?.type !== "beacon" && Number.isInteger(plan.next?.id) ? plan.next.id : null;
-      beaconView.setNextFocus?.(plan.next?.type === "beacon" && Number.isInteger(plan.next?.id) ? plan.next.id : null);
 
       const markedIds = new Set();
       for (const step of plan.steps || []) {
         const node = lastMap.nodes[step.id];
         if (!node || markedIds.has(step.id)) continue;
         markedIds.add(step.id);
-        stepById.set(step.id, step);
 
         const forced = step.action === "shroud";
-        const trInfo = plan.strategy === "gain" ? treasureById.get(step.id) : null;
-        const isTreasureStep = Boolean(trInfo?.included);
-        const cell = lastMap.cells[step.id];
-        const isGrind = Boolean(!forced && cell && cell.revealed && !cell.visited && cell.passable === false);
-
         const marker = document.createElement("span");
         marker.className = "mwi-lab-route";
         marker.setAttribute("aria-hidden", "true");
         marker.dataset.known = String(Boolean(step.known));
-        marker.dataset.treasure = String(isTreasureStep);
+        marker.dataset.treasure = "false";
         marker.dataset.force = String(forced);
-        if (forced && isForceRef) marker.dataset.forceRef = "true";
-        if (isGrind) marker.dataset.grind = "true";
-        if (firstBatchEnd > 0 && Number.isInteger(step.order) && step.order > firstBatchEnd) {
-          marker.dataset.batchLater = "true";
-        }
-        if (nextStepId === step.id) marker.dataset.nextFocus = "true";
-        marker.dataset.strategy = plan.strategy;
 
         if (forced) {
           const chance = Number.isFinite(step.forceChance) ? Math.round(step.forceChance * 100) : null;
           marker.title = chance !== null ? `需手动使用斗篷，成功率 ${chance}%` : "需手动使用斗篷";
-        } else if (isTreasureStep && Number.isFinite(trInfo.marginalCost) && Number.isFinite(trInfo.value)) {
-          marker.title = `边际成本 ${trInfo.marginalCost.toFixed(1)} / 价值 ${trInfo.value.toFixed(1)}`;
         }
 
         const text = document.createElement("b");
-        if (forced) {
-          text.textContent = step.order != null ? `${step.order}篷` : "篷";
-        } else if (isTreasureStep) {
-          text.textContent = step.order != null ? String(step.order) : "宝";
-        } else {
-          text.textContent = step.order != null ? String(step.order) : "";
-        }
+        text.textContent = forced
+          ? step.order != null
+            ? `${step.order}篷`
+            : "篷"
+          : step.order != null
+            ? String(step.order)
+            : "";
         marker.append(text);
-        marker.dataset.cellId = String(step.id);
         node.append(marker);
       }
 
-      // Render treasure markers not already covered by main-route steps.
-      if (plan.strategy === "speed") {
-        const primary = (plan.treasures || []).find((t) => t.included && Array.isArray(t.path));
-        if (primary) {
-          const seen = new Set();
-          for (const id of primary.path) {
-            const cell = lastMap.cells[id];
-            if (!cell || id === primary.source || cell.visited || cell.entered || seen.has(id) || markedIds.has(id))
-              continue;
-            seen.add(id);
-            const node = lastMap.nodes[id];
-            if (!node) continue;
-            const marker = document.createElement("span");
-            marker.className = "mwi-lab-route";
-            marker.setAttribute("aria-hidden", "true");
-            marker.dataset.known = String(Boolean(cell.revealed && cell.passable === true));
-            marker.dataset.treasure = "true";
-            marker.dataset.force = "false";
-            marker.dataset.strategy = "speed";
-            const text = document.createElement("b");
-            text.textContent = id === primary.id ? "宝" : "·";
-            marker.append(text);
-            marker.dataset.cellId = String(id);
-            node.append(marker);
-          }
-        }
-      } else {
-        for (const tr of plan.treasures || []) {
-          if (!tr.included || markedIds.has(tr.id)) continue;
-          const node = lastMap.nodes[tr.id];
+      const primary = (plan.treasures || []).find((t) => t.included && Array.isArray(t.path));
+      if (primary) {
+        const seen = new Set();
+        for (const id of primary.path) {
+          const cell = lastMap.cells[id];
+          if (!cell || id === primary.source || cell.visited || cell.entered || seen.has(id) || markedIds.has(id))
+            continue;
+          seen.add(id);
+          const node = lastMap.nodes[id];
           if (!node) continue;
           const marker = document.createElement("span");
           marker.className = "mwi-lab-route";
           marker.setAttribute("aria-hidden", "true");
-          marker.dataset.known = "true";
+          marker.dataset.known = String(Boolean(cell.revealed && cell.passable === true));
           marker.dataset.treasure = "true";
           marker.dataset.force = "false";
-          marker.dataset.strategy = "gain";
-          if (Number.isFinite(tr.marginalCost) && Number.isFinite(tr.value)) {
-            marker.title = `边际成本 ${tr.marginalCost.toFixed(1)} / 价值 ${tr.value.toFixed(1)}`;
-          }
           const text = document.createElement("b");
-          text.textContent = "宝";
+          text.textContent = id === primary.id ? "宝" : "·";
           marker.append(text);
-          marker.dataset.cellId = String(tr.id);
           node.append(marker);
         }
-      }
-      renderPathSvg(plan, stepById, treasureById);
-      layoutRouteChips(true);
-    }
-
-    function updateNextActionBar(strategy, plan) {
-      if (strategy === "off" || !lastMap || !lastResult) {
-        nextBox.hidden = true;
-        return;
-      }
-      if (strategy === "gain") {
-        if (gainStatus?.paused) {
-          nextTitle.textContent = `下一步：${gainStatus.message || "已暂停"}`;
-          nextGain.hidden = true;
-          nextBox.hidden = false;
-          return;
-        }
-        if (!plan) {
-          nextTitle.textContent = "下一步：计算中…";
-          nextGain.hidden = true;
-          nextBox.hidden = false;
-          return;
-        }
-        nextTitle.textContent = `下一步：${plan.next?.label || "等待"}`;
-        if (Number(plan.next?.gain) > 0.05) {
-          nextGain.textContent = `+${plan.next.gain.toFixed(1)}`;
-          nextGain.hidden = false;
-        } else {
-          nextGain.hidden = true;
-        }
-        nextBox.hidden = false;
-        return;
-      }
-      if (plan?.next?.label) {
-        nextTitle.textContent = `下一步：${plan.next.label}`;
-        nextGain.hidden = true;
-        nextBox.hidden = false;
-      } else {
-        nextBox.hidden = true;
       }
     }
 
@@ -12418,31 +11802,23 @@ SOFTWARE.
       updateNotices(strategy);
       if (strategy === "off" || !lastMap || !lastResult) {
         clear();
-        updateNextActionBar("off", null);
         return;
       }
-      if (strategy === "gain") {
+      if (GAIN_ROUTE_UI_ENABLED && strategy === "gain") {
         renderRoutePlan(activeGainPlan);
-        updateNextActionBar("gain", activeGainPlan);
         return;
       }
       const speedPlan = (routePlanApi?.adaptSpeedResult || fallbackAdaptSpeed)(lastMap, lastResult);
       renderRoutePlan(speedPlan);
-      updateNextActionBar("speed", speedPlan);
     }
 
-    function selectStrategy(next) {
-      if (next === "gain" && !deepView) return;
-      floorOverride = next;
+    floorButton.addEventListener("click", () => {
+      floorOverride = effectiveStrategy() === "off" ? "speed" : "off";
       saveRoute();
       syncStrategyLifecycle();
       draw();
       position();
-    }
-
-    for (const [val, btn] of strategyButtons.entries()) {
-      btn.addEventListener("click", () => selectStrategy(val));
-    }
+    });
 
     toggle.addEventListener("change", () => {
       toggleLabel.dataset.checked = String(toggle.checked);
@@ -12485,11 +11861,7 @@ SOFTWARE.
     }
     function updateReveal(map, { reposition = true } = {}) {
       attachZoom(map.grid);
-      syncGridState(map);
-      syncEnteredTicks(map);
       beaconView.update(map, lastResult);
-      // Win-rate badges and native labels arrive after drawing; move chips out of their way.
-      layoutRouteChips();
       if (reposition) position();
     }
 
@@ -12505,7 +11877,6 @@ SOFTWARE.
         if (key !== currentFloorKey) {
           if (deepView?.isActive()) deepView.deactivate();
           activeGainPlan = null;
-          gainStatus = null;
           floorOverride =
             typeof key === "string" &&
             savedRoute.override?.key === key &&
@@ -12531,17 +11902,12 @@ SOFTWARE.
       },
       error(message, grid) {
         clear();
-        clearEnteredTicks();
-        clearGridAttrs();
         clearBeacons();
         if (deepView?.isActive()) deepView.deactivate();
         activeGainPlan = null;
-        gainStatus = null;
         if (grid) mount(grid);
         note.textContent = `${message}。地图恢复后自动重试`;
         note.hidden = false;
-        nextBox.hidden = true;
-        suggestBox.hidden = true;
         routeSection.removeAttribute("title");
         lastMap = lastResult = null;
         floorOverride = null;
@@ -12550,19 +11916,14 @@ SOFTWARE.
       hide() {
         if (deepView?.isActive()) deepView.deactivate();
         activeGainPlan = null;
-        gainStatus = null;
         attachZoom(null);
         clear();
-        clearEnteredTicks();
-        clearGridAttrs();
         clearBeacons();
         companionLauncher?.close?.();
         if (root.MwiLabyrinthSidebar.enabled) mount();
         else detach();
         note.textContent = "打开迷宫地图后，可查看路线并计算房间。";
         note.hidden = false;
-        nextBox.hidden = true;
-        suggestBox.hidden = true;
         if (!lastMap?.floorKey) {
           floorOverride = null;
           currentFloorKey = null;
@@ -12575,8 +11936,6 @@ SOFTWARE.
         deepView?.destroy();
         attachZoom(null);
         clear();
-        clearEnteredTicks();
-        clearGridAttrs();
         beaconView.destroy();
         companionLauncher?.destroy?.();
         panelLayout.destroy();
@@ -14519,7 +13878,7 @@ SOFTWARE.
       });
     }
 
-    ctx.findGameStateFromFiber = function findGameStateFromFiber(rootFiber) {
+    ctx.findGamePageInstanceFromFiber = function findGamePageInstanceFromFiber(rootFiber) {
       if (!rootFiber || typeof rootFiber !== "object") {
         return null;
       }
@@ -14534,9 +13893,9 @@ SOFTWARE.
         visited.add(fiber);
         steps += 1;
 
-        const state = fiber.stateNode?.state;
-        if (ctx.isLikelyGameState(state)) {
-          return state;
+        const stateNode = fiber.stateNode;
+        if (ctx.isLikelyGameState(stateNode?.state)) {
+          return stateNode;
         }
 
         if (fiber.child) {
@@ -14549,7 +13908,11 @@ SOFTWARE.
       return null;
     };
 
-    ctx.getGameState = function getGameState() {
+    ctx.findGameStateFromFiber = function findGameStateFromFiber(rootFiber) {
+      return ctx.findGamePageInstanceFromFiber(rootFiber)?.state || null;
+    };
+
+    ctx.getGamePageInstance = function getGamePageInstance() {
       let gamePage = cachedGamePage && cachedGamePage.isConnected ? cachedGamePage : null;
       if (!gamePage) {
         gamePage = document.querySelector('[class^="GamePage"]');
@@ -14564,9 +13927,9 @@ SOFTWARE.
         }
         if (reactKey) {
           const fiberNode = gamePage[reactKey];
-          const directState = fiberNode?.return?.stateNode?.state || null;
-          if (ctx.isLikelyGameState(directState)) {
-            return directState;
+          const directInstance = fiberNode?.return?.stateNode || null;
+          if (ctx.isLikelyGameState(directInstance?.state)) {
+            return directInstance;
           }
         }
       }
@@ -14579,7 +13942,11 @@ SOFTWARE.
         );
         rootContainer = fallbackRoot?._reactRootContainer || null;
       }
-      return ctx.findGameStateFromFiber(rootContainer?.current || null);
+      return ctx.findGamePageInstanceFromFiber(rootContainer?.current || null);
+    };
+
+    ctx.getGameState = function getGameState() {
+      return ctx.getGamePageInstance()?.state || null;
     };
 
     ctx.getInitClientData = function getInitClientData() {
@@ -17498,51 +16865,37 @@ SOFTWARE.
       style.textContent = `
 .${ctx.BADGE_CLASS} {
   position: absolute;
-  left: 1px;
   right: 1px;
   bottom: 1px;
-  height: 12px;
-  z-index: 6;
-  padding: 0 1.5px 0 2.5px;
-  border-radius: 2px;
-  border-left: 2px solid var(--ml-wr-bar, rgba(255, 255, 255, 0.55));
+  z-index: 9;
+  max-width: calc(100% - 2px);
+  max-height: 24%;
+  padding: 1px 3px;
+  border-radius: 3px;
   box-sizing: border-box;
   display: flex;
   flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1px;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 2px;
   white-space: nowrap;
-  overflow: hidden;
-  background: rgba(19, 22, 36, 0.88);
-  color: #f4f7ff;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.65);
+  background: rgba(0, 0, 0, 0.35);
+  color: #ffffff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.55);
   pointer-events: none;
   user-select: none;
-  transition: opacity 0.14s ease;
-}
-.${ctx.BADGE_CLASS}[data-tier="5"] { --ml-wr-bar: #2fd48c; background-color: rgba(16, 62, 45, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="4"] { --ml-wr-bar: #88cc3a; background-color: rgba(45, 68, 22, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="3"] { --ml-wr-bar: #e3b830; background-color: rgba(74, 58, 16, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="2"] { --ml-wr-bar: #eb8434; background-color: rgba(78, 42, 16, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="1"] { --ml-wr-bar: #eb5865; background-color: rgba(78, 24, 32, 0.92) !important; }
-[data-room-x][data-room-y]:has([class*="LabyrinthPanel_progressOverlay"]) > .${ctx.BADGE_CLASS} {
-  bottom: 9px;
-  opacity: 0.85;
 }
 .${ctx.BADGE_CLASS}__chance {
-  font-size: 8.5px;
+  font-size: 9px;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.03em;
   flex: 0 0 auto;
 }
 .${ctx.BADGE_CLASS}__eta {
-  font-size: 7.5px;
+  font-size: 8px;
   font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.04em;
-  opacity: 0.92;
+  opacity: 0.95;
   flex: 0 0 auto;
 }
 .${ctx.LIVE_ACTION_RATE_CLASS} {
@@ -25270,6 +24623,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     ctx.liveServerClockOffsetMs = null;
     ctx.liveCombatHealth = {
       battleId: "",
+      roomKey: "",
+      roomMonsterHrid: "",
+      stateCombatStartTime: "",
       localStartMs: NaN,
       lastPacketLocalMs: NaN,
       lastWsBattleId: "",
@@ -25280,6 +24636,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     ctx.liveSkillingHealth = {
       timeoutAt: "",
       actionCounter: -1,
+      actionTimeMs: NaN,
       anchoredDeadlineMs: NaN,
       lastPacketLocalMs: NaN,
       wsAnchored: false
@@ -25295,6 +24652,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.liveLabyrinthContextActive = false;
       ctx.liveServerClockOffsetMs = null;
       ctx.liveCombatHealth.battleId = "";
+      ctx.liveCombatHealth.roomKey = "";
+      ctx.liveCombatHealth.roomMonsterHrid = "";
+      ctx.liveCombatHealth.stateCombatStartTime = "";
       ctx.liveCombatHealth.localStartMs = NaN;
       ctx.liveCombatHealth.lastPacketLocalMs = NaN;
       ctx.liveCombatHealth.lastWsBattleId = "";
@@ -25303,9 +24663,11 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.resetLiveCombatGate("");
       ctx.liveSkillingHealth.timeoutAt = "";
       ctx.liveSkillingHealth.actionCounter = -1;
+      ctx.liveSkillingHealth.actionTimeMs = NaN;
       ctx.liveSkillingHealth.anchoredDeadlineMs = NaN;
       ctx.liveSkillingHealth.lastPacketLocalMs = NaN;
       ctx.liveSkillingHealth.wsAnchored = false;
+      ctx.resetLiveSkillingRestartLatch?.();
     };
 
     ctx.recordLiveSkillingPacket = function recordLiveSkillingPacket(msg, nowMs = Date.now()) {
@@ -25325,7 +24687,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const rawRemainingMs = Number.isFinite(timeoutAtMs) ? timeoutAtMs - now : NaN;
       const obviousClockSkew =
         Number.isFinite(rawRemainingMs) &&
-        (rawRemainingMs > expectedRemainingMs + 500 || rawRemainingMs < expectedRemainingMs - actionTimeMs - 500);
+        (rawRemainingMs > expectedRemainingMs + 200 || rawRemainingMs < expectedRemainingMs - actionTimeMs - 500);
 
       if (counterChanged && (sameRun || actionCounter === 0 || obviousClockSkew || !Number.isFinite(timeoutAtMs))) {
         // Anchor room deadline to local receipt moment to cancel client/server clock skew.
@@ -25335,6 +24697,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         }
         prev.timeoutAt = timeoutAt;
         prev.actionCounter = actionCounter;
+        prev.actionTimeMs = actionTimeMs;
         prev.anchoredDeadlineMs = anchoredDeadlineMs;
         prev.lastPacketLocalMs = now;
         prev.wsAnchored = true;
@@ -25348,6 +24711,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 
       prev.timeoutAt = timeoutAt;
       prev.actionCounter = actionCounter;
+      prev.actionTimeMs = actionTimeMs;
       prev.anchoredDeadlineMs = Number.isFinite(timeoutAtMs)
         ? timeoutAtMs + (Number.isFinite(ctx.liveServerClockOffsetMs) ? ctx.liveServerClockOffsetMs : 0)
         : NaN;
@@ -25362,12 +24726,22 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (!progress || typeof progress !== "object") return NaN;
       const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
       const timeoutAt = String(progress.timeoutAt || "");
-      if (
-        timeoutAt &&
-        ctx.liveSkillingHealth.timeoutAt === timeoutAt &&
-        Number.isFinite(ctx.liveSkillingHealth.anchoredDeadlineMs)
-      ) {
-        return (ctx.liveSkillingHealth.anchoredDeadlineMs - now) / 1000;
+      const health = ctx.liveSkillingHealth;
+      if (timeoutAt && health.timeoutAt === timeoutAt && Number.isFinite(health.anchoredDeadlineMs)) {
+        const progressCounter = Number(progress.actionCounter);
+        if (
+          Number.isInteger(progressCounter) &&
+          Number.isInteger(health.actionCounter) &&
+          health.actionCounter >= 0 &&
+          progressCounter !== health.actionCounter
+        ) {
+          const stepMs = Number(progress.actionTimeMs) || Number(health.actionTimeMs);
+          if (Number.isFinite(stepMs) && stepMs > 0) {
+            // Compensate if React state still holds a slightly older actionCounter than the latest WS anchor.
+            return (health.anchoredDeadlineMs + (health.actionCounter - progressCounter) * stepMs - now) / 1000;
+          }
+        }
+        return (health.anchoredDeadlineMs - now) / 1000;
       }
       const deadlineMs = Date.parse(timeoutAt);
       if (!Number.isFinite(deadlineMs)) return NaN;
@@ -25384,6 +24758,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         const serverStartMs = Date.parse(msg.combatStartTime);
         if (packetBattleId) health.lastWsBattleId = packetBattleId;
         health.battleId = packetBattleId;
+        health.roomKey = "";
+        health.roomMonsterHrid = "";
+        health.stateCombatStartTime = "";
         health.localStartMs = now;
         health.lastPacketLocalMs = now;
         health.lastHpKey = "";
@@ -25391,7 +24768,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (Number.isFinite(serverStartMs)) {
           ctx.liveServerClockOffsetMs = now - serverStartMs;
         }
-        ctx.resetLiveCombatGate(packetBattleId);
+        ctx.resetLiveCombatGate("");
         return;
       }
       if (msg.type === "battle_updated" || msg.type === "battle_consumable_ability_updated") {
@@ -25416,6 +24793,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.latestLiveRoomEstimate = null;
       ctx.lastLiveRoomProgressOverride = null;
       ctx.resetLiveCombatGate("");
+      ctx.resetLiveSkillingRestartLatch?.();
       ctx.syncLiveRoomPanelCard?.(null);
     };
 
@@ -25472,7 +24850,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const doubleChance = ctx.normalizeChance(roomProgress.doubleProgressChance);
       const fallbackActionMs = (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) * 1000;
       const actionTimeMs = Math.max(1, ctx.finiteNumber(roomProgress.actionTimeMs, fallbackActionMs));
-      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs));
+      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs + 1e-9));
       const actionCounter = Math.max(0, Math.floor(ctx.finiteNumber(roomProgress.actionCounter, 0)));
       const attemptsLeft = Math.max(0, totalAttempts - actionCounter);
 
@@ -25736,21 +25114,49 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 
       // Maintain per-battle freshness and clock anchor state.
       const health = ctx.liveCombatHealth;
-      const hpKey = `${Math.round(hp.monsterCurrentHp)}/${Math.round(hp.monsterMaxHp)}/${Math.round(hp.playerHpRatio * 100)}`;
-      const gateKey = `${stateBattleId}|${roomKey}|${roomMonsterHrid}`;
-      if (stateBattleId !== health.battleId) {
-        health.battleId = stateBattleId;
+      const stateCombatStartTime = String(state?.combatStartTime || "");
+      const playerHpPart =
+        hp.playerCurrentHp !== null ? Math.round(hp.playerCurrentHp) : Math.round(hp.playerHpRatio * 100);
+      const hpKey = `${Math.round(hp.monsterCurrentHp)}/${Math.round(hp.monsterMaxHp)}/${playerHpPart}`;
+      const battleIdSwitched = Boolean(stateBattleId && health.battleId && stateBattleId !== health.battleId);
+      const roomSwitched = Boolean(
+        (roomKey && health.roomKey && roomKey !== health.roomKey) ||
+        (roomMonsterHrid && health.roomMonsterHrid && roomMonsterHrid !== health.roomMonsterHrid)
+      );
+      const unanchoredStartSwitched = Boolean(
+        !health.wsAnchored &&
+        stateCombatStartTime &&
+        health.stateCombatStartTime &&
+        stateCombatStartTime !== health.stateCombatStartTime
+      );
+      const effectiveBattleId = battleIdSwitched
+        ? stateBattleId
+        : stateBattleId || health.battleId || health.lastWsBattleId || "";
+      const gateKey = `${effectiveBattleId}|${roomKey}|${roomMonsterHrid}`;
+      if (battleIdSwitched || roomSwitched || unanchoredStartSwitched) {
+        health.battleId = stateBattleId || (battleIdSwitched ? stateBattleId : "");
+        health.roomKey = roomKey;
+        health.roomMonsterHrid = roomMonsterHrid;
+        health.stateCombatStartTime = stateCombatStartTime;
         health.localStartMs = NaN;
         health.wsAnchored = false;
         health.lastPacketLocalMs = nowMs;
         health.lastHpKey = hpKey;
         ctx.resetLiveCombatGate(gateKey);
-      } else if (!Number.isFinite(health.lastPacketLocalMs)) {
-        health.lastPacketLocalMs = nowMs;
-        health.lastHpKey = hpKey;
-      } else if (hpKey !== health.lastHpKey) {
-        health.lastHpKey = hpKey;
-        health.lastPacketLocalMs = nowMs;
+      } else {
+        if (stateBattleId && !health.battleId) {
+          health.battleId = stateBattleId;
+        }
+        if (roomKey && !health.roomKey) health.roomKey = roomKey;
+        if (roomMonsterHrid && !health.roomMonsterHrid) health.roomMonsterHrid = roomMonsterHrid;
+        if (stateCombatStartTime && !health.stateCombatStartTime) health.stateCombatStartTime = stateCombatStartTime;
+        if (!Number.isFinite(health.lastPacketLocalMs)) {
+          health.lastPacketLocalMs = nowMs;
+          health.lastHpKey = hpKey;
+        } else if (hpKey !== health.lastHpKey) {
+          health.lastHpKey = hpKey;
+          health.lastPacketLocalMs = nowMs;
+        }
       }
 
       const staleMs = Math.max(0, nowMs - health.lastPacketLocalMs);
@@ -25963,7 +25369,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         state?.combatStartTime || "",
         Math.round(hp.monsterCurrentHp),
         Math.round(hp.monsterMaxHp),
-        Math.round(hp.playerHpRatio * 100),
+        hp.playerCurrentHp !== null ? Math.round(hp.playerCurrentHp) : Math.round(hp.playerHpRatio * 100),
         Math.floor(nowMs / 1000),
         Math.floor(staleMs / 1000),
         staleMs > ctx.LIVE_COMBAT_STALE_MS ? 1 : 0,
@@ -25983,14 +25389,27 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 
     ctx.refreshLiveActionRateDisplay = function refreshLiveActionRateDisplay(state, roomProgressOverride = null) {
       const resolvedState = state && typeof state === "object" ? state : ctx.getGameState?.() || null;
+      ctx.syncQuickRestartOnState?.(resolvedState);
       if (resolvedState && typeof resolvedState === "object") {
         ctx.liveLabyrinthContextActive = Boolean(
           resolvedState.characterLabyrinth || resolvedState.labyrinthRoomProgress
         );
       }
-      const roomProgress =
-        roomProgressOverride ||
-        (resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null);
+      const stateRoomProgress =
+        resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null;
+      let roomProgress = roomProgressOverride || stateRoomProgress;
+      if (
+        !roomProgressOverride &&
+        stateRoomProgress &&
+        ctx.lastLiveRoomProgressOverride &&
+        String(stateRoomProgress.timeoutAt || "") &&
+        String(stateRoomProgress.timeoutAt || "") === String(ctx.lastLiveRoomProgressOverride.timeoutAt || "") &&
+        Number.isInteger(ctx.lastLiveRoomProgressOverride.actionCounter) &&
+        Number.isInteger(stateRoomProgress.actionCounter) &&
+        ctx.lastLiveRoomProgressOverride.actionCounter > stateRoomProgress.actionCounter
+      ) {
+        roomProgress = ctx.lastLiveRoomProgressOverride;
+      }
       if (roomProgress) {
         ctx.lastLiveRoomProgressOverride = roomProgressOverride || roomProgress;
         ctx.liveLabyrinthContextActive = true;
@@ -26107,14 +25526,21 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (typeof rawData !== "string") {
         return;
       }
+      if (ctx.hasActiveQuickRestartSession?.() && rawData.includes('"actions_updated"')) {
+        ctx.notifyQuickRestartActionPacket?.();
+        return;
+      }
       if (rawData.includes('"labyrinth_updated"')) {
         try {
           const msg = JSON.parse(rawData);
           if (msg && msg.type === "labyrinth_updated") {
-            ctx.liveLabyrinthContextActive = Boolean(msg.characterLabyrinth);
-            if (!ctx.liveLabyrinthContextActive) {
-              ctx.resetLiveCombatGate("");
+            if (Object.prototype.hasOwnProperty.call(msg, "characterLabyrinth")) {
+              ctx.liveLabyrinthContextActive = Boolean(msg.characterLabyrinth);
+              if (!ctx.liveLabyrinthContextActive) {
+                ctx.resetLiveCombatGate("");
+              }
             }
+            ctx.notifyQuickRestartActionPacket?.();
           }
         } catch (_error) {
           // Ignore malformed message payloads.
@@ -26130,6 +25556,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
           ctx.recordLiveSkillingPacket(msg, Date.now());
           ctx.refreshLiveActionRateDisplay(null, msg);
           ctx.handleRoomLogProgressMessage(msg);
+          ctx.notifyQuickRestartActionPacket?.();
         } catch (_error) {
           // Ignore malformed message payloads.
         }
@@ -26145,6 +25572,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
           if (!ctx.liveLabyrinthContextActive) return;
           ctx.recordLiveCombatPacket(msg, Date.now());
           ctx.scheduleLiveCombatRefresh();
+          ctx.notifyQuickRestartActionPacket?.();
         } catch (_error) {
           // Ignore malformed message payloads.
         }
@@ -26545,16 +25973,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       chanceNode.textContent = `${shownPercent}%`;
       etaNode.textContent = ctx.formatEtaText(expectedSeconds, shownPercent);
       badge.style.backgroundColor = ctx.getBadgeColor(probability);
-      badge.dataset.tier =
-        probability >= 0.95
-          ? "5"
-          : probability >= 0.8
-            ? "4"
-            : probability >= 0.6
-              ? "3"
-              : probability >= 0.4
-                ? "2"
-                : "1";
+      delete badge.dataset.tier;
       badge.title = details;
     };
 
@@ -30931,6 +30350,747 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
   root.MwiLabyrinthRestart = Object.freeze({ solve, clearCache: () => cache.clear() });
 })(globalThis);
 
+// SOURCE: src/calculator/quick-restart.js
+(function (root) {
+  "use strict";
+  const EXPLORE_ACTION_HRID = "/actions/labyrinth/explore";
+  const POLL_INTERVAL_MS = 80;
+  const REENTER_TICK_MS = 200;
+  const ACTION_TIMEOUT_MS = 2500;
+  const NOTICE_TTL_MS = 3500;
+
+  function parsePath(pathData) {
+    if (Array.isArray(pathData)) return pathData;
+    if (typeof pathData === "string" && pathData) {
+      try {
+        const parsed = JSON.parse(pathData);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  function toRoomKey(point) {
+    if (!point) return "";
+    const x = Number(point.x);
+    const y = Number(point.y);
+    return Number.isInteger(x) && Number.isInteger(y) ? `${x},${y}` : "";
+  }
+
+  function getRoomAt(roomData, roomKey) {
+    if (!Array.isArray(roomData) || !roomKey) return null;
+    const [xRaw, yRaw] = String(roomKey).split(",");
+    const x = Number(xRaw);
+    const y = Number(yRaw);
+    if (!Number.isInteger(x) || !Number.isInteger(y)) return null;
+    return roomData[y]?.[x] || null;
+  }
+
+  function getActiveExploreAction(state) {
+    const first = Array.isArray(state?.characterActions) ? state.characterActions[0] : null;
+    if (!first || first.actionHrid !== EXPLORE_ACTION_HRID) return null;
+    const id = Number(first.id);
+    return Number.isSafeInteger(id) && id > 0 ? { id, action: first } : null;
+  }
+
+  function getQueuedExploreAction(state, startIndex = 1) {
+    const actions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+    for (let i = startIndex; i < actions.length; i += 1) {
+      const entry = actions[i];
+      if (entry?.actionHrid === EXPLORE_ACTION_HRID) {
+        const id = Number(entry.id);
+        if (Number.isSafeInteger(id) && id > 0) return { id, index: i, action: entry };
+      }
+    }
+    return null;
+  }
+
+  function hasLiveRoomData(state) {
+    return Boolean(
+      state?.labyrinthRoomProgress ||
+      (Array.isArray(state?.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0)
+    );
+  }
+
+  function isLabyrinthActive(lab) {
+    return Boolean(lab && typeof lab === "object" && lab.isActive !== false && Array.isArray(lab.roomData));
+  }
+
+  function getRunKey(lab) {
+    if (!lab || typeof lab !== "object") return "";
+    return `${lab.startedAt || ""}|${lab.currentFloor ?? ""}`;
+  }
+
+  function buildStateFingerprint(state) {
+    const actions = Array.isArray(state?.characterActions)
+      ? state.characterActions.map((entry) => `${entry?.id ?? ""}:${entry?.actionHrid ?? ""}`).join(",")
+      : "";
+    const progress = state?.labyrinthRoomProgress;
+    const progressKey = progress
+      ? `${progress.timeoutAt || ""}:${progress.actionCounter ?? ""}:${progress.currentWorkValue ?? progress.currentProgress ?? ""}:${progress.currentEnhLevel ?? ""}`
+      : "";
+    const combatCount = Array.isArray(state?.labyrinthBattleMonsters) ? state.labyrinthBattleMonsters.length : 0;
+    const lab = state?.characterLabyrinth;
+    const path = parsePath(lab?.pathData);
+    const headKey = toRoomKey(path[0]);
+    const headRoom = getRoomAt(lab?.roomData, headKey);
+    return [
+      actions,
+      progressKey,
+      String(combatCount),
+      getRunKey(lab),
+      headKey,
+      headRoom?.isCleared === true ? "1" : "0"
+    ].join("|");
+  }
+
+  function evaluateStartPreconditions(state, options = {}) {
+    const afterCancelingFirst = Boolean(options.afterCancelingFirst);
+    const canStart = options.canStart !== false;
+    const canPromote = Boolean(options.canPromote);
+    const lab = state?.characterLabyrinth;
+    if (!isLabyrinthActive(lab)) {
+      return { ok: false, reason: "当前不在进行中的迷宫" };
+    }
+    const path = parsePath(lab.pathData);
+    const headKey = toRoomKey(path[0]);
+    const headRoom = getRoomAt(lab.roomData, headKey);
+    if (!headKey || !headRoom) {
+      return { ok: false, reason: "当前路径为空，无法重新进入" };
+    }
+    if (headRoom.isCleared === true) {
+      return { ok: false, reason: "该房间已通关，无需重开" };
+    }
+    if (options.expectedRoomKey && headKey !== options.expectedRoomKey) {
+      return { ok: false, reason: "路径头房间已变化，请手动确认后开始" };
+    }
+    const canProceedWithoutTorches = Number(headRoom.entryCount) > 0;
+    const torchCount = Number(lab.torchCount || 0);
+    if (torchCount <= 0 && !canProceedWithoutTorches) {
+      return { ok: false, reason: "火把不足，无法重新进入" };
+    }
+    const rawActions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+    const actions = afterCancelingFirst ? rawActions.slice(1) : rawActions;
+    const queuedExplore = getQueuedExploreAction({ characterActions: actions }, 1);
+    if (queuedExplore && canPromote) {
+      return {
+        ok: true,
+        mode: "promote",
+        actionId: queuedExplore.id,
+        headKey,
+        headRoom,
+        runKey: getRunKey(lab)
+      };
+    }
+    if (!canStart) {
+      return { ok: false, reason: "当前页面暂不支持重新开始操作" };
+    }
+    let nonPartyCount = actions.length;
+    if (actions[0]?.partyID) nonPartyCount -= 1;
+    const insertToFront = Boolean(state?.characterSetting?.insertToFrontOnStartNow);
+    const queueCap = Number(state?.characterInfo?.actionQueueCap || 0);
+    if (insertToFront && actions.length > 0 && queueCap > 0 && nonPartyCount >= queueCap) {
+      return { ok: false, reason: "动作队列已满，无法立即开始" };
+    }
+    if (!insertToFront && actions.length >= 2) {
+      return { ok: false, reason: "存在多个排队动作，请手动开始以免清空队列" };
+    }
+    return { ok: true, mode: "start", headKey, headRoom, runKey: getRunKey(lab) };
+  }
+
+  function planQuickRestart(state, runtime = {}) {
+    const {
+      enabled = true,
+      estimate = null,
+      adviceState = "unavailable",
+      session = null,
+      pending = null,
+      notice = null,
+      canCancel = false,
+      canStart = false,
+      canPromote = false,
+      nowMs = Date.now()
+    } = runtime;
+
+    if (!enabled) {
+      return { visible: false, phase: "disabled", status: "idle", actionableCount: 0, nextStep: null };
+    }
+
+    const activeExplore = getActiveExploreAction(state);
+    const lab = state?.characterLabyrinth;
+    const labActive = isLabyrinthActive(lab);
+    const runKey = getRunKey(lab);
+    const path = parsePath(lab?.pathData);
+    const headKey = toRoomKey(path[0]);
+    const headRoom = getRoomAt(lab?.roomData, headKey);
+
+    if (pending) {
+      const remaining = pending.stepKind === "stop" ? 2 : 1;
+      const busyLabel =
+        pending.stepKind === "stop" ? "撤离中…" : pending.stepKind === "promote" ? "置顶中…" : "重开中…";
+      return {
+        visible: true,
+        phase: "pending",
+        status: "pending",
+        inFlight: true,
+        actionableCount: remaining,
+        nextStep: null,
+        emphasized: true,
+        canDismiss: false,
+        roomTitle: pending.roomTitle || session?.roomTitle || "",
+        buttonLabel: busyLabel,
+        hint: "",
+        isWarn: false
+      };
+    }
+
+    if (session?.phase === "reentering") {
+      if (!labActive || (session.runKey && runKey && session.runKey !== runKey)) {
+        return { visible: false, phase: "expired", status: "idle", actionableCount: 0, nextStep: null };
+      }
+      const targetRoom = session.roomKey ? getRoomAt(lab.roomData, session.roomKey) : headRoom;
+      if (targetRoom?.isCleared === true) {
+        return { visible: false, phase: "completed", status: "idle", actionableCount: 0, nextStep: null };
+      }
+      if (activeExplore && !hasLiveRoomData(state)) {
+        const expected = Math.max(1, Number(session.expectedSeconds) || 3);
+        const elapsed = Math.max(0, (nowMs - Number(session.startedAtMs || nowMs)) / 1000);
+        const rem = Math.max(0, expected - elapsed);
+        const suffix = rem > 0.05 ? ` ${rem.toFixed(1)}s` : "";
+        return {
+          visible: true,
+          phase: "reentering",
+          status: "reentering",
+          inFlight: true,
+          actionableCount: 0,
+          nextStep: null,
+          emphasized: false,
+          canDismiss: true,
+          roomTitle: session.roomTitle || "",
+          buttonLabel: `重返房间中…${suffix}`,
+          hint: "",
+          isWarn: false
+        };
+      }
+    }
+
+    if (session?.phase === "await_start") {
+      if (activeExplore) {
+        return { visible: false, phase: "completed", status: "idle", actionableCount: 0, nextStep: null };
+      }
+      if (!labActive || (session.runKey && runKey && session.runKey !== runKey)) {
+        return { visible: false, phase: "expired", status: "idle", actionableCount: 0, nextStep: null };
+      }
+      const targetRoom = session.roomKey ? getRoomAt(lab.roomData, session.roomKey) : headRoom;
+      if (targetRoom?.isCleared === true) {
+        return {
+          visible: true,
+          phase: "cleared",
+          status: "blocked",
+          inFlight: false,
+          actionableCount: 0,
+          nextStep: null,
+          emphasized: false,
+          canDismiss: true,
+          roomTitle: session.roomTitle || "",
+          buttonLabel: "已通关",
+          hint: "该房间已通关，无需重开",
+          isWarn: false
+        };
+      }
+      const startCheck = evaluateStartPreconditions(state, {
+        afterCancelingFirst: false,
+        canStart,
+        canPromote,
+        expectedRoomKey: session.roomKey || ""
+      });
+      if (!startCheck.ok) {
+        return {
+          visible: true,
+          phase: "await_start",
+          status: "blocked",
+          inFlight: false,
+          actionableCount: 0,
+          nextStep: null,
+          emphasized: false,
+          canDismiss: true,
+          roomTitle: session.roomTitle || "",
+          buttonLabel: "需手动处理",
+          hint: notice?.text || startCheck.reason,
+          isWarn: true
+        };
+      }
+      const isPromote = startCheck.mode === "promote";
+      return {
+        visible: true,
+        phase: "await_start",
+        status: "ready",
+        inFlight: false,
+        actionableCount: 1,
+        nextStep: isPromote
+          ? {
+              kind: "promote",
+              actionId: startCheck.actionId,
+              label: "置顶迷宫探索",
+              runKey: startCheck.runKey,
+              roomKey: startCheck.headKey
+            }
+          : {
+              kind: "start",
+              label: "重新进入当前房间",
+              runKey: startCheck.runKey,
+              roomKey: startCheck.headKey
+            },
+        emphasized: true,
+        canDismiss: true,
+        roomTitle: session.roomTitle || "",
+        buttonLabel: isPromote ? "置顶重进（2/2）" : "重新进入（2/2）",
+        hint: notice?.text || "",
+        isWarn: Boolean(notice?.isWarn)
+      };
+    }
+
+    const inLiveRoom = Boolean(activeExplore && (estimate || hasLiveRoomData(state)));
+    if (!inLiveRoom) {
+      if (notice?.text && labActive) {
+        return {
+          visible: true,
+          phase: "notice",
+          status: "notice",
+          inFlight: false,
+          actionableCount: 0,
+          nextStep: null,
+          emphasized: false,
+          canDismiss: true,
+          roomTitle: notice.roomTitle || "",
+          buttonLabel: "已停止",
+          hint: notice.text,
+          isWarn: Boolean(notice.isWarn)
+        };
+      }
+      return { visible: false, phase: "idle", status: "idle", actionableCount: 0, nextStep: null };
+    }
+
+    if (adviceState === "done") {
+      return { visible: false, phase: "done", status: "idle", actionableCount: 0, nextStep: null };
+    }
+
+    const roomTitle = estimate
+      ? `${estimate.roomName || (estimate.isCombat ? "战斗" : "试炼")}${estimate.roomLevel > 0 ? ` Lv.${estimate.roomLevel}` : ""}`
+      : "";
+
+    if (adviceState === "mismatch") {
+      return {
+        visible: true,
+        phase: "in_room",
+        status: "blocked",
+        inFlight: false,
+        actionableCount: 0,
+        nextStep: null,
+        emphasized: false,
+        canDismiss: false,
+        roomTitle,
+        buttonLabel: "暂不可重开",
+        hint: "当前房间状态不一致，已暂停快速重开",
+        isWarn: true
+      };
+    }
+
+    if (!canCancel) {
+      return {
+        visible: true,
+        phase: "in_room",
+        status: "blocked",
+        inFlight: false,
+        actionableCount: 0,
+        nextStep: null,
+        emphasized: false,
+        canDismiss: false,
+        roomTitle,
+        buttonLabel: "暂不可重开",
+        hint: "当前页面暂不支持撤离操作",
+        isWarn: true
+      };
+    }
+
+    const startCheck = evaluateStartPreconditions(state, {
+      afterCancelingFirst: true,
+      canStart,
+      canPromote
+    });
+    if (!startCheck.ok) {
+      return {
+        visible: true,
+        phase: "in_room",
+        status: "blocked",
+        inFlight: false,
+        actionableCount: 0,
+        nextStep: null,
+        emphasized: false,
+        canDismiss: false,
+        roomTitle,
+        buttonLabel: "需手动处理",
+        hint: startCheck.reason,
+        isWarn: true
+      };
+    }
+
+    const recommended = adviceState === "restart";
+    return {
+      visible: true,
+      phase: "in_room",
+      status: "ready",
+      inFlight: false,
+      actionableCount: 2,
+      nextStep: {
+        kind: "stop",
+        actionId: activeExplore.id,
+        label: "撤离当前房间",
+        runKey: startCheck.runKey,
+        roomKey: startCheck.headKey
+      },
+      emphasized: recommended,
+      canDismiss: false,
+      roomTitle,
+      buttonLabel: recommended ? "撤离重开（1/2）" : "快速重开（1/2）",
+      hint: notice?.text || "",
+      isWarn: Boolean(notice?.isWarn)
+    };
+  }
+
+  root.MwiLabyrinthQuickRestart = Object.freeze({
+    EXPLORE_ACTION_HRID,
+    POLL_INTERVAL_MS,
+    REENTER_TICK_MS,
+    ACTION_TIMEOUT_MS,
+    buildStateFingerprint,
+    evaluateStartPreconditions,
+    planQuickRestart
+  });
+
+  root.MwiLabyrinthCalculatorModules ||= {};
+  root.MwiLabyrinthCalculatorModules["quick-restart"] = function (ctx) {
+    let session = null;
+    let pending = null;
+    let notice = null;
+    let pollTimerId = 0;
+    let reenterTimerId = 0;
+    let timeoutTimerId = 0;
+    let noticeTimerId = 0;
+    let wsWakeupTimerId = 0;
+
+    function clearPending() {
+      pending = null;
+      if (pollTimerId) {
+        ctx.clearInterval(pollTimerId);
+        pollTimerId = 0;
+      }
+      if (timeoutTimerId) {
+        ctx.clearTimeout(timeoutTimerId);
+        timeoutTimerId = 0;
+      }
+    }
+
+    function clearReenterTimer() {
+      if (reenterTimerId) {
+        ctx.clearInterval(reenterTimerId);
+        reenterTimerId = 0;
+      }
+    }
+
+    function startReenterTimer() {
+      clearReenterTimer();
+      reenterTimerId = ctx.setInterval(() => {
+        if (ctx.destroyed || session?.phase !== "reentering") {
+          clearReenterTimer();
+          return;
+        }
+        if (!ctx.syncQuickRestartOnState()) {
+          ctx.renderQuickRestartUi?.();
+        }
+      }, REENTER_TICK_MS);
+    }
+
+    function clearNotice() {
+      notice = null;
+      if (noticeTimerId) {
+        ctx.clearTimeout(noticeTimerId);
+        noticeTimerId = 0;
+      }
+    }
+
+    function setNotice(text, isWarn = false, roomTitle = "") {
+      clearNotice();
+      if (!text) return;
+      notice = { text, isWarn: Boolean(isWarn), roomTitle };
+      noticeTimerId = ctx.setTimeout(() => {
+        noticeTimerId = 0;
+        notice = null;
+        ctx.renderQuickRestartUi?.();
+      }, NOTICE_TTL_MS);
+    }
+
+    ctx.getQuickRestartHandlers = function getQuickRestartHandlers() {
+      const gamePage = ctx.getGamePageInstance?.() || null;
+      const panel = ctx.getLabyrinthPanelInstance?.() || null;
+      const cancel =
+        typeof gamePage?.handleCancelCharacterAction === "function"
+          ? (actionId) => gamePage.handleCancelCharacterAction(actionId)
+          : typeof panel?.props?.cancelCharacterActionHandler === "function"
+            ? (actionId) => panel.props.cancelCharacterActionHandler(actionId)
+            : null;
+      const start =
+        typeof gamePage?.handleNewCharacterAction === "function"
+          ? (...args) => gamePage.handleNewCharacterAction(...args)
+          : typeof panel?.props?.newCharacterActionHandler === "function"
+            ? (...args) => panel.props.newCharacterActionHandler(...args)
+            : null;
+      const promote =
+        typeof gamePage?.handleMoveCharacterActionToFront === "function"
+          ? (actionId) => gamePage.handleMoveCharacterActionToFront(actionId)
+          : typeof panel?.props?.moveCharacterActionToFrontHandler === "function"
+            ? (actionId) => panel.props.moveCharacterActionToFrontHandler(actionId)
+            : null;
+      return { cancel, start, promote };
+    };
+
+    ctx.hasActiveQuickRestartSession = function hasActiveQuickRestartSession() {
+      return Boolean(pending || session || notice);
+    };
+
+    ctx.notifyQuickRestartActionPacket = function notifyQuickRestartActionPacket() {
+      if (ctx.destroyed || !ctx.hasActiveQuickRestartSession() || wsWakeupTimerId) return;
+      wsWakeupTimerId = ctx.setTimeout(() => {
+        wsWakeupTimerId = 0;
+        if (!ctx.destroyed && ctx.hasActiveQuickRestartSession()) {
+          ctx.syncQuickRestartOnState();
+        }
+      }, 0);
+    };
+
+    ctx.syncQuickRestartOnState = function syncQuickRestartOnState(stateOverride = null) {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      let changed = false;
+
+      if (pending) {
+        const activeExplore = getActiveExploreAction(state);
+        const fingerprint = buildStateFingerprint(state);
+        if (pending.stepKind === "stop") {
+          if (!activeExplore && fingerprint !== pending.fingerprint) {
+            const finished = pending;
+            clearPending();
+            clearReenterTimer();
+            changed = true;
+            const lab = state?.characterLabyrinth;
+            const sameRun = isLabyrinthActive(lab) && (!finished.runKey || getRunKey(lab) === finished.runKey);
+            const targetRoom = sameRun ? getRoomAt(lab?.roomData, finished.roomKey) : null;
+            if (!sameRun) {
+              session = null;
+            } else if (targetRoom?.isCleared === true) {
+              session = null;
+              setNotice("该房间已通关，无需重开", false, finished.roomTitle);
+            } else {
+              session = {
+                phase: "await_start",
+                runKey: finished.runKey,
+                roomKey: finished.roomKey,
+                roomTitle: finished.roomTitle,
+                updatedAt: Date.now()
+              };
+              clearNotice();
+            }
+          }
+        } else if (pending.stepKind === "start" || pending.stepKind === "promote") {
+          if (activeExplore) {
+            const finished = pending;
+            clearPending();
+            clearNotice();
+            changed = true;
+            if (hasLiveRoomData(state)) {
+              session = null;
+              clearReenterTimer();
+            } else {
+              const expectedSeconds = Math.max(1, Number(ctx.gameTravelTiming?.restart) || 3);
+              session = {
+                phase: "reentering",
+                runKey: finished.runKey,
+                roomKey: finished.roomKey,
+                roomTitle: finished.roomTitle,
+                startedAtMs: Date.now(),
+                expectedSeconds
+              };
+              startReenterTimer();
+            }
+          }
+        }
+      }
+
+      if (!pending && session?.phase === "reentering") {
+        const activeExplore = getActiveExploreAction(state);
+        const lab = state?.characterLabyrinth;
+        const sameRun = isLabyrinthActive(lab) && (!session.runKey || getRunKey(lab) === session.runKey);
+        const targetRoom = sameRun ? getRoomAt(lab?.roomData, session.roomKey) : null;
+        const maxWaitMs = Math.max(((Number(session.expectedSeconds) || 3) + 5) * 1000, 8000);
+        const expired = Date.now() - Number(session.startedAtMs || 0) > maxWaitMs;
+        if (!sameRun || targetRoom?.isCleared === true || hasLiveRoomData(state) || expired) {
+          session = null;
+          clearReenterTimer();
+          changed = true;
+        } else if (!activeExplore) {
+          // Player manually stopped during the 3s travel -> return to Step 2 so they can click to re-enter.
+          session = {
+            phase: "await_start",
+            runKey: session.runKey,
+            roomKey: session.roomKey,
+            roomTitle: session.roomTitle,
+            updatedAt: Date.now()
+          };
+          clearReenterTimer();
+          changed = true;
+        }
+      }
+
+      if (!pending && session?.phase === "await_start") {
+        const activeExplore = getActiveExploreAction(state);
+        const lab = state?.characterLabyrinth;
+        const sameRun = isLabyrinthActive(lab) && (!session.runKey || getRunKey(lab) === session.runKey);
+        if (activeExplore || !sameRun) {
+          session = null;
+          clearNotice();
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        ctx.renderQuickRestartUi?.(state);
+      }
+      return changed;
+    };
+
+    ctx.getQuickRestartView = function getQuickRestartView(stateOverride = null, estimateOverride = undefined) {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      const estimate = estimateOverride === undefined ? ctx.latestLiveRoomEstimate : estimateOverride;
+      const adviceState = estimate ? ctx.getRestartAdviceState?.(estimate) || "unavailable" : "unavailable";
+      const handlers = ctx.getQuickRestartHandlers?.() || { cancel: null, start: null, promote: null };
+      return planQuickRestart(state, {
+        enabled: Boolean(ctx.restartAdviceEnabled),
+        estimate,
+        adviceState,
+        session,
+        pending,
+        notice,
+        canCancel: typeof handlers.cancel === "function",
+        canStart: typeof handlers.start === "function",
+        canPromote: typeof handlers.promote === "function",
+        nowMs: Date.now()
+      });
+    };
+
+    ctx.cancelQuickRestart = function cancelQuickRestart() {
+      if (pending) return false;
+      const had = Boolean(session || notice);
+      session = null;
+      clearReenterTimer();
+      clearNotice();
+      if (had) ctx.renderQuickRestartUi?.();
+      return had;
+    };
+
+    ctx.triggerQuickRestart = function triggerQuickRestart() {
+      if (ctx.destroyed || pending || !ctx.restartAdviceEnabled) return false;
+      const state = ctx.getGameState?.() || null;
+      ctx.syncQuickRestartOnState(state);
+      const handlers = ctx.getQuickRestartHandlers?.() || { cancel: null, start: null, promote: null };
+      const estimate = ctx.latestLiveRoomEstimate;
+      const adviceState = estimate ? ctx.getRestartAdviceState?.(estimate) || "unavailable" : "unavailable";
+      const plan = planQuickRestart(state, {
+        enabled: Boolean(ctx.restartAdviceEnabled),
+        estimate,
+        adviceState,
+        session,
+        pending,
+        notice,
+        canCancel: typeof handlers.cancel === "function",
+        canStart: typeof handlers.start === "function",
+        canPromote: typeof handlers.promote === "function",
+        nowMs: Date.now()
+      });
+      if (!plan.nextStep) {
+        ctx.renderQuickRestartUi?.(state);
+        return false;
+      }
+
+      const step = plan.nextStep;
+      const fingerprint = buildStateFingerprint(state);
+      clearNotice();
+      pending = {
+        stepKind: step.kind,
+        label: step.label,
+        fingerprint,
+        runKey: step.runKey || session?.runKey || "",
+        roomKey: step.roomKey || session?.roomKey || "",
+        roomTitle: plan.roomTitle || session?.roomTitle || "",
+        sentAt: Date.now()
+      };
+
+      try {
+        if (step.kind === "stop") {
+          if (typeof handlers.cancel !== "function") throw new Error("当前页面暂不支持撤离操作");
+          handlers.cancel(step.actionId);
+        } else if (step.kind === "promote") {
+          if (typeof handlers.promote !== "function") throw new Error("当前页面暂不支持置顶队列操作");
+          handlers.promote(step.actionId);
+        } else {
+          if (typeof handlers.start !== "function") throw new Error("当前页面暂不支持重新开始操作");
+          handlers.start(EXPLORE_ACTION_HRID, 0, false, 0, "", "", 0, 0, 0, true);
+        }
+      } catch (error) {
+        const failedTitle = pending.roomTitle;
+        clearPending();
+        setNotice(error?.message || "发送重开操作失败，请重试。", true, failedTitle);
+        ctx.renderQuickRestartUi?.();
+        return false;
+      }
+
+      // Check immediately in case the state transitioned synchronously.
+      if (ctx.syncQuickRestartOnState()) return true;
+
+      ctx.renderQuickRestartUi?.(state);
+      const sentStepKind = pending.stepKind;
+      const sentAt = pending.sentAt;
+      pollTimerId = ctx.setInterval(() => {
+        if (!pending || ctx.destroyed) {
+          clearPending();
+          return;
+        }
+        ctx.syncQuickRestartOnState();
+      }, POLL_INTERVAL_MS);
+      timeoutTimerId = ctx.setTimeout(() => {
+        if (!pending || pending.stepKind !== sentStepKind || pending.sentAt !== sentAt) return;
+        const failedLabel = pending.label;
+        const failedTitle = pending.roomTitle;
+        clearPending();
+        setNotice(`操作未生效（${failedLabel}），请检查连接或队列后重试。`, true, failedTitle);
+        ctx.renderQuickRestartUi?.();
+      }, ACTION_TIMEOUT_MS);
+      return true;
+    };
+
+    ctx.disposeQuickRestart = function disposeQuickRestart() {
+      clearPending();
+      clearReenterTimer();
+      clearNotice();
+      if (wsWakeupTimerId) {
+        ctx.clearTimeout(wsWakeupTimerId);
+        wsWakeupTimerId = 0;
+      }
+      session = null;
+    };
+  };
+})(globalThis);
+
 // SOURCE: src/calculator/live-combat.js
 // Real-time combat room win-rate estimation and optimal restart DP calibrated to WASM room stats.
 (function (root) {
@@ -30944,6 +31104,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
   const MIN_PRIOR_TRIALS = 200;
   const RESTART_ENTER_SAVING_SECONDS = 5;
   const RESTART_EXIT_SAVING_SECONDS = 2;
+  const RESTART_STAY_ONE_STEP_TOLERANCE_SECONDS = 0.75;
   const RESTART_CONFIRM_COUNT = 2;
   const RESTART_CONFIRM_SPAN_MS = 1000;
   const WILSON_MIN_FRESH_UPPER = 0.01;
@@ -31700,15 +31861,20 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       suppressedReason = "dryad_heal";
     }
 
-    const canRestartNow =
+    const canEvaluateRestart =
       !suppressedReason &&
       elapsedSeconds >= warmupSeconds &&
       remainingSeconds > 0 &&
-      inRestartRegion &&
       liveChance < calibrated.freshChance - 0.005;
+    const canRestartNow = canEvaluateRestart && inRestartRegion;
     const qualifiesRestart =
       canRestartNow && inPessimisticRestartRegion && pessimisticSaving > RESTART_ENTER_SAVING_SECONDS;
-    const staysRestart = canRestartNow && saving >= RESTART_EXIT_SAVING_SECONDS;
+    // Apply hysteresis to the one-step boundary too so a single crit does not cancel a high-saving
+    // restart advice while full-room saving remains >= 2s and waiting 2s barely beats restarting.
+    const staysRestart =
+      canEvaluateRestart &&
+      oneStepSaving >= -RESTART_STAY_ONE_STEP_TOLERANCE_SECONDS &&
+      saving >= RESTART_EXIT_SAVING_SECONDS;
 
     let decision = "continue";
     if (remainingSeconds <= 1e-6) {
@@ -32216,7 +32382,11 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       }
       ctx.syncRestartAdviceToggleState();
       if (next && !ctx.gameTravelTiming && typeof document !== "undefined") void ctx.loadGameTravelTiming?.();
-      if (!next) ctx.resetLiveCombatGate?.();
+      if (!next) {
+        ctx.resetLiveCombatGate?.();
+        ctx.resetLiveSkillingRestartLatch?.();
+        ctx.cancelQuickRestart?.();
+      }
       ctx.lastLiveActionRateToken = "";
       if (typeof document !== "undefined") {
         const state = ctx.getGameState?.() || null;
@@ -32239,6 +32409,15 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         restart: initialTravel + operationDelay,
         retry: Number(timing.retry)
       };
+    };
+    const SKILLING_WS_JITTER_GRACE_MAX_SECONDS = 1.25;
+    const SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS = 1.45;
+    ctx.liveSkillingRestartLatch = { timeoutAt: "", actionCounter: -1, progressKey: "", active: false };
+    ctx.resetLiveSkillingRestartLatch = () => {
+      ctx.liveSkillingRestartLatch.timeoutAt = "";
+      ctx.liveSkillingRestartLatch.actionCounter = -1;
+      ctx.liveSkillingRestartLatch.progressKey = "";
+      ctx.liveSkillingRestartLatch.active = false;
     };
     ctx.estimateRestart = (progress, estimate) => {
       if (!progress || !estimate) return null;
@@ -32287,19 +32466,65 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (!estimate.isEnhancing && Math.abs(x * estimate.progressPerSuccess - estimate.currentWorkValue) > 1e-5)
         return unavailable("进度与每次行动收益不一致，暂不建议撤离重开");
       const ideal = estimate.attemptsLeft * interval + model.tail;
-      // Once the next result is due, the old state cannot tell us what happened.
-      // Do not silently clamp a stale packet into an immediate, still-pending action.
-      const wait = estimate.attemptsLeft === 0 ? remaining : remaining - ideal + interval;
-      if (remaining <= 0 || remaining > ideal + 0.25 || wait <= 0)
-        return unavailable("正在等待新的动作结果，暂不建议撤离重开");
-      const evaluated = model.evaluate(
-        estimate.attemptsLeft,
-        Math.min(goal, x),
-        Math.min(wait, estimate.attemptsLeft ? interval : model.tail)
+      const timeoutAt = String(progress.timeoutAt || "");
+      const skillingHealth = ctx.liveSkillingHealth;
+      const wsMatched = Boolean(
+        skillingHealth?.wsAnchored &&
+        timeoutAt &&
+        skillingHealth.timeoutAt === timeoutAt &&
+        skillingHealth.actionCounter === counter
       );
+      const jitterGrace =
+        wsMatched && estimate.attemptsLeft > 0 ? Math.min(SKILLING_WS_JITTER_GRACE_MAX_SECONDS, interval * 0.45) : 0;
+      // Once the next result is overdue beyond brief WS jitter, the old state cannot tell us what happened.
+      const wait = estimate.attemptsLeft === 0 ? remaining : remaining - ideal + interval;
+      if (remaining <= 0 || remaining > ideal + 0.25 || wait <= -jitterGrace || (!jitterGrace && wait <= 0)) {
+        ctx.resetLiveSkillingRestartLatch();
+        return unavailable("正在等待新的动作结果，暂不建议撤离重开");
+      }
+      const clampedWait = Math.max(0, Math.min(wait, estimate.attemptsLeft ? interval : model.tail));
+      const evaluated = model.evaluate(estimate.attemptsLeft, Math.min(goal, x), clampedWait);
       if (!evaluated) return null;
+      const latch = ctx.liveSkillingRestartLatch;
+      const progressKey = estimate.isEnhancing
+        ? `enh:${estimate.currentLevel}/${estimate.targetLevel}`
+        : `work:${Math.round(estimate.currentWorkValue)}/${Math.round(estimate.targetWorkValue)}`;
+      const sameActionStep = Boolean(
+        timeoutAt &&
+        latch.timeoutAt === timeoutAt &&
+        latch.actionCounter === counter &&
+        latch.progressKey === progressKey
+      );
+      const commitSaving = Number.isFinite(evaluated.commitSaving) ? evaluated.commitSaving : evaluated.saving;
+      let decision = evaluated.decision;
+      let latched = false;
+      if (decision === "done") {
+        ctx.resetLiveSkillingRestartLatch();
+      } else if (decision === "restart" && commitSaving > 2) {
+        if (timeoutAt && estimate.attemptsLeft > 0) {
+          latch.timeoutAt = timeoutAt;
+          latch.actionCounter = counter;
+          latch.progressKey = progressKey;
+          latch.active = true;
+        }
+      } else if (
+        sameActionStep &&
+        latch.active &&
+        estimate.attemptsLeft > 0 &&
+        commitSaving > 2 &&
+        evaluated.saving >= -SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS
+      ) {
+        // Keep an already-triggered restart advice stable through the tail of the same action
+        // unless waiting for this single action clearly beats restarting by > 1.45s.
+        decision = "restart";
+        latched = true;
+      } else {
+        ctx.resetLiveSkillingRestartLatch();
+      }
       return {
         ...evaluated,
+        decision,
+        latched,
         freshChance: ctx.clamp01(model.probability[model.count]?.[0] ?? 0)
       };
     };
@@ -32526,10 +32751,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     };
 
     ctx.LIVE_ROOM_CARD_ID = "mwi-labyrinth-calc-live-card";
-    ctx.syncLiveRoomPanelCard = (estimate) => {
+    ctx.syncLiveRoomPanelCard = (estimate, stateOverride = null) => {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      const qr = ctx.getQuickRestartView?.(state, estimate) || { visible: false };
       const dock = document.getElementById("mwi-labyrinth-calc-dock");
       let card = document.getElementById(ctx.LIVE_ROOM_CARD_ID);
-      if (!dock || !estimate) {
+      if (!dock || (!estimate && !qr.visible)) {
         if (card) card.hidden = true;
         return;
       }
@@ -32539,10 +32766,109 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         card.id = ctx.LIVE_ROOM_CARD_ID;
         card.className = "mwi-labyrinth-calc-live-card";
         card.setAttribute("aria-label", "当前房间实时胜率");
+        const body = document.createElement("div");
+        body.className = "mwi-labyrinth-calc-live-card__body";
+        const actions = document.createElement("div");
+        actions.className = "mwi-labyrinth-calc-live-card__actions";
+        actions.hidden = true;
+        const actionRow = document.createElement("div");
+        actionRow.className = "mwi-labyrinth-calc-live-card__action-row";
+        const restartBtn = document.createElement("button");
+        restartBtn.type = "button";
+        restartBtn.className = "mwi-labyrinth-calc-live-card__restart-btn";
+        restartBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          ctx.triggerQuickRestart?.();
+        });
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "mwi-labyrinth-calc-live-card__cancel-btn";
+        cancelBtn.textContent = "取消";
+        cancelBtn.hidden = true;
+        cancelBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          ctx.cancelQuickRestart?.();
+        });
+        actionRow.append(restartBtn);
+        const metaRow = document.createElement("div");
+        metaRow.className = "mwi-labyrinth-calc-live-card__action-meta";
+        const hintEl = document.createElement("div");
+        hintEl.className = "mwi-labyrinth-calc-live-card__action-hint";
+        hintEl.setAttribute("role", "status");
+        hintEl.setAttribute("aria-live", "polite");
+        metaRow.append(hintEl, cancelBtn);
+        actions.append(actionRow, metaRow);
+        // Pin quick-restart controls at the top of the card so repeated clicks never suffer layout shift.
+        card.append(actions, body);
         dock.prepend(card);
       }
-      const adviceState = ctx.getRestartAdviceState(estimate);
+
+      const body = card.querySelector(".mwi-labyrinth-calc-live-card__body");
+      const actions = card.querySelector(".mwi-labyrinth-calc-live-card__actions");
+      const restartBtn = card.querySelector(".mwi-labyrinth-calc-live-card__restart-btn");
+      const cancelBtn = card.querySelector(".mwi-labyrinth-calc-live-card__cancel-btn");
+      const hintEl = card.querySelector(".mwi-labyrinth-calc-live-card__action-hint");
+
+      const syncActionBar = () => {
+        if (!actions || !restartBtn || !cancelBtn || !hintEl) return;
+        actions.hidden = !qr.visible;
+        if (!qr.visible) return;
+        const showPrimaryBtn = qr.phase !== "notice";
+        restartBtn.hidden = !showPrimaryBtn;
+        if (showPrimaryBtn) {
+          if (restartBtn.textContent !== qr.buttonLabel) restartBtn.textContent = qr.buttonLabel;
+          restartBtn.disabled = !qr.nextStep || Boolean(qr.inFlight);
+          restartBtn.setAttribute("aria-busy", String(Boolean(qr.inFlight)));
+          restartBtn.dataset.emphasis = qr.emphasized ? "primary" : "secondary";
+          restartBtn.dataset.status = qr.status || "idle";
+          restartBtn.title = "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
+        }
+        cancelBtn.hidden = !qr.canDismiss;
+        const nextHint = qr.hint || "";
+        hintEl.hidden = !nextHint;
+        if (hintEl.textContent !== nextHint) hintEl.textContent = nextHint;
+        hintEl.dataset.warn = qr.isWarn ? "true" : "false";
+        const metaRow = hintEl.parentElement;
+        if (metaRow) metaRow.hidden = !nextHint && !qr.canDismiss;
+      };
+
       card.hidden = false;
+      if (!estimate) {
+        const cardAdvice = qr.phase === "await_start" || qr.phase === "pending" ? "restart" : "unavailable";
+        card.dataset.advice = cardAdvice;
+        card.dataset.mode = "restart";
+        const roomTitle = qr.roomTitle || "迷宫房间";
+        const pillText =
+          qr.phase === "reentering"
+            ? "重返房间中"
+            : qr.inFlight
+              ? qr.buttonLabel
+              : qr.phase === "await_start"
+                ? "已撤离 · 待重进"
+                : qr.phase === "cleared"
+                  ? "已通关"
+                  : "快速重开";
+        const renderKey = `qr|${roomTitle}|${pillText}|${cardAdvice}`;
+        if (body && card.dataset.renderKey !== renderKey) {
+          card.dataset.renderKey = renderKey;
+          body.textContent = "";
+          const head = document.createElement("div");
+          head.className = "mwi-labyrinth-calc-live-card__head";
+          const titleEl = document.createElement("strong");
+          titleEl.className = "mwi-labyrinth-calc-live-card__title";
+          titleEl.textContent = roomTitle;
+          const pill = document.createElement("span");
+          pill.className = "mwi-labyrinth-calc-live-card__pill";
+          pill.textContent = pillText;
+          head.append(titleEl, pill);
+          body.append(head);
+        }
+        card.title = qr.hint || "每次点击执行 1 步，不会自动撤离或重新开始。";
+        syncActionBar();
+        return;
+      }
+
+      const adviceState = ctx.getRestartAdviceState(estimate);
       card.dataset.advice = adviceState;
       card.dataset.mode = estimate.isCombat ? "combat" : estimate.isEnhancing ? "enhancing" : "skilling";
 
@@ -32603,68 +32929,71 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 
       let noteText = "";
       if (adviceState === "restart") {
-        if (estimate.isCombat && r?.isDryad) noteText = "超时必败（怪物会回血，估算偏差较大）";
-      } else if (adviceState === "continue") {
-        if (estimate.isCombat && r?.confirming) noteText = "已达重开门槛，连续确认中（≥1s）";
-        else if (!estimate.isCombat && r?.decision === "restart") noteText = "预计省时不足 2s，保留本场";
-      } else if (adviceState === "warmup") {
-        noteText = "开局前 8s 波动较大，暂不建议重开";
+        if (estimate.isCombat && r?.isDryad) noteText = "超时必败（怪物回血）";
       } else if (adviceState === "low-confidence") {
         const trials = Math.floor(Number(estimate.trials ?? r?.trials) || 0);
-        noteText = trials > 0 ? `先验样本仅 ${trials} 场（<200），不触发重开` : "先验样本不足 200 场，不触发重开";
-      } else if (adviceState === "death-dominated") {
-        noteText = "死亡主导房（未计己方血量），不触发重开";
-      } else if (adviceState === "dryad") {
-        noteText = "怪物会回血，仅超时必败时提示重开";
+        noteText = trials > 0 ? `样本 ${trials} 场 (<200)` : "样本不足 200 场";
       } else if (adviceState === "stale") {
         const sec = Math.max(3, Math.floor(Number(estimate.staleSeconds) || 0));
-        noteText = `数据已停更 ${sec}s，已撤下建议`;
+        noteText = `已停更 ${sec}s`;
       } else if (adviceState === "mismatch") {
-        noteText = estimate.restartUnavailable || "房间与实时状态不一致，已撤下建议";
-      } else if (adviceState === "unavailable") {
-        if (estimate.loading) noteText = "正在补算本房开局模拟数据...";
-        else if (ctx.restartAdviceEnabled) noteText = estimate.restartUnavailable || "等待完整动作数据";
+        noteText = "房间状态不一致";
+      } else if (adviceState === "unavailable" && estimate.loading) {
+        noteText = "补算开局数据中…";
       }
 
       const renderKey = `${roomTitle}|${badgeLabel}|${livePct}|${freshText}|${etaText}|${noteText}|${adviceState}`;
-      if (card.dataset.renderKey === renderKey) return;
-      card.dataset.renderKey = renderKey;
-      card.textContent = "";
+      if (body && card.dataset.renderKey !== renderKey) {
+        card.dataset.renderKey = renderKey;
+        body.textContent = "";
 
-      const head = document.createElement("div");
-      head.className = "mwi-labyrinth-calc-live-card__head";
-      const titleEl = document.createElement("strong");
-      titleEl.className = "mwi-labyrinth-calc-live-card__title";
-      titleEl.textContent = roomTitle;
-      const pill = document.createElement("span");
-      pill.className = "mwi-labyrinth-calc-live-card__pill";
-      pill.textContent = badgeLabel;
-      head.append(titleEl, pill);
+        const head = document.createElement("div");
+        head.className = "mwi-labyrinth-calc-live-card__head";
+        const titleEl = document.createElement("strong");
+        titleEl.className = "mwi-labyrinth-calc-live-card__title";
+        titleEl.textContent = roomTitle;
+        const pill = document.createElement("span");
+        pill.className = "mwi-labyrinth-calc-live-card__pill";
+        pill.textContent = badgeLabel;
+        head.append(titleEl, pill);
 
-      const metrics = document.createElement("div");
-      metrics.className = "mwi-labyrinth-calc-live-card__metrics";
-      const chanceEl = document.createElement("span");
-      chanceEl.className = "mwi-labyrinth-calc-live-card__chance";
-      chanceEl.textContent = `${estimate.isCombat ? "实时约 " : "实时 "}${livePct}`;
-      const freshEl = document.createElement("span");
-      freshEl.className = "mwi-labyrinth-calc-live-card__fresh";
-      freshEl.textContent = freshText;
-      metrics.append(chanceEl, freshEl);
+        const metrics = document.createElement("div");
+        metrics.className = "mwi-labyrinth-calc-live-card__metrics";
+        const chanceEl = document.createElement("span");
+        chanceEl.className = "mwi-labyrinth-calc-live-card__chance";
+        chanceEl.textContent = `${estimate.isCombat ? "实时约 " : "实时 "}${livePct}`;
+        const freshEl = document.createElement("span");
+        freshEl.className = "mwi-labyrinth-calc-live-card__fresh";
+        freshEl.textContent = freshText;
+        metrics.append(chanceEl, freshEl);
 
-      card.append(head, metrics);
-      if (etaText) {
-        const etaEl = document.createElement("div");
-        etaEl.className = "mwi-labyrinth-calc-live-card__eta";
-        etaEl.textContent = etaText;
-        card.append(etaEl);
-      }
-      if (noteText) {
-        const reasonEl = document.createElement("div");
-        reasonEl.className = "mwi-labyrinth-calc-live-card__reason";
-        reasonEl.textContent = noteText;
-        card.append(reasonEl);
+        body.append(head, metrics);
+        if (etaText) {
+          const etaEl = document.createElement("div");
+          etaEl.className = "mwi-labyrinth-calc-live-card__eta";
+          etaEl.textContent = etaText;
+          body.append(etaEl);
+        }
+        if (noteText) {
+          const reasonEl = document.createElement("div");
+          reasonEl.className = "mwi-labyrinth-calc-live-card__reason";
+          reasonEl.textContent = noteText;
+          body.append(reasonEl);
+        }
       }
       card.title = ctx.formatLabyrinthLiveEstimateTitle(estimate);
+      syncActionBar();
+    };
+    ctx.renderQuickRestartUi = (stateOverride = null) => {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      const stillHasLiveData = Boolean(
+        state?.labyrinthRoomProgress ||
+        (Array.isArray(state?.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0)
+      );
+      if (!stillHasLiveData && ctx.latestLiveRoomEstimate) {
+        ctx.clearLiveActionRateDisplay?.();
+      }
+      ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate, state);
     };
     const toggleDistribution = ctx.setRoomDistributionEnabled;
     ctx.setRoomDistributionEnabled = (enabled) => {
@@ -32686,7 +33015,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       dock.hidden = false;
       const panel = ctx.createControlPanel();
       if (panel.parentElement !== dock) dock.append(panel);
-      if (ctx.latestLiveRoomEstimate) ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate);
+      if (ctx.latestLiveRoomEstimate || ctx.hasActiveQuickRestartSession?.()) {
+        ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate);
+      }
       for (const input of panel.querySelectorAll('input[type="number"]'))
         if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", "战斗模拟预算，每份为 120 秒模拟时长");
       return panel;
@@ -32702,26 +33033,45 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 #mwi-labyrinth-calc-dock h3{margin:0 0 8px;font-size:13px;font-weight:600;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}{gap:6px;}
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
-#mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS},#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:2px 8px;border-radius:6px;background:#24283f;border:1px solid #383d5d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{width:13px;height:13px;margin:0;accent-color:#43c4ad;flex:0 0 auto;}
+#mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
+#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:12px;line-height:1.4;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:0 9px;border-radius:8px;background:#171928;border:1px solid #30344d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;transition:border-color .15s ease,background-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS}:hover{border-color:#444b6e;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{order:1;position:relative;appearance:none;-webkit-appearance:none;width:28px;height:16px;margin:0;border:1px solid #3e4466;border-radius:999px;background:#262b42;cursor:pointer;flex:0 0 auto;transition:background-color .15s ease,border-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:#9da6be;transition:transform .15s ease,background-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked{background:#43c4ad;border-color:#43c4ad;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked::after{transform:translateX(12px);background:#10201f;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
 .${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}
-#${ctx.LIVE_ROOM_CARD_ID}{margin:0 0 8px;padding:7px 9px;border-radius:6px;border:1px solid #444a68;background:#202438;color:#edf0fa;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;box-sizing:border-box;max-width:100%;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"]{border-color:rgba(233,196,135,.6);background:rgba(233,196,135,.12);}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"]{border-color:rgba(196,181,253,.45);background:rgba(148,163,184,.1);}
+#${ctx.LIVE_ROOM_CARD_ID}{margin:0 0 8px;padding:8px;border-radius:8px;border:1px solid #30344d;background:#171928;color:#edf0fa;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;box-sizing:border-box;max-width:100%;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"]{border-color:rgba(233,196,135,.55);background:linear-gradient(180deg,rgba(233,196,135,.09),rgba(233,196,135,.03)),#171928;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"]{border-color:#3f4565;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 6px;margin-bottom:4px;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__title{font-size:12px;font-weight:650;color:#edf0fa;min-width:0;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 1 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:650;background:rgba(145,223,203,.15);color:#91dfcb;white-space:normal;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__pill{background:rgba(233,196,135,.22);color:#e9c487;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="warmup"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="unavailable"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"] .mwi-labyrinth-calc-live-card__pill{background:rgba(172,182,202,.18);color:#d7dcec;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 1 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(145,223,203,.14);color:#91dfcb;white-space:normal;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__pill{background:rgba(233,196,135,.2);color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="warmup"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="unavailable"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"] .mwi-labyrinth-calc-live-card__pill{background:#24283f;color:#b7bfd4;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__metrics{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 6px;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:14px;font-weight:700;color:#8edbc5;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__chance{color:#edcc8c;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__fresh{font-size:11px;color:#acb6ca;white-space:nowrap;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#c1c4d8;margin-top:3px;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#c8d0e4;margin-top:3px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:15px;font-weight:700;color:#91dfcb;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__chance{color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__fresh{font-size:11px;color:#9da6be;white-space:nowrap;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#9da6be;margin-top:2px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#b7bfd4;margin-top:2px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions{margin:0 0 7px;padding:0 0 7px;border-bottom:1px solid #262a40;display:flex;flex-direction:column;gap:5px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions[hidden]{display:none;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-row{display:flex;align-items:center;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn{width:100%;min-width:0;min-height:28px;height:28px;padding:0 10px;border-radius:6px;border:1px solid #383d5d;background:#24283f;color:#edf0fa;font:600 12px/1 inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .15s ease,border-color .15s ease;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn:hover:not(:disabled){background:#34394f;border-color:#555e82;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn[data-emphasis="primary"]{border-color:rgba(233,196,135,.6);background:rgba(233,196,135,.18);color:#f4d69c;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn[data-emphasis="primary"]:hover:not(:disabled){background:rgba(233,196,135,.26);border-color:rgba(233,196,135,.8);}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn:disabled{opacity:.6;cursor:not-allowed;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__cancel-btn{flex:0 0 auto;margin-left:auto;min-height:20px;height:20px;padding:0 7px;border-radius:4px;border:1px solid #383d5d;background:#24283f;color:#b7bfd4;font:500 11px/1 inherit;cursor:pointer;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__cancel-btn:hover{background:#34394f;color:#edf0fa;border-color:#555e82;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-hint{flex:1 1 auto;min-width:0;font-size:11px;color:#b7bfd4;line-height:1.35;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-hint[data-warn="true"]{color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID} [hidden]{display:none!important;}
 [id^="mwi-labyrinth-calc-"] :focus-visible{outline:2px solid #9bdfe9;outline-offset:2px;}
 .${ctx.PREVIEW_TOOLTIP_CLASS},.${ctx.ROOM_LOG_FLOAT_CLASS},.${ctx.ROOM_DISTRIBUTION_FLOAT_CLASS}{max-width:calc(100vw - 24px);max-height:75vh;overflow:auto;box-sizing:border-box;}
 @media(max-width:700px){.mwi-labyrinth-calc-clear-rate-preview{font-size:12px;}}
@@ -35773,6 +36123,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       "curve-engine",
       "controller",
       "game-timing",
+      "quick-restart",
       "integration",
       "room-results",
       "experience",
@@ -35800,6 +36151,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       observer?.disconnect();
       ctx.hidePreviewTooltip();
       ctx.recommendationPrefill?.dispose();
+      ctx.disposeQuickRestart?.();
       ctx.disposePresentation?.();
       void ctx.stopChallengeArchive?.();
       ctx.stopTokens?.();
@@ -35846,7 +36198,8 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       };
       let placements = [],
         anchors = [],
-        pendingChildList = false;
+        pendingChildList = false,
+        pendingHeaderSync = false;
       const visiblePlacements = () => {
         // Retain hidden anchors too: an ancestor outside the labyrinth can be
         // hidden and shown without adding/removing the map or table itself.
@@ -35854,6 +36207,30 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         return anchors.filter((node) => node.getClientRects().length);
       };
       const nativePanel = '[class*="LabyrinthPanel_labyrinthPanel"]';
+      const headerSelector = 'div[class*="Header_actionName"]';
+      const isLiveHeaderDetached = () => {
+        const host = ctx.getLiveActionRateHost?.();
+        if (!host) return false;
+        if (ctx.latestLiveRoomEstimate) {
+          const rateNode = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
+          if (!rateNode || rateNode.parentElement !== host) return true;
+        }
+        if (ctx.hasActiveQuickRestartSession?.()) {
+          const qr = ctx.getQuickRestartView?.();
+          if (qr?.visible && qr.compactLabel) {
+            const qrNode = document.getElementById(ctx.QUICK_RESTART_HEADER_ID);
+            if (!qrNode || qrNode.parentElement !== host) return true;
+          }
+        }
+        return false;
+      };
+      const isHeaderMutation = (record) => {
+        if (record.type !== "childList") return false;
+        if (!ctx.latestLiveRoomEstimate && !ctx.hasActiveQuickRestartSession?.()) return false;
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (!target || target.closest(owned)) return false;
+        return Boolean(target.closest(headerSelector));
+      };
       const relevantMutation = (record) => {
         const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (!target || target.closest(owned)) return false;
@@ -35873,7 +36250,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         observerFrame = null;
         if (ctx.destroyed || document.hidden) return;
         const sawChildList = pendingChildList;
+        const needHeaderSync = pendingHeaderSync;
         pendingChildList = false;
+        pendingHeaderSync = false;
+        if (needHeaderSync && isLiveHeaderDetached()) {
+          ctx.refreshLiveActionRateDisplay?.(ctx.getGameState?.());
+        }
         const next = visiblePlacements();
         if (next.length === placements.length && next.every((node, i) => node === placements[i])) {
           // Attribute observation is only for opening/closing. Keep data refreshes on the existing child-list path.
@@ -35891,8 +36273,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         }
       };
       observer = new MutationObserver((records) => {
-        if (document.hidden || !records.some(relevantMutation)) return;
-        if (records.some((record) => record.type === "childList")) pendingChildList = true;
+        if (document.hidden) return;
+        const headerDetached = records.some(isHeaderMutation) && isLiveHeaderDetached();
+        const hasRelevant = records.some(relevantMutation);
+        if (!headerDetached && !hasRelevant) return;
+        if (headerDetached) pendingHeaderSync = true;
+        if (hasRelevant && records.some((record) => record.type === "childList")) pendingChildList = true;
         if (observerFrame !== null) return;
         observerFrame =
           typeof window.requestAnimationFrame === "function"
@@ -35904,7 +36290,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (document.hidden) return;
         if (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) {
           ctx.schedulePanelRefresh();
-        } else if (ctx.isLiveLabyrinthChallengeActive?.()) {
+        } else if (ctx.isLiveLabyrinthChallengeActive?.() || ctx.hasActiveQuickRestartSession?.()) {
           ctx.refreshLiveActionRateDisplay(ctx.getGameState?.());
         }
       }, ctx.PANEL_REFRESH_POLL_MS);
@@ -38141,7 +38527,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.35",
+    version: "0.12.36",
     status: "ready",
     plan: core?.plan,
     destroy() {

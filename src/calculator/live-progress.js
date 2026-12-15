@@ -136,6 +136,9 @@
     ctx.liveServerClockOffsetMs = null;
     ctx.liveCombatHealth = {
       battleId: "",
+      roomKey: "",
+      roomMonsterHrid: "",
+      stateCombatStartTime: "",
       localStartMs: NaN,
       lastPacketLocalMs: NaN,
       lastWsBattleId: "",
@@ -146,6 +149,7 @@
     ctx.liveSkillingHealth = {
       timeoutAt: "",
       actionCounter: -1,
+      actionTimeMs: NaN,
       anchoredDeadlineMs: NaN,
       lastPacketLocalMs: NaN,
       wsAnchored: false
@@ -161,6 +165,9 @@
       ctx.liveLabyrinthContextActive = false;
       ctx.liveServerClockOffsetMs = null;
       ctx.liveCombatHealth.battleId = "";
+      ctx.liveCombatHealth.roomKey = "";
+      ctx.liveCombatHealth.roomMonsterHrid = "";
+      ctx.liveCombatHealth.stateCombatStartTime = "";
       ctx.liveCombatHealth.localStartMs = NaN;
       ctx.liveCombatHealth.lastPacketLocalMs = NaN;
       ctx.liveCombatHealth.lastWsBattleId = "";
@@ -169,9 +176,11 @@
       ctx.resetLiveCombatGate("");
       ctx.liveSkillingHealth.timeoutAt = "";
       ctx.liveSkillingHealth.actionCounter = -1;
+      ctx.liveSkillingHealth.actionTimeMs = NaN;
       ctx.liveSkillingHealth.anchoredDeadlineMs = NaN;
       ctx.liveSkillingHealth.lastPacketLocalMs = NaN;
       ctx.liveSkillingHealth.wsAnchored = false;
+      ctx.resetLiveSkillingRestartLatch?.();
     };
 
     ctx.recordLiveSkillingPacket = function recordLiveSkillingPacket(msg, nowMs = Date.now()) {
@@ -191,7 +200,7 @@
       const rawRemainingMs = Number.isFinite(timeoutAtMs) ? timeoutAtMs - now : NaN;
       const obviousClockSkew =
         Number.isFinite(rawRemainingMs) &&
-        (rawRemainingMs > expectedRemainingMs + 500 || rawRemainingMs < expectedRemainingMs - actionTimeMs - 500);
+        (rawRemainingMs > expectedRemainingMs + 200 || rawRemainingMs < expectedRemainingMs - actionTimeMs - 500);
 
       if (counterChanged && (sameRun || actionCounter === 0 || obviousClockSkew || !Number.isFinite(timeoutAtMs))) {
         // Anchor room deadline to local receipt moment to cancel client/server clock skew.
@@ -201,6 +210,7 @@
         }
         prev.timeoutAt = timeoutAt;
         prev.actionCounter = actionCounter;
+        prev.actionTimeMs = actionTimeMs;
         prev.anchoredDeadlineMs = anchoredDeadlineMs;
         prev.lastPacketLocalMs = now;
         prev.wsAnchored = true;
@@ -214,6 +224,7 @@
 
       prev.timeoutAt = timeoutAt;
       prev.actionCounter = actionCounter;
+      prev.actionTimeMs = actionTimeMs;
       prev.anchoredDeadlineMs = Number.isFinite(timeoutAtMs)
         ? timeoutAtMs + (Number.isFinite(ctx.liveServerClockOffsetMs) ? ctx.liveServerClockOffsetMs : 0)
         : NaN;
@@ -228,12 +239,22 @@
       if (!progress || typeof progress !== "object") return NaN;
       const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
       const timeoutAt = String(progress.timeoutAt || "");
-      if (
-        timeoutAt &&
-        ctx.liveSkillingHealth.timeoutAt === timeoutAt &&
-        Number.isFinite(ctx.liveSkillingHealth.anchoredDeadlineMs)
-      ) {
-        return (ctx.liveSkillingHealth.anchoredDeadlineMs - now) / 1000;
+      const health = ctx.liveSkillingHealth;
+      if (timeoutAt && health.timeoutAt === timeoutAt && Number.isFinite(health.anchoredDeadlineMs)) {
+        const progressCounter = Number(progress.actionCounter);
+        if (
+          Number.isInteger(progressCounter) &&
+          Number.isInteger(health.actionCounter) &&
+          health.actionCounter >= 0 &&
+          progressCounter !== health.actionCounter
+        ) {
+          const stepMs = Number(progress.actionTimeMs) || Number(health.actionTimeMs);
+          if (Number.isFinite(stepMs) && stepMs > 0) {
+            // Compensate if React state still holds a slightly older actionCounter than the latest WS anchor.
+            return (health.anchoredDeadlineMs + (health.actionCounter - progressCounter) * stepMs - now) / 1000;
+          }
+        }
+        return (health.anchoredDeadlineMs - now) / 1000;
       }
       const deadlineMs = Date.parse(timeoutAt);
       if (!Number.isFinite(deadlineMs)) return NaN;
@@ -250,6 +271,9 @@
         const serverStartMs = Date.parse(msg.combatStartTime);
         if (packetBattleId) health.lastWsBattleId = packetBattleId;
         health.battleId = packetBattleId;
+        health.roomKey = "";
+        health.roomMonsterHrid = "";
+        health.stateCombatStartTime = "";
         health.localStartMs = now;
         health.lastPacketLocalMs = now;
         health.lastHpKey = "";
@@ -257,7 +281,7 @@
         if (Number.isFinite(serverStartMs)) {
           ctx.liveServerClockOffsetMs = now - serverStartMs;
         }
-        ctx.resetLiveCombatGate(packetBattleId);
+        ctx.resetLiveCombatGate("");
         return;
       }
       if (msg.type === "battle_updated" || msg.type === "battle_consumable_ability_updated") {
@@ -282,6 +306,7 @@
       ctx.latestLiveRoomEstimate = null;
       ctx.lastLiveRoomProgressOverride = null;
       ctx.resetLiveCombatGate("");
+      ctx.resetLiveSkillingRestartLatch?.();
       ctx.syncLiveRoomPanelCard?.(null);
     };
 
@@ -338,7 +363,7 @@
       const doubleChance = ctx.normalizeChance(roomProgress.doubleProgressChance);
       const fallbackActionMs = (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) * 1000;
       const actionTimeMs = Math.max(1, ctx.finiteNumber(roomProgress.actionTimeMs, fallbackActionMs));
-      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs));
+      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs + 1e-9));
       const actionCounter = Math.max(0, Math.floor(ctx.finiteNumber(roomProgress.actionCounter, 0)));
       const attemptsLeft = Math.max(0, totalAttempts - actionCounter);
 
@@ -602,21 +627,49 @@
 
       // Maintain per-battle freshness and clock anchor state.
       const health = ctx.liveCombatHealth;
-      const hpKey = `${Math.round(hp.monsterCurrentHp)}/${Math.round(hp.monsterMaxHp)}/${Math.round(hp.playerHpRatio * 100)}`;
-      const gateKey = `${stateBattleId}|${roomKey}|${roomMonsterHrid}`;
-      if (stateBattleId !== health.battleId) {
-        health.battleId = stateBattleId;
+      const stateCombatStartTime = String(state?.combatStartTime || "");
+      const playerHpPart =
+        hp.playerCurrentHp !== null ? Math.round(hp.playerCurrentHp) : Math.round(hp.playerHpRatio * 100);
+      const hpKey = `${Math.round(hp.monsterCurrentHp)}/${Math.round(hp.monsterMaxHp)}/${playerHpPart}`;
+      const battleIdSwitched = Boolean(stateBattleId && health.battleId && stateBattleId !== health.battleId);
+      const roomSwitched = Boolean(
+        (roomKey && health.roomKey && roomKey !== health.roomKey) ||
+        (roomMonsterHrid && health.roomMonsterHrid && roomMonsterHrid !== health.roomMonsterHrid)
+      );
+      const unanchoredStartSwitched = Boolean(
+        !health.wsAnchored &&
+        stateCombatStartTime &&
+        health.stateCombatStartTime &&
+        stateCombatStartTime !== health.stateCombatStartTime
+      );
+      const effectiveBattleId = battleIdSwitched
+        ? stateBattleId
+        : stateBattleId || health.battleId || health.lastWsBattleId || "";
+      const gateKey = `${effectiveBattleId}|${roomKey}|${roomMonsterHrid}`;
+      if (battleIdSwitched || roomSwitched || unanchoredStartSwitched) {
+        health.battleId = stateBattleId || (battleIdSwitched ? stateBattleId : "");
+        health.roomKey = roomKey;
+        health.roomMonsterHrid = roomMonsterHrid;
+        health.stateCombatStartTime = stateCombatStartTime;
         health.localStartMs = NaN;
         health.wsAnchored = false;
         health.lastPacketLocalMs = nowMs;
         health.lastHpKey = hpKey;
         ctx.resetLiveCombatGate(gateKey);
-      } else if (!Number.isFinite(health.lastPacketLocalMs)) {
-        health.lastPacketLocalMs = nowMs;
-        health.lastHpKey = hpKey;
-      } else if (hpKey !== health.lastHpKey) {
-        health.lastHpKey = hpKey;
-        health.lastPacketLocalMs = nowMs;
+      } else {
+        if (stateBattleId && !health.battleId) {
+          health.battleId = stateBattleId;
+        }
+        if (roomKey && !health.roomKey) health.roomKey = roomKey;
+        if (roomMonsterHrid && !health.roomMonsterHrid) health.roomMonsterHrid = roomMonsterHrid;
+        if (stateCombatStartTime && !health.stateCombatStartTime) health.stateCombatStartTime = stateCombatStartTime;
+        if (!Number.isFinite(health.lastPacketLocalMs)) {
+          health.lastPacketLocalMs = nowMs;
+          health.lastHpKey = hpKey;
+        } else if (hpKey !== health.lastHpKey) {
+          health.lastHpKey = hpKey;
+          health.lastPacketLocalMs = nowMs;
+        }
       }
 
       const staleMs = Math.max(0, nowMs - health.lastPacketLocalMs);
@@ -829,7 +882,7 @@
         state?.combatStartTime || "",
         Math.round(hp.monsterCurrentHp),
         Math.round(hp.monsterMaxHp),
-        Math.round(hp.playerHpRatio * 100),
+        hp.playerCurrentHp !== null ? Math.round(hp.playerCurrentHp) : Math.round(hp.playerHpRatio * 100),
         Math.floor(nowMs / 1000),
         Math.floor(staleMs / 1000),
         staleMs > ctx.LIVE_COMBAT_STALE_MS ? 1 : 0,
@@ -849,14 +902,27 @@
 
     ctx.refreshLiveActionRateDisplay = function refreshLiveActionRateDisplay(state, roomProgressOverride = null) {
       const resolvedState = state && typeof state === "object" ? state : ctx.getGameState?.() || null;
+      ctx.syncQuickRestartOnState?.(resolvedState);
       if (resolvedState && typeof resolvedState === "object") {
         ctx.liveLabyrinthContextActive = Boolean(
           resolvedState.characterLabyrinth || resolvedState.labyrinthRoomProgress
         );
       }
-      const roomProgress =
-        roomProgressOverride ||
-        (resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null);
+      const stateRoomProgress =
+        resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null;
+      let roomProgress = roomProgressOverride || stateRoomProgress;
+      if (
+        !roomProgressOverride &&
+        stateRoomProgress &&
+        ctx.lastLiveRoomProgressOverride &&
+        String(stateRoomProgress.timeoutAt || "") &&
+        String(stateRoomProgress.timeoutAt || "") === String(ctx.lastLiveRoomProgressOverride.timeoutAt || "") &&
+        Number.isInteger(ctx.lastLiveRoomProgressOverride.actionCounter) &&
+        Number.isInteger(stateRoomProgress.actionCounter) &&
+        ctx.lastLiveRoomProgressOverride.actionCounter > stateRoomProgress.actionCounter
+      ) {
+        roomProgress = ctx.lastLiveRoomProgressOverride;
+      }
       if (roomProgress) {
         ctx.lastLiveRoomProgressOverride = roomProgressOverride || roomProgress;
         ctx.liveLabyrinthContextActive = true;
@@ -973,14 +1039,21 @@
       if (typeof rawData !== "string") {
         return;
       }
+      if (ctx.hasActiveQuickRestartSession?.() && rawData.includes('"actions_updated"')) {
+        ctx.notifyQuickRestartActionPacket?.();
+        return;
+      }
       if (rawData.includes('"labyrinth_updated"')) {
         try {
           const msg = JSON.parse(rawData);
           if (msg && msg.type === "labyrinth_updated") {
-            ctx.liveLabyrinthContextActive = Boolean(msg.characterLabyrinth);
-            if (!ctx.liveLabyrinthContextActive) {
-              ctx.resetLiveCombatGate("");
+            if (Object.prototype.hasOwnProperty.call(msg, "characterLabyrinth")) {
+              ctx.liveLabyrinthContextActive = Boolean(msg.characterLabyrinth);
+              if (!ctx.liveLabyrinthContextActive) {
+                ctx.resetLiveCombatGate("");
+              }
             }
+            ctx.notifyQuickRestartActionPacket?.();
           }
         } catch (_error) {
           // Ignore malformed message payloads.
@@ -996,6 +1069,7 @@
           ctx.recordLiveSkillingPacket(msg, Date.now());
           ctx.refreshLiveActionRateDisplay(null, msg);
           ctx.handleRoomLogProgressMessage(msg);
+          ctx.notifyQuickRestartActionPacket?.();
         } catch (_error) {
           // Ignore malformed message payloads.
         }
@@ -1011,6 +1085,7 @@
           if (!ctx.liveLabyrinthContextActive) return;
           ctx.recordLiveCombatPacket(msg, Date.now());
           ctx.scheduleLiveCombatRefresh();
+          ctx.notifyQuickRestartActionPacket?.();
         } catch (_error) {
           // Ignore malformed message payloads.
         }
@@ -1411,16 +1486,7 @@
       chanceNode.textContent = `${shownPercent}%`;
       etaNode.textContent = ctx.formatEtaText(expectedSeconds, shownPercent);
       badge.style.backgroundColor = ctx.getBadgeColor(probability);
-      badge.dataset.tier =
-        probability >= 0.95
-          ? "5"
-          : probability >= 0.8
-            ? "4"
-            : probability >= 0.6
-              ? "3"
-              : probability >= 0.4
-                ? "2"
-                : "1";
+      delete badge.dataset.tier;
       badge.title = details;
     };
 

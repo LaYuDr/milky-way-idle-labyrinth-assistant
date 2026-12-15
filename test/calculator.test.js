@@ -549,7 +549,7 @@ test("经验扫描可取消，设置覆盖全部十项且按角色隔离", async
   assert.equal(visited, 8);
 });
 
-test("胜率条保留五档映射并采用统一底部融合停靠条样式", async () => {
+test("胜率条样式及五档颜色与参考插件原版一致", async () => {
   const { ctx } = await fixture();
   assert.deepEqual([1, 0.9, 0.7, 0.5, 0.1].map(ctx.getBadgeColor), [
     "#1fbf60",
@@ -558,21 +558,15 @@ test("胜率条保留五档映射并采用统一底部融合停靠条样式", as
     "#d27a1f",
     "#d84b4b"
   ]);
+  const reference = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures/reference-badge-style.json"), "utf8"));
   const appearance = fs
     .readFileSync(path.join(__dirname, "../src/calculator/appearance.js"), "utf8")
     .replaceAll("ctx.", "");
-  const badgeCss = appearance.slice(
-    appearance.indexOf(".${BADGE_CLASS} {"),
-    appearance.indexOf(".${LIVE_ACTION_RATE_CLASS} {")
-  );
-  assert.match(badgeCss, /left:\s*1px;/);
-  assert.match(badgeCss, /right:\s*1px;/);
-  assert.match(badgeCss, /bottom:\s*1px;/);
-  assert.match(badgeCss, /height:\s*12px;/);
-  assert.match(badgeCss, /LabyrinthPanel_progressOverlay/);
-  for (const tier of ["1", "2", "3", "4", "5"]) {
-    assert.ok(badgeCss.includes(`[data-tier="${tier}"]`), `missing harmonized tier ${tier}`);
-  }
+  const badgeCss = (source) =>
+    source
+      .slice(source.indexOf(".${BADGE_CLASS} {"), source.indexOf(".${LIVE_ACTION_RATE_CLASS} {"))
+      .replace(/\s+/g, " ");
+  assert.equal(badgeCss(appearance), reference.badgeCss.replace(/\s+/g, " "));
 });
 
 test("专业升级的下一档代币花费与预览使用同一等级快照", async () => {
@@ -2453,4 +2447,136 @@ test("配装包含库存缺失装备时不更换该槽位：战斗与生活均�
     "/equipment_types/body": { hrid: "/items/new_body", enhancementLevel: 10 },
     "/equipment_types/off_hand": { hrid: "/items/new_shield", enhancementLevel: 8 }
   });
+});
+
+test("实时重开建议防闪烁：生活房WS抖动/读条中段/滞后state与战斗房空state.battleId均保持稳定", async () => {
+  const { ctx, sandbox } = await fixture({ identity: "anti-flicker", enableRestartAdvice: true });
+  let now = 1700000000000;
+  sandbox.__getNow = () => now;
+  vm.runInContext("Date.now = () => globalThis.__getNow()", sandbox);
+  ctx.gameTravelTiming = { restart: 3, retry: 1 };
+
+  // 1) Skilling: 350ms client clock skew (in the old 250ms..500ms deadzone) is anchored immediately on WS receipt.
+  const baseTimeoutIso = new Date(now + 90000 + 350).toISOString();
+  const skillingPacket = {
+    type: "labyrinth_room_progress",
+    actionCounter: 10,
+    actionTimeMs: 3000,
+    successRate: 0.55,
+    doubleProgressChance: 0.1,
+    progressPerAction: 100,
+    targetWorkValue: 2000,
+    currentWorkValue: 200,
+    timeoutAt: baseTimeoutIso
+  };
+  ctx.recordLiveSkillingPacket(skillingPacket, now);
+  const atStart = ctx.computeLabyrinthLiveSkillingEstimate(skillingPacket);
+  assert.ok(atStart?.restart, "350ms skewed packet should be anchored and evaluated");
+  assert.equal(ctx.getRestartAdviceState(atStart), "restart");
+
+  // Mid-action (2s into 3s action): saving dips slightly below 0 (-0.32s >= -1.2s) while commitSaving > 14s -> stays restart.
+  now += 2000;
+  const midAction = ctx.computeLabyrinthLiveSkillingEstimate(skillingPacket);
+  assert.equal(ctx.getRestartAdviceState(midAction), "restart");
+  assert.equal(midAction.restart.latched, true);
+
+  // Brief WS jitter after action due (3.5s elapsed -> wait = -0.5s within grace): does NOT flicker to unavailable.
+  now += 1500;
+  const jitter = ctx.computeLabyrinthLiveSkillingEstimate(skillingPacket);
+  assert.ok(jitter?.restart, "brief WS jitter should stay evaluated instead of flashing unavailable");
+  assert.equal(ctx.getRestartAdviceState(jitter), "restart");
+
+  // Overdue beyond jitter grace (5s elapsed -> wait = -2.0s): withdraws safely to unavailable.
+  now += 1500;
+  const overdue = ctx.computeLabyrinthLiveSkillingEstimate(skillingPacket);
+  assert.equal(overdue.restart, null);
+  assert.equal(ctx.getRestartAdviceState(overdue), "unavailable");
+
+  // 2) WS advances to actionCounter=11 before React state commits: stale state (counter=10) must not roll back or zero wait.
+  sandbox.document = { getElementById: () => null, querySelector: () => null };
+  ctx.getGameState = () => null;
+  ctx.upsertLiveActionRateDisplay = () => true;
+  ctx.syncLiveRoomPanelCard = () => {};
+  const nextPacket = { ...skillingPacket, actionCounter: 11, currentWorkValue: 200 };
+  ctx.recordLiveSkillingPacket(nextPacket, now);
+  ctx.refreshLiveActionRateDisplay(null, nextPacket);
+  const staleStateRemaining = ctx.getAnchoredSkillingRemainingSeconds(skillingPacket, now);
+  assert.ok(Math.abs(staleStateRemaining - 90) < 0.05);
+  ctx.refreshLiveActionRateDisplay({ labyrinthRoomProgress: skillingPacket });
+  assert.equal(ctx.latestLiveRoomEstimate.actionCounter, 11);
+  assert.equal(ctx.getRestartAdviceState(ctx.latestLiveRoomEstimate), "restart");
+
+  // Once action succeeds and advances progress meaningfully (x=3), latch clears and returns to continue.
+  now += 3000;
+  const recoveredPacket = { ...skillingPacket, actionCounter: 12, currentWorkValue: 400 };
+  ctx.recordLiveSkillingPacket(recoveredPacket, now);
+  const recovered = ctx.computeLabyrinthLiveSkillingEstimate(recoveredPacket);
+  assert.equal(ctx.getRestartAdviceState(recovered), "continue");
+
+  // 3) Combat: missing state.battleId must NOT ping-pong against WS battleId or wipe restartGate/wsAnchored.
+  ctx.resetLiveRoomHealth();
+  const room = {
+    roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+    monsterHrid: "/monsters/shadow_archer",
+    recommendedLevel: 95
+  };
+  const fullBaseline = {
+    trials: 2500,
+    successes: 1200,
+    failedByDeath: 0,
+    failedByTimeout: 1300,
+    totalSpentSeconds: 1200 * 102 + 1300 * 120,
+    minElapsedSeconds: 74,
+    maxElapsedSeconds: 120,
+    durationM2SecondsSquared: 2500 * 115,
+    durationSuccessComomentSeconds: 1200 * (102 - 111.36)
+  };
+  ctx.getSavedRoomResult = () => ({
+    combatPreview: { monsterHrid: room.monsterHrid, liveCombatBaseline: fullBaseline }
+  });
+  const makeNoBattleIdState = (monsterHp) => ({
+    character: { id: "anti-flicker" },
+    characterLabyrinth: {
+      startedAt: "2026-12-16T00:00:00Z",
+      currentFloor: 10,
+      pathData: JSON.stringify([{ x: 0, y: 0 }]),
+      roomData: [[room]]
+    },
+    // Intentionally omit battleId and combatStartTime on React state to verify WS anchoring persists.
+    labyrinthBattleMonsters: [
+      { combatMonsterHrid: room.monsterHrid, currentHitpoints: monsterHp, maxHitpoints: 10000 }
+    ],
+    combatUnitInBattle: { character: { id: "anti-flicker" }, currentHitpoints: 950, maxHitpoints: 1000 }
+  });
+
+  const battleStartMs = now;
+  ctx.recordLiveCombatPacket(
+    { type: "new_battle", battleId: "ws-b-1", combatStartTime: new Date(battleStartMs).toISOString() },
+    battleStartMs
+  );
+  // Partial labyrinth_updated without characterLabyrinth property must not disable WS pre-filter.
+  ctx.liveLabyrinthContextActive = true;
+  ctx.handleLiveActionRateWsMessage(JSON.stringify({ type: "labyrinth_updated", torchCount: 5 }));
+  assert.equal(ctx.liveLabyrinthContextActive, true);
+
+  now = battleStartMs + 40000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "ws-b-1" }, now);
+  const c1 = ctx.computeLabyrinthLiveCombatEstimate(makeNoBattleIdState(8800));
+  assert.equal(c1.wsAnchored, true);
+  assert.equal(ctx.getRestartAdviceState(c1), "continue");
+  assert.equal(c1.restart.confirming, true);
+
+  // 1s later with another battle_updated carrying WS battleId -> confirms restart instead of resetting gate!
+  now += 1000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "ws-b-1" }, now);
+  const c2 = ctx.computeLabyrinthLiveCombatEstimate(makeNoBattleIdState(8800));
+  assert.equal(c2.wsAnchored, true);
+  assert.equal(ctx.getRestartAdviceState(c2), "restart");
+
+  // Next battle_updated 1s later -> stays restart without flickering off!
+  now += 1000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "ws-b-1" }, now);
+  const c3 = ctx.computeLabyrinthLiveCombatEstimate(makeNoBattleIdState(8750));
+  assert.equal(c3.wsAnchored, true);
+  assert.equal(ctx.getRestartAdviceState(c3), "restart");
 });

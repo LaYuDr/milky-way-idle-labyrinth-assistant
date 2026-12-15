@@ -474,4 +474,20 @@ test("迟滞（进 >5s / 出 <2s）与连续 2 次（≥1s）确认状态机", (
   assert.equal(step7.confirming, true);
   const step8 = applyRestartGate(gate, strong, 16000, key);
   assert.equal(step8.decision, "restart");
+
+  // 7) One-step boundary hysteresis: while already active and full-room saving is still high (>= 2s),
+  // a brief crit dipping oneStepSaving slightly below 0 (within -0.75s tolerance) must not flicker off.
+  let boundary = null;
+  for (let hp = 0.5; hp <= 0.95; hp += 0.005) {
+    const ev = model.evaluate({ remainingHpRatio: hp, remainingSeconds: 70, elapsedSeconds: 50 });
+    if (ev.oneStepSaving < 0 && ev.oneStepSaving >= -0.75 && ev.saving >= 2 && ev.liveChance < ev.freshChance - 0.005) {
+      boundary = ev;
+      break;
+    }
+  }
+  assert.ok(boundary, "expected a high-saving state near the one-step boundary");
+  assert.equal(boundary.qualifiesRestart, false);
+  assert.equal(boundary.staysRestart, true);
+  const step9 = applyRestartGate(gate, boundary, 17000, key);
+  assert.equal(step9.decision, "restart");
 });

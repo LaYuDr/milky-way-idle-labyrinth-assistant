@@ -90,6 +90,7 @@
       "curve-engine",
       "controller",
       "game-timing",
+      "quick-restart",
       "integration",
       "room-results",
       "experience",
@@ -117,6 +118,7 @@
       observer?.disconnect();
       ctx.hidePreviewTooltip();
       ctx.recommendationPrefill?.dispose();
+      ctx.disposeQuickRestart?.();
       ctx.disposePresentation?.();
       void ctx.stopChallengeArchive?.();
       ctx.stopTokens?.();
@@ -163,7 +165,8 @@
       };
       let placements = [],
         anchors = [],
-        pendingChildList = false;
+        pendingChildList = false,
+        pendingHeaderSync = false;
       const visiblePlacements = () => {
         // Retain hidden anchors too: an ancestor outside the labyrinth can be
         // hidden and shown without adding/removing the map or table itself.
@@ -171,6 +174,30 @@
         return anchors.filter((node) => node.getClientRects().length);
       };
       const nativePanel = '[class*="LabyrinthPanel_labyrinthPanel"]';
+      const headerSelector = 'div[class*="Header_actionName"]';
+      const isLiveHeaderDetached = () => {
+        const host = ctx.getLiveActionRateHost?.();
+        if (!host) return false;
+        if (ctx.latestLiveRoomEstimate) {
+          const rateNode = document.getElementById(ctx.LIVE_ACTION_RATE_ID);
+          if (!rateNode || rateNode.parentElement !== host) return true;
+        }
+        if (ctx.hasActiveQuickRestartSession?.()) {
+          const qr = ctx.getQuickRestartView?.();
+          if (qr?.visible && qr.compactLabel) {
+            const qrNode = document.getElementById(ctx.QUICK_RESTART_HEADER_ID);
+            if (!qrNode || qrNode.parentElement !== host) return true;
+          }
+        }
+        return false;
+      };
+      const isHeaderMutation = (record) => {
+        if (record.type !== "childList") return false;
+        if (!ctx.latestLiveRoomEstimate && !ctx.hasActiveQuickRestartSession?.()) return false;
+        const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+        if (!target || target.closest(owned)) return false;
+        return Boolean(target.closest(headerSelector));
+      };
       const relevantMutation = (record) => {
         const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
         if (!target || target.closest(owned)) return false;
@@ -190,7 +217,12 @@
         observerFrame = null;
         if (ctx.destroyed || document.hidden) return;
         const sawChildList = pendingChildList;
+        const needHeaderSync = pendingHeaderSync;
         pendingChildList = false;
+        pendingHeaderSync = false;
+        if (needHeaderSync && isLiveHeaderDetached()) {
+          ctx.refreshLiveActionRateDisplay?.(ctx.getGameState?.());
+        }
         const next = visiblePlacements();
         if (next.length === placements.length && next.every((node, i) => node === placements[i])) {
           // Attribute observation is only for opening/closing. Keep data refreshes on the existing child-list path.
@@ -208,8 +240,12 @@
         }
       };
       observer = new MutationObserver((records) => {
-        if (document.hidden || !records.some(relevantMutation)) return;
-        if (records.some((record) => record.type === "childList")) pendingChildList = true;
+        if (document.hidden) return;
+        const headerDetached = records.some(isHeaderMutation) && isLiveHeaderDetached();
+        const hasRelevant = records.some(relevantMutation);
+        if (!headerDetached && !hasRelevant) return;
+        if (headerDetached) pendingHeaderSync = true;
+        if (hasRelevant && records.some((record) => record.type === "childList")) pendingChildList = true;
         if (observerFrame !== null) return;
         observerFrame =
           typeof window.requestAnimationFrame === "function"
@@ -221,7 +257,7 @@
         if (document.hidden) return;
         if (placements.length || ctx.manualUpdateRunning || ctx.automationEstimateRunning) {
           ctx.schedulePanelRefresh();
-        } else if (ctx.isLiveLabyrinthChallengeActive?.()) {
+        } else if (ctx.isLiveLabyrinthChallengeActive?.() || ctx.hasActiveQuickRestartSession?.()) {
           ctx.refreshLiveActionRateDisplay(ctx.getGameState?.());
         }
       }, ctx.PANEL_REFRESH_POLL_MS);

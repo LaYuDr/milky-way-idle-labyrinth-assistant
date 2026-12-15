@@ -46,6 +46,7 @@ export default [
   "src/calculator/curve-engine.js",
   "src/calculator/controller.js",
   "src/calculator/restart.js",
+  "src/calculator/quick-restart.js",
   "src/calculator/live-combat.js",
   "src/calculator/experience-policy.js",
   "src/calculator/game-timing.js",

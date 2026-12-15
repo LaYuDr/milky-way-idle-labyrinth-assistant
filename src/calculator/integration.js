@@ -179,7 +179,11 @@
       }
       ctx.syncRestartAdviceToggleState();
       if (next && !ctx.gameTravelTiming && typeof document !== "undefined") void ctx.loadGameTravelTiming?.();
-      if (!next) ctx.resetLiveCombatGate?.();
+      if (!next) {
+        ctx.resetLiveCombatGate?.();
+        ctx.resetLiveSkillingRestartLatch?.();
+        ctx.cancelQuickRestart?.();
+      }
       ctx.lastLiveActionRateToken = "";
       if (typeof document !== "undefined") {
         const state = ctx.getGameState?.() || null;
@@ -202,6 +206,15 @@
         restart: initialTravel + operationDelay,
         retry: Number(timing.retry)
       };
+    };
+    const SKILLING_WS_JITTER_GRACE_MAX_SECONDS = 1.25;
+    const SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS = 1.45;
+    ctx.liveSkillingRestartLatch = { timeoutAt: "", actionCounter: -1, progressKey: "", active: false };
+    ctx.resetLiveSkillingRestartLatch = () => {
+      ctx.liveSkillingRestartLatch.timeoutAt = "";
+      ctx.liveSkillingRestartLatch.actionCounter = -1;
+      ctx.liveSkillingRestartLatch.progressKey = "";
+      ctx.liveSkillingRestartLatch.active = false;
     };
     ctx.estimateRestart = (progress, estimate) => {
       if (!progress || !estimate) return null;
@@ -250,19 +263,65 @@
       if (!estimate.isEnhancing && Math.abs(x * estimate.progressPerSuccess - estimate.currentWorkValue) > 1e-5)
         return unavailable("进度与每次行动收益不一致，暂不建议撤离重开");
       const ideal = estimate.attemptsLeft * interval + model.tail;
-      // Once the next result is due, the old state cannot tell us what happened.
-      // Do not silently clamp a stale packet into an immediate, still-pending action.
-      const wait = estimate.attemptsLeft === 0 ? remaining : remaining - ideal + interval;
-      if (remaining <= 0 || remaining > ideal + 0.25 || wait <= 0)
-        return unavailable("正在等待新的动作结果，暂不建议撤离重开");
-      const evaluated = model.evaluate(
-        estimate.attemptsLeft,
-        Math.min(goal, x),
-        Math.min(wait, estimate.attemptsLeft ? interval : model.tail)
+      const timeoutAt = String(progress.timeoutAt || "");
+      const skillingHealth = ctx.liveSkillingHealth;
+      const wsMatched = Boolean(
+        skillingHealth?.wsAnchored &&
+        timeoutAt &&
+        skillingHealth.timeoutAt === timeoutAt &&
+        skillingHealth.actionCounter === counter
       );
+      const jitterGrace =
+        wsMatched && estimate.attemptsLeft > 0 ? Math.min(SKILLING_WS_JITTER_GRACE_MAX_SECONDS, interval * 0.45) : 0;
+      // Once the next result is overdue beyond brief WS jitter, the old state cannot tell us what happened.
+      const wait = estimate.attemptsLeft === 0 ? remaining : remaining - ideal + interval;
+      if (remaining <= 0 || remaining > ideal + 0.25 || wait <= -jitterGrace || (!jitterGrace && wait <= 0)) {
+        ctx.resetLiveSkillingRestartLatch();
+        return unavailable("正在等待新的动作结果，暂不建议撤离重开");
+      }
+      const clampedWait = Math.max(0, Math.min(wait, estimate.attemptsLeft ? interval : model.tail));
+      const evaluated = model.evaluate(estimate.attemptsLeft, Math.min(goal, x), clampedWait);
       if (!evaluated) return null;
+      const latch = ctx.liveSkillingRestartLatch;
+      const progressKey = estimate.isEnhancing
+        ? `enh:${estimate.currentLevel}/${estimate.targetLevel}`
+        : `work:${Math.round(estimate.currentWorkValue)}/${Math.round(estimate.targetWorkValue)}`;
+      const sameActionStep = Boolean(
+        timeoutAt &&
+        latch.timeoutAt === timeoutAt &&
+        latch.actionCounter === counter &&
+        latch.progressKey === progressKey
+      );
+      const commitSaving = Number.isFinite(evaluated.commitSaving) ? evaluated.commitSaving : evaluated.saving;
+      let decision = evaluated.decision;
+      let latched = false;
+      if (decision === "done") {
+        ctx.resetLiveSkillingRestartLatch();
+      } else if (decision === "restart" && commitSaving > 2) {
+        if (timeoutAt && estimate.attemptsLeft > 0) {
+          latch.timeoutAt = timeoutAt;
+          latch.actionCounter = counter;
+          latch.progressKey = progressKey;
+          latch.active = true;
+        }
+      } else if (
+        sameActionStep &&
+        latch.active &&
+        estimate.attemptsLeft > 0 &&
+        commitSaving > 2 &&
+        evaluated.saving >= -SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS
+      ) {
+        // Keep an already-triggered restart advice stable through the tail of the same action
+        // unless waiting for this single action clearly beats restarting by > 1.45s.
+        decision = "restart";
+        latched = true;
+      } else {
+        ctx.resetLiveSkillingRestartLatch();
+      }
       return {
         ...evaluated,
+        decision,
+        latched,
         freshChance: ctx.clamp01(model.probability[model.count]?.[0] ?? 0)
       };
     };
@@ -489,10 +548,12 @@
     };
 
     ctx.LIVE_ROOM_CARD_ID = "mwi-labyrinth-calc-live-card";
-    ctx.syncLiveRoomPanelCard = (estimate) => {
+    ctx.syncLiveRoomPanelCard = (estimate, stateOverride = null) => {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      const qr = ctx.getQuickRestartView?.(state, estimate) || { visible: false };
       const dock = document.getElementById("mwi-labyrinth-calc-dock");
       let card = document.getElementById(ctx.LIVE_ROOM_CARD_ID);
-      if (!dock || !estimate) {
+      if (!dock || (!estimate && !qr.visible)) {
         if (card) card.hidden = true;
         return;
       }
@@ -502,10 +563,109 @@
         card.id = ctx.LIVE_ROOM_CARD_ID;
         card.className = "mwi-labyrinth-calc-live-card";
         card.setAttribute("aria-label", "当前房间实时胜率");
+        const body = document.createElement("div");
+        body.className = "mwi-labyrinth-calc-live-card__body";
+        const actions = document.createElement("div");
+        actions.className = "mwi-labyrinth-calc-live-card__actions";
+        actions.hidden = true;
+        const actionRow = document.createElement("div");
+        actionRow.className = "mwi-labyrinth-calc-live-card__action-row";
+        const restartBtn = document.createElement("button");
+        restartBtn.type = "button";
+        restartBtn.className = "mwi-labyrinth-calc-live-card__restart-btn";
+        restartBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          ctx.triggerQuickRestart?.();
+        });
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "mwi-labyrinth-calc-live-card__cancel-btn";
+        cancelBtn.textContent = "取消";
+        cancelBtn.hidden = true;
+        cancelBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          ctx.cancelQuickRestart?.();
+        });
+        actionRow.append(restartBtn);
+        const metaRow = document.createElement("div");
+        metaRow.className = "mwi-labyrinth-calc-live-card__action-meta";
+        const hintEl = document.createElement("div");
+        hintEl.className = "mwi-labyrinth-calc-live-card__action-hint";
+        hintEl.setAttribute("role", "status");
+        hintEl.setAttribute("aria-live", "polite");
+        metaRow.append(hintEl, cancelBtn);
+        actions.append(actionRow, metaRow);
+        // Pin quick-restart controls at the top of the card so repeated clicks never suffer layout shift.
+        card.append(actions, body);
         dock.prepend(card);
       }
-      const adviceState = ctx.getRestartAdviceState(estimate);
+
+      const body = card.querySelector(".mwi-labyrinth-calc-live-card__body");
+      const actions = card.querySelector(".mwi-labyrinth-calc-live-card__actions");
+      const restartBtn = card.querySelector(".mwi-labyrinth-calc-live-card__restart-btn");
+      const cancelBtn = card.querySelector(".mwi-labyrinth-calc-live-card__cancel-btn");
+      const hintEl = card.querySelector(".mwi-labyrinth-calc-live-card__action-hint");
+
+      const syncActionBar = () => {
+        if (!actions || !restartBtn || !cancelBtn || !hintEl) return;
+        actions.hidden = !qr.visible;
+        if (!qr.visible) return;
+        const showPrimaryBtn = qr.phase !== "notice";
+        restartBtn.hidden = !showPrimaryBtn;
+        if (showPrimaryBtn) {
+          if (restartBtn.textContent !== qr.buttonLabel) restartBtn.textContent = qr.buttonLabel;
+          restartBtn.disabled = !qr.nextStep || Boolean(qr.inFlight);
+          restartBtn.setAttribute("aria-busy", String(Boolean(qr.inFlight)));
+          restartBtn.dataset.emphasis = qr.emphasized ? "primary" : "secondary";
+          restartBtn.dataset.status = qr.status || "idle";
+          restartBtn.title = "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
+        }
+        cancelBtn.hidden = !qr.canDismiss;
+        const nextHint = qr.hint || "";
+        hintEl.hidden = !nextHint;
+        if (hintEl.textContent !== nextHint) hintEl.textContent = nextHint;
+        hintEl.dataset.warn = qr.isWarn ? "true" : "false";
+        const metaRow = hintEl.parentElement;
+        if (metaRow) metaRow.hidden = !nextHint && !qr.canDismiss;
+      };
+
       card.hidden = false;
+      if (!estimate) {
+        const cardAdvice = qr.phase === "await_start" || qr.phase === "pending" ? "restart" : "unavailable";
+        card.dataset.advice = cardAdvice;
+        card.dataset.mode = "restart";
+        const roomTitle = qr.roomTitle || "迷宫房间";
+        const pillText =
+          qr.phase === "reentering"
+            ? "重返房间中"
+            : qr.inFlight
+              ? qr.buttonLabel
+              : qr.phase === "await_start"
+                ? "已撤离 · 待重进"
+                : qr.phase === "cleared"
+                  ? "已通关"
+                  : "快速重开";
+        const renderKey = `qr|${roomTitle}|${pillText}|${cardAdvice}`;
+        if (body && card.dataset.renderKey !== renderKey) {
+          card.dataset.renderKey = renderKey;
+          body.textContent = "";
+          const head = document.createElement("div");
+          head.className = "mwi-labyrinth-calc-live-card__head";
+          const titleEl = document.createElement("strong");
+          titleEl.className = "mwi-labyrinth-calc-live-card__title";
+          titleEl.textContent = roomTitle;
+          const pill = document.createElement("span");
+          pill.className = "mwi-labyrinth-calc-live-card__pill";
+          pill.textContent = pillText;
+          head.append(titleEl, pill);
+          body.append(head);
+        }
+        card.title = qr.hint || "每次点击执行 1 步，不会自动撤离或重新开始。";
+        syncActionBar();
+        return;
+      }
+
+      const adviceState = ctx.getRestartAdviceState(estimate);
       card.dataset.advice = adviceState;
       card.dataset.mode = estimate.isCombat ? "combat" : estimate.isEnhancing ? "enhancing" : "skilling";
 
@@ -566,68 +726,71 @@
 
       let noteText = "";
       if (adviceState === "restart") {
-        if (estimate.isCombat && r?.isDryad) noteText = "超时必败（怪物会回血，估算偏差较大）";
-      } else if (adviceState === "continue") {
-        if (estimate.isCombat && r?.confirming) noteText = "已达重开门槛，连续确认中（≥1s）";
-        else if (!estimate.isCombat && r?.decision === "restart") noteText = "预计省时不足 2s，保留本场";
-      } else if (adviceState === "warmup") {
-        noteText = "开局前 8s 波动较大，暂不建议重开";
+        if (estimate.isCombat && r?.isDryad) noteText = "超时必败（怪物回血）";
       } else if (adviceState === "low-confidence") {
         const trials = Math.floor(Number(estimate.trials ?? r?.trials) || 0);
-        noteText = trials > 0 ? `先验样本仅 ${trials} 场（<200），不触发重开` : "先验样本不足 200 场，不触发重开";
-      } else if (adviceState === "death-dominated") {
-        noteText = "死亡主导房（未计己方血量），不触发重开";
-      } else if (adviceState === "dryad") {
-        noteText = "怪物会回血，仅超时必败时提示重开";
+        noteText = trials > 0 ? `样本 ${trials} 场 (<200)` : "样本不足 200 场";
       } else if (adviceState === "stale") {
         const sec = Math.max(3, Math.floor(Number(estimate.staleSeconds) || 0));
-        noteText = `数据已停更 ${sec}s，已撤下建议`;
+        noteText = `已停更 ${sec}s`;
       } else if (adviceState === "mismatch") {
-        noteText = estimate.restartUnavailable || "房间与实时状态不一致，已撤下建议";
-      } else if (adviceState === "unavailable") {
-        if (estimate.loading) noteText = "正在补算本房开局模拟数据...";
-        else if (ctx.restartAdviceEnabled) noteText = estimate.restartUnavailable || "等待完整动作数据";
+        noteText = "房间状态不一致";
+      } else if (adviceState === "unavailable" && estimate.loading) {
+        noteText = "补算开局数据中…";
       }
 
       const renderKey = `${roomTitle}|${badgeLabel}|${livePct}|${freshText}|${etaText}|${noteText}|${adviceState}`;
-      if (card.dataset.renderKey === renderKey) return;
-      card.dataset.renderKey = renderKey;
-      card.textContent = "";
+      if (body && card.dataset.renderKey !== renderKey) {
+        card.dataset.renderKey = renderKey;
+        body.textContent = "";
 
-      const head = document.createElement("div");
-      head.className = "mwi-labyrinth-calc-live-card__head";
-      const titleEl = document.createElement("strong");
-      titleEl.className = "mwi-labyrinth-calc-live-card__title";
-      titleEl.textContent = roomTitle;
-      const pill = document.createElement("span");
-      pill.className = "mwi-labyrinth-calc-live-card__pill";
-      pill.textContent = badgeLabel;
-      head.append(titleEl, pill);
+        const head = document.createElement("div");
+        head.className = "mwi-labyrinth-calc-live-card__head";
+        const titleEl = document.createElement("strong");
+        titleEl.className = "mwi-labyrinth-calc-live-card__title";
+        titleEl.textContent = roomTitle;
+        const pill = document.createElement("span");
+        pill.className = "mwi-labyrinth-calc-live-card__pill";
+        pill.textContent = badgeLabel;
+        head.append(titleEl, pill);
 
-      const metrics = document.createElement("div");
-      metrics.className = "mwi-labyrinth-calc-live-card__metrics";
-      const chanceEl = document.createElement("span");
-      chanceEl.className = "mwi-labyrinth-calc-live-card__chance";
-      chanceEl.textContent = `${estimate.isCombat ? "实时约 " : "实时 "}${livePct}`;
-      const freshEl = document.createElement("span");
-      freshEl.className = "mwi-labyrinth-calc-live-card__fresh";
-      freshEl.textContent = freshText;
-      metrics.append(chanceEl, freshEl);
+        const metrics = document.createElement("div");
+        metrics.className = "mwi-labyrinth-calc-live-card__metrics";
+        const chanceEl = document.createElement("span");
+        chanceEl.className = "mwi-labyrinth-calc-live-card__chance";
+        chanceEl.textContent = `${estimate.isCombat ? "实时约 " : "实时 "}${livePct}`;
+        const freshEl = document.createElement("span");
+        freshEl.className = "mwi-labyrinth-calc-live-card__fresh";
+        freshEl.textContent = freshText;
+        metrics.append(chanceEl, freshEl);
 
-      card.append(head, metrics);
-      if (etaText) {
-        const etaEl = document.createElement("div");
-        etaEl.className = "mwi-labyrinth-calc-live-card__eta";
-        etaEl.textContent = etaText;
-        card.append(etaEl);
-      }
-      if (noteText) {
-        const reasonEl = document.createElement("div");
-        reasonEl.className = "mwi-labyrinth-calc-live-card__reason";
-        reasonEl.textContent = noteText;
-        card.append(reasonEl);
+        body.append(head, metrics);
+        if (etaText) {
+          const etaEl = document.createElement("div");
+          etaEl.className = "mwi-labyrinth-calc-live-card__eta";
+          etaEl.textContent = etaText;
+          body.append(etaEl);
+        }
+        if (noteText) {
+          const reasonEl = document.createElement("div");
+          reasonEl.className = "mwi-labyrinth-calc-live-card__reason";
+          reasonEl.textContent = noteText;
+          body.append(reasonEl);
+        }
       }
       card.title = ctx.formatLabyrinthLiveEstimateTitle(estimate);
+      syncActionBar();
+    };
+    ctx.renderQuickRestartUi = (stateOverride = null) => {
+      const state = stateOverride && typeof stateOverride === "object" ? stateOverride : ctx.getGameState?.() || null;
+      const stillHasLiveData = Boolean(
+        state?.labyrinthRoomProgress ||
+        (Array.isArray(state?.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0)
+      );
+      if (!stillHasLiveData && ctx.latestLiveRoomEstimate) {
+        ctx.clearLiveActionRateDisplay?.();
+      }
+      ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate, state);
     };
     const toggleDistribution = ctx.setRoomDistributionEnabled;
     ctx.setRoomDistributionEnabled = (enabled) => {
@@ -649,7 +812,9 @@
       dock.hidden = false;
       const panel = ctx.createControlPanel();
       if (panel.parentElement !== dock) dock.append(panel);
-      if (ctx.latestLiveRoomEstimate) ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate);
+      if (ctx.latestLiveRoomEstimate || ctx.hasActiveQuickRestartSession?.()) {
+        ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate);
+      }
       for (const input of panel.querySelectorAll('input[type="number"]'))
         if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", "战斗模拟预算，每份为 120 秒模拟时长");
       return panel;
@@ -665,26 +830,45 @@
 #mwi-labyrinth-calc-dock h3{margin:0 0 8px;font-size:13px;font-weight:600;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}{gap:6px;}
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
-#mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS},#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:2px 8px;border-radius:6px;background:#24283f;border:1px solid #383d5d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{width:13px;height:13px;margin:0;accent-color:#43c4ad;flex:0 0 auto;}
+#mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
+#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:12px;line-height:1.4;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:0 9px;border-radius:8px;background:#171928;border:1px solid #30344d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;transition:border-color .15s ease,background-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS}:hover{border-color:#444b6e;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{order:1;position:relative;appearance:none;-webkit-appearance:none;width:28px;height:16px;margin:0;border:1px solid #3e4466;border-radius:999px;background:#262b42;cursor:pointer;flex:0 0 auto;transition:background-color .15s ease,border-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:#9da6be;transition:transform .15s ease,background-color .15s ease;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked{background:#43c4ad;border-color:#43c4ad;}
+.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked::after{transform:translateX(12px);background:#10201f;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
 .${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}
-#${ctx.LIVE_ROOM_CARD_ID}{margin:0 0 8px;padding:7px 9px;border-radius:6px;border:1px solid #444a68;background:#202438;color:#edf0fa;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;box-sizing:border-box;max-width:100%;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"]{border-color:rgba(233,196,135,.6);background:rgba(233,196,135,.12);}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"]{border-color:rgba(196,181,253,.45);background:rgba(148,163,184,.1);}
+#${ctx.LIVE_ROOM_CARD_ID}{margin:0 0 8px;padding:8px;border-radius:8px;border:1px solid #30344d;background:#171928;color:#edf0fa;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;box-sizing:border-box;max-width:100%;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"]{border-color:rgba(233,196,135,.55);background:linear-gradient(180deg,rgba(233,196,135,.09),rgba(233,196,135,.03)),#171928;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"]{border-color:#3f4565;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 6px;margin-bottom:4px;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__title{font-size:12px;font-weight:650;color:#edf0fa;min-width:0;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 1 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:650;background:rgba(145,223,203,.15);color:#91dfcb;white-space:normal;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__pill{background:rgba(233,196,135,.22);color:#e9c487;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="warmup"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="unavailable"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"] .mwi-labyrinth-calc-live-card__pill{background:rgba(172,182,202,.18);color:#d7dcec;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 1 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(145,223,203,.14);color:#91dfcb;white-space:normal;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__pill{background:rgba(233,196,135,.2);color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="warmup"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="unavailable"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"] .mwi-labyrinth-calc-live-card__pill{background:#24283f;color:#b7bfd4;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__metrics{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 6px;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:14px;font-weight:700;color:#8edbc5;}
-#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__chance{color:#edcc8c;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__fresh{font-size:11px;color:#acb6ca;white-space:nowrap;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#c1c4d8;margin-top:3px;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#c8d0e4;margin-top:3px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:15px;font-weight:700;color:#91dfcb;}
+#${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__chance{color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__fresh{font-size:11px;color:#9da6be;white-space:nowrap;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#9da6be;margin-top:2px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#b7bfd4;margin-top:2px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions{margin:0 0 7px;padding:0 0 7px;border-bottom:1px solid #262a40;display:flex;flex-direction:column;gap:5px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions[hidden]{display:none;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-row{display:flex;align-items:center;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn{width:100%;min-width:0;min-height:28px;height:28px;padding:0 10px;border-radius:6px;border:1px solid #383d5d;background:#24283f;color:#edf0fa;font:600 12px/1 inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .15s ease,border-color .15s ease;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn:hover:not(:disabled){background:#34394f;border-color:#555e82;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn[data-emphasis="primary"]{border-color:rgba(233,196,135,.6);background:rgba(233,196,135,.18);color:#f4d69c;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn[data-emphasis="primary"]:hover:not(:disabled){background:rgba(233,196,135,.26);border-color:rgba(233,196,135,.8);}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__restart-btn:disabled{opacity:.6;cursor:not-allowed;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__cancel-btn{flex:0 0 auto;margin-left:auto;min-height:20px;height:20px;padding:0 7px;border-radius:4px;border:1px solid #383d5d;background:#24283f;color:#b7bfd4;font:500 11px/1 inherit;cursor:pointer;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__cancel-btn:hover{background:#34394f;color:#edf0fa;border-color:#555e82;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-hint{flex:1 1 auto;min-width:0;font-size:11px;color:#b7bfd4;line-height:1.35;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-hint[data-warn="true"]{color:#e9c487;}
+#${ctx.LIVE_ROOM_CARD_ID} [hidden]{display:none!important;}
 [id^="mwi-labyrinth-calc-"] :focus-visible{outline:2px solid #9bdfe9;outline-offset:2px;}
 .${ctx.PREVIEW_TOOLTIP_CLASS},.${ctx.ROOM_LOG_FLOAT_CLASS},.${ctx.ROOM_DISTRIBUTION_FLOAT_CLASS}{max-width:calc(100vw - 24px);max-height:75vh;overflow:auto;box-sizing:border-box;}
 @media(max-width:700px){.mwi-labyrinth-calc-clear-rate-preview{font-size:12px;}}

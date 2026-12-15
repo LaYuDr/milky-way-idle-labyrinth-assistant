@@ -217,7 +217,7 @@
       });
     }
 
-    ctx.findGameStateFromFiber = function findGameStateFromFiber(rootFiber) {
+    ctx.findGamePageInstanceFromFiber = function findGamePageInstanceFromFiber(rootFiber) {
       if (!rootFiber || typeof rootFiber !== "object") {
         return null;
       }
@@ -232,9 +232,9 @@
         visited.add(fiber);
         steps += 1;
 
-        const state = fiber.stateNode?.state;
-        if (ctx.isLikelyGameState(state)) {
-          return state;
+        const stateNode = fiber.stateNode;
+        if (ctx.isLikelyGameState(stateNode?.state)) {
+          return stateNode;
         }
 
         if (fiber.child) {
@@ -247,7 +247,11 @@
       return null;
     };
 
-    ctx.getGameState = function getGameState() {
+    ctx.findGameStateFromFiber = function findGameStateFromFiber(rootFiber) {
+      return ctx.findGamePageInstanceFromFiber(rootFiber)?.state || null;
+    };
+
+    ctx.getGamePageInstance = function getGamePageInstance() {
       let gamePage = cachedGamePage && cachedGamePage.isConnected ? cachedGamePage : null;
       if (!gamePage) {
         gamePage = document.querySelector('[class^="GamePage"]');
@@ -262,9 +266,9 @@
         }
         if (reactKey) {
           const fiberNode = gamePage[reactKey];
-          const directState = fiberNode?.return?.stateNode?.state || null;
-          if (ctx.isLikelyGameState(directState)) {
-            return directState;
+          const directInstance = fiberNode?.return?.stateNode || null;
+          if (ctx.isLikelyGameState(directInstance?.state)) {
+            return directInstance;
           }
         }
       }
@@ -277,7 +281,11 @@
         );
         rootContainer = fallbackRoot?._reactRootContainer || null;
       }
-      return ctx.findGameStateFromFiber(rootContainer?.current || null);
+      return ctx.findGamePageInstanceFromFiber(rootContainer?.current || null);
+    };
+
+    ctx.getGameState = function getGameState() {
+      return ctx.getGamePageInstance()?.state || null;
     };
 
     ctx.getInitClientData = function getInitClientData() {

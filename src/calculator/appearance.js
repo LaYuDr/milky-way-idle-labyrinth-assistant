@@ -12,51 +12,37 @@
       style.textContent = `
 .${ctx.BADGE_CLASS} {
   position: absolute;
-  left: 1px;
   right: 1px;
   bottom: 1px;
-  height: 12px;
-  z-index: 6;
-  padding: 0 1.5px 0 2.5px;
-  border-radius: 2px;
-  border-left: 2px solid var(--ml-wr-bar, rgba(255, 255, 255, 0.55));
+  z-index: 9;
+  max-width: calc(100% - 2px);
+  max-height: 24%;
+  padding: 1px 3px;
+  border-radius: 3px;
   box-sizing: border-box;
   display: flex;
   flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1px;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 2px;
   white-space: nowrap;
-  overflow: hidden;
-  background: rgba(19, 22, 36, 0.88);
-  color: #f4f7ff;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.65);
+  background: rgba(0, 0, 0, 0.35);
+  color: #ffffff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.55);
   pointer-events: none;
   user-select: none;
-  transition: opacity 0.14s ease;
-}
-.${ctx.BADGE_CLASS}[data-tier="5"] { --ml-wr-bar: #2fd48c; background-color: rgba(16, 62, 45, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="4"] { --ml-wr-bar: #88cc3a; background-color: rgba(45, 68, 22, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="3"] { --ml-wr-bar: #e3b830; background-color: rgba(74, 58, 16, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="2"] { --ml-wr-bar: #eb8434; background-color: rgba(78, 42, 16, 0.90) !important; }
-.${ctx.BADGE_CLASS}[data-tier="1"] { --ml-wr-bar: #eb5865; background-color: rgba(78, 24, 32, 0.92) !important; }
-[data-room-x][data-room-y]:has([class*="LabyrinthPanel_progressOverlay"]) > .${ctx.BADGE_CLASS} {
-  bottom: 9px;
-  opacity: 0.85;
 }
 .${ctx.BADGE_CLASS}__chance {
-  font-size: 8.5px;
+  font-size: 9px;
   font-weight: 700;
   line-height: 1;
-  letter-spacing: -0.03em;
   flex: 0 0 auto;
 }
 .${ctx.BADGE_CLASS}__eta {
-  font-size: 7.5px;
+  font-size: 8px;
   font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.04em;
-  opacity: 0.92;
+  opacity: 0.95;
   flex: 0 0 auto;
 }
 .${ctx.LIVE_ACTION_RATE_CLASS} {

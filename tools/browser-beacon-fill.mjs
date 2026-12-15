@@ -51,15 +51,7 @@ try {
         const cells = [...document.querySelectorAll("[data-mwi-lab-beacon-fill]")];
         return {
           count: cells.length,
-          ranges: cells.every((c) => {
-            const range = c.querySelector(".mwi-lab-beacon-range");
-            return Boolean(
-              range &&
-              getComputedStyle(range).pointerEvents === "none" &&
-              getComputedStyle(range).backgroundColor !== "rgba(0, 0, 0, 0)"
-            );
-          }),
-          contours: cells.some((c) => Boolean(c.querySelector(".mwi-lab-beacon-range")?.getAttribute("data-contour"))),
+          colors: cells.every((c) => getComputedStyle(c).backgroundColor === "rgb(72, 107, 125)"),
           labels: cells.every((c) => {
             const l = c.querySelector(".label"),
               r = l.getBoundingClientRect();
@@ -70,7 +62,7 @@ try {
           known: window.map.nodes[0].hasAttribute("data-mwi-lab-beacon-fill")
         };
       });
-      assert.deepEqual(result, { count: 13, ranges: true, contours: true, labels: true, known: false });
+      assert.deepEqual(result, { count: 13, colors: true, labels: true, known: false });
     }
     await page.evaluate(() => {
       window.map.beaconAdvice.remaining = 8;
@@ -81,8 +73,14 @@ try {
     await quantity.dispatchEvent("change");
     assert.equal(await quantity.inputValue(), "5");
     assert.ok((await page.locator(".mwi-lab-beacon-pin").count()) > 3);
-    assert.ok((await page.locator(".mwi-lab-beacon-pin").allTextContents()).includes("✦1"));
-    assert.ok((await page.locator("[data-mwi-lab-beacon-center]").count()) > 3);
+    assert.ok((await page.locator(".mwi-lab-beacon-pin").allTextContents()).includes("1"));
+    assert.equal(
+      await page
+        .locator(".mwi-lab-beacon-pin")
+        .first()
+        .evaluate((n) => getComputedStyle(n).borderRadius),
+      "50%"
+    );
     await quantity.fill("0");
     await quantity.dispatchEvent("change");
     assert.equal(await page.locator("[data-mwi-lab-beacon-fill],.mwi-lab-beacon-pin").count(), 0);
@@ -220,8 +218,8 @@ try {
             r.right <= c.right &&
             r.top >= c.top &&
             r.bottom <= c.bottom &&
-            n.dataset.center === "true" &&
-            n.offsetWidth >= 32 &&
+            n.style.top === "3px" &&
+            n.offsetWidth === 32 &&
             n.offsetHeight === 20 &&
             getComputedStyle(n).fontSize === "12px" &&
             getComputedStyle(n).pointerEvents === "none"

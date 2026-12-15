@@ -367,31 +367,20 @@ test("G5：探照灯菜单在收益策略下按信息价值口径显示、遵守
   }
 });
 
-test("探照灯新显示：照明区计算外轮廓边、星标落点附带准星属性且支持下一步聚焦", () => {
+test("探照灯经典显示：直接底色填充覆盖范围并使用圆形数字序号", () => {
   const { nodes, map, view } = createFixture();
   try {
     view.update(map);
     const pins = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin")));
     assert.equal(pins.length, 1);
-    assert.equal(pins[0].textContent, "✦1");
-    const centerCell = pins[0].parentElement;
-    const centerId = nodes.indexOf(centerCell);
-    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "true");
+    assert.equal(pins[0].textContent, "1");
+    assert.equal(pins[0].parentElement.hasAttribute("data-mwi-lab-beacon-center"), false);
 
+    const filled = nodes.filter((n) => n.getAttribute("data-mwi-lab-beacon-fill") === "preview");
+    assert.equal(filled.length, 13);
     const ranges = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-range")));
     assert.equal(ranges.length, 13);
-    // Center of an interior 13-cell diamond has all 4 orthogonal neighbors inside the lit set -> empty contour.
-    const centerRange = centerCell.children.find((c) => c.classList.contains("mwi-lab-beacon-range"));
-    assert.equal(centerRange.getAttribute("data-contour"), "");
-    // Outer cells carry non-empty outer contour sides.
-    assert.ok(ranges.some((r) => (r.getAttribute("data-contour") || "").includes("t")));
-    assert.ok(ranges.some((r) => (r.getAttribute("data-contour") || "").includes("b")));
-
-    view.setNextFocus(centerId);
-    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "active");
-    assert.equal(pins[0].dataset.focus, "true");
-    view.setNextFocus(null);
-    assert.equal(centerCell.getAttribute("data-mwi-lab-beacon-center"), "true");
+    assert.ok(ranges.every((r) => !r.getAttribute("data-contour")));
   } finally {
     view.destroy();
   }
