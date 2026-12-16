@@ -738,12 +738,17 @@
         const estimate = ctx.getAutomationEstimateFromCell(cell);
         const entry = ctx.getAutomationRoomTypeEntryByKey(roomTypeKey);
         const isCombat = Boolean(estimate?.isCombat || entry?.isCombat);
-        if (!isCombat) {
+        if (isCombat) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromAutomationCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromAutomationCell(cell);
+        if (entry?.skillHrid) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromAutomationCell(cell);
+        }
       });
     };
 
@@ -761,12 +766,17 @@
         const recommend = ctx.getAutomationRecommendFromCell(cell);
         const entry = ctx.getAutomationRoomTypeEntryByKey(roomTypeKey);
         const isCombat = Boolean(recommend?.isCombat || entry?.isCombat);
-        if (!isCombat) {
+        if (isCombat) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromAutomationCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromAutomationCell(cell);
+        if (entry?.skillHrid) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromAutomationCell(cell);
+        }
       });
     };
 

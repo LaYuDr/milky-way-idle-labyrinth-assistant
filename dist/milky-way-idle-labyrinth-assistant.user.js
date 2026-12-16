@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.36
+// @version      0.12.37
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -16047,6 +16047,212 @@ SOFTWARE.
       }
       globalThis.MwiPlannerOpenRoomInOptimizer(payload);
     };
+
+    ctx.buildSkillingRoomEquipmentList = function buildSkillingRoomEquipmentList(
+      state,
+      room,
+      actionTypeHrid,
+      maxEnhancementByItem
+    ) {
+      const requiredToolSlot = ctx.getToolSlotForActionType(actionTypeHrid);
+      const loadoutInfo = ctx.getLabyrinthRoomLoadout(state, room);
+      const loadout = loadoutInfo?.loadout || null;
+      const byLocation = new Map();
+
+      const record = (slotKey, itemHrid, enhancementLevel) => {
+        if (!slotKey || !itemHrid) return;
+        byLocation.set(slotKey, {
+          itemLocationHrid: String(slotKey),
+          itemHrid: String(itemHrid),
+          enhancementLevel: Math.max(0, Math.floor(ctx.finiteNumber(enhancementLevel, 0)))
+        });
+      };
+
+      if (loadout) {
+        const resolvedSlots = ctx.resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem);
+        let sawRequiredToolSlot = false;
+        for (const [slotKey, entry] of resolvedSlots.entries()) {
+          if (!ctx.shouldUseWearableSlotForSkillingAction(slotKey, actionTypeHrid)) {
+            continue;
+          }
+          if (requiredToolSlot && slotKey === requiredToolSlot) {
+            sawRequiredToolSlot = true;
+          }
+          if (!entry?.itemHrid) continue;
+          const enh = ctx.resolveWearableEnhancement(
+            { ...entry, fromCurrentEquipment: true },
+            loadout,
+            maxEnhancementByItem
+          );
+          record(slotKey, entry.itemHrid, enh);
+        }
+        if (requiredToolSlot && !sawRequiredToolSlot) {
+          const parsedTool = ctx.parseWearableReference(loadout.wearableMap?.[requiredToolSlot]);
+          if (!parsedTool?.itemHrid) {
+            const curTool = ctx.getCurrentEquippedItemForLocation(state, requiredToolSlot);
+            if (curTool?.itemHrid) {
+              const enh = ctx.resolveWearableEnhancement(curTool, loadout, maxEnhancementByItem);
+              record(requiredToolSlot, curTool.itemHrid, enh);
+            }
+          }
+        }
+      } else {
+        const candidateSlots = [
+          requiredToolSlot,
+          "/item_locations/body",
+          "/item_locations/legs",
+          "/item_locations/back",
+          "/item_locations/feet",
+          "/item_locations/off_hand",
+          "/item_locations/head",
+          "/item_locations/hands",
+          "/item_locations/neck",
+          "/item_locations/earrings",
+          "/item_locations/ring",
+          "/item_locations/charm"
+        ].filter(Boolean);
+        for (const slotKey of candidateSlots) {
+          const cur = ctx.getCurrentEquippedItemForLocation(state, slotKey);
+          if (cur?.itemHrid) {
+            record(slotKey, cur.itemHrid, cur.enhancementLevel);
+          }
+        }
+      }
+
+      return Array.from(byLocation.values()).sort((a, b) => a.itemLocationHrid.localeCompare(b.itemLocationHrid));
+    };
+
+    ctx.buildSkillingRoomPlannerPayload = function buildSkillingRoomPlannerPayload(
+      state,
+      initClientData,
+      room,
+      maxEnhancementByItem
+    ) {
+      if (!room || room.roomType !== ctx.LABYRINTH_SKILLING_ROOM_TYPE || !room.skillHrid) {
+        return null;
+      }
+      const skillHrid = String(room.skillHrid);
+      const skillId = ctx.skillHridToSkillId(skillHrid);
+      if (!skillId) {
+        return null;
+      }
+      const actionTypeHrid = ctx.skillIdToActionTypeHrid(skillId);
+      const roomLevel = Math.max(1, Math.floor(ctx.finiteNumber(room.recommendedLevel, 1)));
+      const characterId = Number(state?.character?.id ?? state?.characterId);
+      const ownerKey =
+        Number.isSafeInteger(characterId) && characterId > 0
+          ? (/^test[.]/.test(ctx.window.location.hostname) ? "test:" : "live:") + characterId
+          : "";
+      const crateSelection = ctx.getLabyrinthCrateSelection(state);
+      const teaCrateItemHrid = String(crateSelection?.teaCrateItemHrid || "");
+      const labyrinthUpgrades = ctx.resolveLabyrinthUpgradeLevels();
+      const skillLevel = Math.max(
+        1,
+        Math.floor(ctx.finiteNumber(ctx.getSkillLevel(state.characterSkillMap, skillHrid), 1))
+      );
+      const houseRooms = ctx.buildHouseRoomLevelMap(state);
+      const equipment = ctx.buildSkillingRoomEquipmentList(state, room, actionTypeHrid, maxEnhancementByItem);
+
+      return {
+        source: ctx.SIMULATOR_BRIDGE_SOURCE,
+        version: ctx.SIMULATOR_BRIDGE_VERSION,
+        roomType: "skilling",
+        uiLanguage: ctx.getUiLanguage(),
+        ownerKey,
+        skillHrid,
+        skill: skillId,
+        roomLevel,
+        skillLevel,
+        teaCrateItemHrid,
+        labyrinthUpgrades,
+        houseRooms,
+        equipment
+      };
+    };
+
+    ctx.openSkillingRoomPlannerFromCell = function openSkillingRoomPlannerFromCell(cell) {
+      const state = ctx.getGameState();
+      const initClientData = ctx.getInitClientData();
+      if (!state || !initClientData) {
+        ctx.window.alert(ctx.t("readGameDataFailed"));
+        return;
+      }
+      const room = ctx.getRoomFromCell(state, cell);
+      if (!room || room.roomType !== ctx.LABYRINTH_SKILLING_ROOM_TYPE || !room.skillHrid) {
+        return;
+      }
+      const maxEnhancementByItem = ctx.buildMaxEnhancementByItem(state);
+      const payload = ctx.buildSkillingRoomPlannerPayload(state, initClientData, room, maxEnhancementByItem);
+      if (!payload) {
+        return;
+      }
+      globalThis.MwiPlannerOpenRoomInOptimizer(payload);
+    };
+
+    ctx.getAutomationSkillingRoomFromCell = function getAutomationSkillingRoomFromCell(cell, state, initClientData) {
+      if (!cell || !state || !initClientData) {
+        return null;
+      }
+      const roomTypeKey = String(cell.getAttribute("data-mwi-labyrinth-calc-auto-room-key") || "");
+      if (!roomTypeKey) {
+        return null;
+      }
+      const panelInstance = ctx.getLabyrinthPanelInstance();
+      const entry = ctx.getAutomationRoomTypeEntryByKey(roomTypeKey, panelInstance);
+      if (!entry || entry.isCombat || !entry.skillHrid) {
+        return null;
+      }
+
+      let roomLevel = NaN;
+      const recommend = ctx.getAutomationRecommendFromCell(cell);
+      if (recommend?.status === "ready" && !recommend?.isCombat) {
+        roomLevel = Math.floor(ctx.finiteNumber(recommend.roomLevel, NaN));
+      }
+      const estimate = ctx.getAutomationEstimateFromCell(cell);
+      if (!Number.isFinite(roomLevel) && estimate?.status === "ready" && !estimate?.isCombat) {
+        roomLevel = Math.floor(ctx.finiteNumber(estimate.roomLevel, NaN));
+      }
+
+      if (!Number.isFinite(roomLevel)) {
+        const entries = ctx.getAutomationRoomTypeEntries(panelInstance);
+        const skipThresholdOverrides = ctx.buildAutomationSkipThresholdOverrideMap(entries);
+        const skipThreshold = ctx.resolveAutomationSkipThreshold(
+          panelInstance,
+          entry.key,
+          state,
+          skipThresholdOverrides
+        );
+        const effectiveLevel = ctx.resolveAutomationEffectiveLevel(panelInstance, entry, state, initClientData, {
+          includePersonalBuffs: false
+        });
+        roomLevel = ctx.computeAutomationTargetRoomLevel(effectiveLevel, skipThreshold);
+      }
+
+      const safeLevel = Number.isFinite(roomLevel) && roomLevel >= 1 ? roomLevel : 1;
+      return {
+        room: ctx.createAutomationRoomFromEntry(entry, safeLevel)
+      };
+    };
+
+    ctx.openSkillingRoomPlannerFromAutomationCell = function openSkillingRoomPlannerFromAutomationCell(cell) {
+      const state = ctx.getGameState();
+      const initClientData = ctx.getInitClientData();
+      if (!state || !initClientData) {
+        ctx.window.alert(ctx.t("readGameDataFailed"));
+        return;
+      }
+      const resolved = ctx.getAutomationSkillingRoomFromCell(cell, state, initClientData);
+      const room = resolved?.room;
+      if (!room || room.roomType !== ctx.LABYRINTH_SKILLING_ROOM_TYPE || !room.skillHrid) {
+        return;
+      }
+      const maxEnhancementByItem = ctx.buildMaxEnhancementByItem(state);
+      const payload = ctx.buildSkillingRoomPlannerPayload(state, initClientData, room, maxEnhancementByItem);
+      if (!payload) {
+        return;
+      }
+      globalThis.MwiPlannerOpenRoomInOptimizer(payload);
+    };
   };
 })(globalThis);
 
@@ -18171,6 +18377,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         }
       }
       ctx.appendRewardPreviewRows(tooltip, preview.rewardPreview);
+      ctx.appendPreviewRow(tooltip, ctx.t("operation"), ctx.t("rightClickOpenSimulator"));
 
       return tooltip;
     };
@@ -18567,13 +18774,18 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.listen(cell, "mouseleave", () => ctx.hidePreviewTooltip());
       ctx.listen(cell, "contextmenu", (event) => {
         const preview = ctx.getCellPreview(cell);
-        const room = preview?.type === "combat" ? null : ctx.getRoomFromCell(ctx.getGameState(), cell);
-        if (preview?.type !== "combat" && (room?.roomType !== ctx.LABYRINTH_COMBAT_ROOM_TYPE || !room?.monsterHrid)) {
+        const room = ctx.getRoomFromCell(ctx.getGameState(), cell);
+        if (preview?.type === "combat" || (room?.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE && room?.monsterHrid)) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromCell(cell);
+        if (preview?.type === "skilling" || (room?.roomType === ctx.LABYRINTH_SKILLING_ROOM_TYPE && room?.skillHrid)) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromCell(cell);
+        }
       });
     };
 
@@ -19352,12 +19564,17 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         const estimate = ctx.getAutomationEstimateFromCell(cell);
         const entry = ctx.getAutomationRoomTypeEntryByKey(roomTypeKey);
         const isCombat = Boolean(estimate?.isCombat || entry?.isCombat);
-        if (!isCombat) {
+        if (isCombat) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromAutomationCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromAutomationCell(cell);
+        if (entry?.skillHrid) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromAutomationCell(cell);
+        }
       });
     };
 
@@ -19375,12 +19592,17 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         const recommend = ctx.getAutomationRecommendFromCell(cell);
         const entry = ctx.getAutomationRoomTypeEntryByKey(roomTypeKey);
         const isCombat = Boolean(recommend?.isCombat || entry?.isCombat);
-        if (!isCombat) {
+        if (isCombat) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromAutomationCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromAutomationCell(cell);
+        if (entry?.skillHrid) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromAutomationCell(cell);
+        }
       });
     };
 
@@ -38548,7 +38770,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.36",
+    version: "0.12.37",
     status: "ready",
     plan: core?.plan,
     destroy() {

@@ -568,6 +568,7 @@
         }
       }
       ctx.appendRewardPreviewRows(tooltip, preview.rewardPreview);
+      ctx.appendPreviewRow(tooltip, ctx.t("operation"), ctx.t("rightClickOpenSimulator"));
 
       return tooltip;
     };
@@ -964,13 +965,18 @@
       ctx.listen(cell, "mouseleave", () => ctx.hidePreviewTooltip());
       ctx.listen(cell, "contextmenu", (event) => {
         const preview = ctx.getCellPreview(cell);
-        const room = preview?.type === "combat" ? null : ctx.getRoomFromCell(ctx.getGameState(), cell);
-        if (preview?.type !== "combat" && (room?.roomType !== ctx.LABYRINTH_COMBAT_ROOM_TYPE || !room?.monsterHrid)) {
+        const room = ctx.getRoomFromCell(ctx.getGameState(), cell);
+        if (preview?.type === "combat" || (room?.roomType === ctx.LABYRINTH_COMBAT_ROOM_TYPE && room?.monsterHrid)) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openCombatRoomSimulatorFromCell(cell);
           return;
         }
-        event.preventDefault();
-        event.stopPropagation();
-        ctx.openCombatRoomSimulatorFromCell(cell);
+        if (preview?.type === "skilling" || (room?.roomType === ctx.LABYRINTH_SKILLING_ROOM_TYPE && room?.skillHrid)) {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.openSkillingRoomPlannerFromCell(cell);
+        }
       });
     };
 
