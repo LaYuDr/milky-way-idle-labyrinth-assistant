@@ -107,6 +107,53 @@
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper[data-unlocked="true"]{border-color:#e9c487;}
 #mwi-labyrinth-planner .mwi-lab-beacon-quantity[data-overstock="true"]{color:#e9c487;}
 #mwi-labyrinth-planner .mwi-lab-beacon-stepper button[data-limit="true"]{background:#483c30;color:#e9c487;}
+#mwi-labyrinth-planner .mwi-lab-marks{display:flex;flex-direction:column;gap:7px;transition:border-color .15s ease,background-color .15s ease;}
+#mwi-labyrinth-planner .mwi-lab-marks[data-editing="true"]{border-color:#43c4ad;background:#161d2b;}
+#mwi-labyrinth-planner .mwi-lab-marks-head{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:24px;}
+#mwi-labyrinth-planner .mwi-lab-marks-title{display:flex;align-items:center;gap:5px;min-width:0;flex:1;}
+#mwi-labyrinth-planner .mwi-lab-marks-title strong{font-size:12px;font-weight:650;color:#edf0fa;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-marks-count{font-size:11px;font-weight:500;color:#91dfcb;background:#24283f;padding:1px 5px;border-radius:4px;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+#mwi-labyrinth-planner .mwi-lab-marks-count[data-empty="true"]{color:#9da6be;}
+#mwi-labyrinth-planner .mwi-lab-marks-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;}
+#mwi-labyrinth-planner button.mwi-lab-marks-eye{min-width:24px;width:24px;min-height:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:#24283f;border:1px solid #353a57;border-radius:4px;color:#cbd5e1;}
+#mwi-labyrinth-planner button.mwi-lab-marks-eye svg{width:13px;height:13px;display:block;}
+#mwi-labyrinth-planner button.mwi-lab-marks-eye[data-visible="true"]:not(:disabled){border-color:#43c4ad;color:#91dfcb;}
+#mwi-labyrinth-planner button.mwi-lab-marks-eye[data-visible="false"]{opacity:.55;}
+#mwi-labyrinth-planner button.mwi-lab-marks-toggle{min-height:24px;height:24px;padding:0 8px;border-radius:4px;font-size:11px;font-weight:650;white-space:nowrap;background:#24283f;border:1px solid #454d6e;color:#edf0fa;}
+#mwi-labyrinth-planner button.mwi-lab-marks-toggle[aria-pressed="true"]{background:#43c4ad;border-color:transparent;color:#10201f;}
+#mwi-labyrinth-planner button.mwi-lab-marks-toggle[aria-pressed="true"]:hover:not(:disabled){background:#75dbc6;border-color:transparent;}
+#mwi-labyrinth-planner .mwi-lab-marks-body{display:flex;flex-direction:column;gap:7px;padding-top:7px;border-top:1px solid #2b3048;}
+#mwi-labyrinth-planner .mwi-lab-marks-tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool{min-height:27px;height:27px;padding:0 4px;border-radius:5px;border:1px solid #353a57;background:#24283f;color:#cbd5e1;font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-marks-tool-icon{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+#mwi-labyrinth-planner .mwi-lab-marks-tool-icon svg{width:12px;height:12px;display:block;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"]{background:#223b3b;border-color:#43c4ad;color:#91dfcb;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"][data-tone="gold"]{background:#3a3220;border-color:#efc778;color:#efc778;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"][data-tone="orange"]{background:#3d2a1c;border-color:#ffad66;color:#ffad66;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"][data-tone="sky"]{background:#1c3347;border-color:#7dd3fc;color:#7dd3fc;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"][data-tone="rose"]{background:#3d1f2a;border-color:#fb7185;color:#ffa7b5;}
+#mwi-labyrinth-planner button.mwi-lab-marks-tool[data-active="true"][data-tone="purple"]{background:#2e2244;border-color:#c084fc;color:#d8b4fe;}
+#mwi-labyrinth-planner .mwi-lab-marks-route-row{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:5px;background:#121422;border:1px solid #2a2f47;font-size:11px;color:#9da6be;}
+#mwi-labyrinth-planner .mwi-lab-marks-slots{display:flex;align-items:center;gap:4px;}
+#mwi-labyrinth-planner button.mwi-lab-marks-slot{min-height:21px;height:21px;padding:0 7px;border-radius:4px;font-size:11px;font-weight:600;background:#171928;border:1px solid #353a57;color:#9da6be;}
+#mwi-labyrinth-planner button.mwi-lab-marks-slot[data-slot="primary"][data-active="true"]{background:#1d3a46;border-color:#91d8e4;color:#91d8e4;}
+#mwi-labyrinth-planner button.mwi-lab-marks-slot[data-slot="alt"][data-active="true"]{background:#2e2244;border-color:#c084fc;color:#d8b4fe;}
+#mwi-labyrinth-planner .mwi-lab-marks-utils{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;}
+#mwi-labyrinth-planner .mwi-lab-marks-range-toggle{display:inline-flex;align-items:center;gap:5px;margin:0;color:#b7bfd4;cursor:pointer;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-marks-range-toggle input{width:13px;height:13px;margin:0;}
+#mwi-labyrinth-planner .mwi-lab-marks-util-buttons{display:flex;align-items:center;gap:4px;}
+#mwi-labyrinth-planner button.mwi-lab-marks-util{min-height:22px;height:22px;padding:0 7px;border-radius:4px;font-size:11px;font-weight:600;background:#24283f;border:1px solid #353a57;color:#cbd5e1;}
+#mwi-labyrinth-planner button.mwi-lab-marks-clear{color:#ffa7b5;}
+#mwi-labyrinth-planner button.mwi-lab-marks-clear:hover:not(:disabled){background:#492832;border-color:#74414b;}
+#mwi-labyrinth-planner .mwi-lab-marks-summary{display:flex;flex-direction:column;gap:2px;padding:5px 7px;border-radius:5px;background:#121422;border:1px solid #2a2f47;font-size:11px;color:#b7bfd4;}
+#mwi-labyrinth-planner .mwi-lab-marks-summary-row{display:flex;align-items:center;justify-content:space-between;gap:6px;}
+#mwi-labyrinth-planner .mwi-lab-marks-summary b{font-weight:650;}
+#mwi-labyrinth-planner .mwi-lab-marks-c-primary{color:#91d8e4;}
+#mwi-labyrinth-planner .mwi-lab-marks-c-alt{color:#d8b4fe;}
+#mwi-labyrinth-planner .mwi-lab-marks-c-shroud{color:#ffad66;}
+#mwi-labyrinth-planner .mwi-lab-marks-c-beacon{color:#7dd3fc;}
+#mwi-labyrinth-planner .mwi-lab-marks-c-warn{color:#ffa7b5;}
+#mwi-labyrinth-planner .mwi-lab-marks-hint{margin:0;font-size:11px;color:#8e97b2;line-height:1.35;}
 #mwi-labyrinth-planner #mwi-labyrinth-calc-dock{border:0;margin:0;padding:0;}
 #mwi-labyrinth-calc-clear-rate-control{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px;width:100%;padding:0;border:0;background:transparent;box-shadow:none;}
 #mwi-labyrinth-planner .mwi-lab-calculate-action{position:relative;grid-column:1/-1;height:32px;}

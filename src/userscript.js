@@ -102,7 +102,7 @@
   const gridSelector = '[class*="LabyrinthPanel_roomGrid"]';
   const supplySelector = '[class*="LabyrinthPanel_supplyWithButton"]';
   const owned =
-    '[id^="mwi-labyrinth-"], .mwi-lab-route, .mwi-lab-path-svg, .mwi-lab-entered-tick, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, [class^="mwi-labyrinth-calc-"]';
+    '[id^="mwi-labyrinth-"], .mwi-lab-route, .mwi-lab-path-svg, .mwi-lab-entered-tick, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, [data-mwi-lab-mark], [class^="mwi-labyrinth-calc-"]';
   const panelObservation = {
     childList: true,
     subtree: true,

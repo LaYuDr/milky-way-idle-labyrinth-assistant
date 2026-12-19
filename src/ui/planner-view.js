@@ -257,6 +257,7 @@
     function setZoom(value) {
       zoomPercent = Math.max(50, Math.min(200, value));
       syncZoom();
+      annotationView?.layout();
       schedulePosition();
       try {
         document.defaultView.localStorage.setItem(zoomKey, String(zoomPercent));
@@ -303,8 +304,15 @@
           })
         : null;
 
+    const annotationView = root.MwiLabyrinthAnnotationView
+      ? root.MwiLabyrinthAnnotationView.create(document, { onLayoutChange: schedulePosition })
+      : null;
+
     if (deepView) {
       routeSection.append(deepView.element);
+    }
+    if (annotationView) {
+      routeSection.append(annotationView.element);
     }
     routeSection.append(beaconView.element);
     calculationSlot.id = "mwi-labyrinth-calculation-slot";
@@ -654,6 +662,7 @@
     }
     function updateReveal(map, { reposition = true } = {}) {
       attachZoom(map.grid);
+      annotationView?.update(map);
       beaconView.update(map, lastResult);
       if (reposition) position();
     }
@@ -689,6 +698,7 @@
         updateReveal(map, { reposition: false });
         syncStrategyLifecycle();
         draw();
+        annotationView?.layout();
         beaconView.layout();
         companionLauncher?.sync?.();
         position();
@@ -696,6 +706,7 @@
       error(message, grid) {
         clear();
         clearBeacons();
+        annotationView?.hide();
         if (deepView?.isActive()) deepView.deactivate();
         activeGainPlan = null;
         if (grid) mount(grid);
@@ -712,6 +723,7 @@
         attachZoom(null);
         clear();
         clearBeacons();
+        annotationView?.hide();
         companionLauncher?.close?.();
         if (root.MwiLabyrinthSidebar.enabled) mount();
         else detach();
@@ -729,6 +741,7 @@
         deepView?.destroy();
         attachZoom(null);
         clear();
+        annotationView?.destroy();
         beaconView.destroy();
         companionLauncher?.destroy?.();
         panelLayout.destroy();
