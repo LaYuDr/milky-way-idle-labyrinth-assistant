@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.12.38
+// @version      0.12.39
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -24911,6 +24911,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.liveSkillingHealth.lastPacketLocalMs = NaN;
       ctx.liveSkillingHealth.wsAnchored = false;
       ctx.resetLiveSkillingRestartLatch?.();
+      ctx.clearLiveSkillingPrecomputed?.();
     };
 
     ctx.recordLiveSkillingPacket = function recordLiveSkillingPacket(msg, nowMs = Date.now()) {
@@ -25037,6 +25038,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       ctx.lastLiveRoomProgressOverride = null;
       ctx.resetLiveCombatGate("");
       ctx.resetLiveSkillingRestartLatch?.();
+      ctx.clearLiveSkillingPrecomputed?.();
       ctx.syncLiveRoomPanelCard?.(null);
     };
 
@@ -25769,8 +25771,16 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (typeof rawData !== "string") {
         return;
       }
-      if (ctx.hasActiveQuickRestartSession?.() && rawData.includes('"actions_updated"')) {
-        ctx.notifyQuickRestartActionPacket?.();
+      if (rawData.includes('"actions_updated"')) {
+        if (ctx.hasActiveQuickRestartSession?.()) {
+          ctx.notifyQuickRestartActionPacket?.();
+        } else if (ctx.latestLiveRoomEstimate && ctx.restartAdviceEnabled) {
+          ctx.setTimeout(() => {
+            if (!ctx.destroyed && ctx.latestLiveRoomEstimate) {
+              ctx.renderQuickRestartUi?.();
+            }
+          }, 0);
+        }
         return;
       }
       if (rawData.includes('"labyrinth_updated"')) {
@@ -30584,6 +30594,29 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
           restartSeconds: reset,
           chance: probability[n][x]
         };
+      },
+      previewNext(n, x) {
+        if (!Number.isInteger(n) || !Number.isInteger(x) || n < 1 || n > count || x < 0 || x >= goal) return null;
+        const nextN = n - 1;
+        const specs = [
+          { key: "fail", label: "失败", probability: failure, nextX: down[x] },
+          { key: "single", label: "成功", probability: single, nextX: up[x] },
+          { key: "double", label: "双倍", probability: doubled, nextX: upDouble[x] }
+        ];
+        const outcomes = [];
+        for (const spec of specs) {
+          const evaluated = this.evaluate(nextN, spec.nextX);
+          if (!evaluated) continue;
+          outcomes.push({
+            key: spec.key,
+            label: spec.label,
+            probability: spec.probability,
+            nextAttemptsLeft: nextN,
+            nextX: spec.nextX,
+            ...evaluated
+          });
+        }
+        return outcomes;
       }
     };
     if (cache.size >= 64) cache.delete(cache.keys().next().value);
@@ -30648,6 +30681,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       }
     }
     return null;
+  }
+
+  function countNonPartyActions(actions) {
+    let count = actions.length;
+    if (actions[0]?.partyID) count -= 1;
+    return count;
   }
 
   function hasLiveRoomData(state) {
@@ -30730,15 +30769,29 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     if (!canStart) {
       return { ok: false, reason: "当前页面暂不支持重新开始操作" };
     }
-    let nonPartyCount = actions.length;
-    if (actions[0]?.partyID) nonPartyCount -= 1;
+    const nonPartyCount = countNonPartyActions(actions);
     const insertToFront = Boolean(state?.characterSetting?.insertToFrontOnStartNow);
     const queueCap = Number(state?.characterInfo?.actionQueueCap || 0);
     if (insertToFront && actions.length > 0 && queueCap > 0 && nonPartyCount >= queueCap) {
       return { ok: false, reason: "动作队列已满，无法立即开始" };
     }
     if (!insertToFront && actions.length >= 2) {
-      return { ok: false, reason: "存在多个排队动作，请手动开始以免清空队列" };
+      if (!canPromote) {
+        return { ok: false, reason: "存在多个排队动作，请手动开始以免清空队列" };
+      }
+      if (afterCancelingFirst) {
+        if (queueCap <= 0 || countNonPartyActions(rawActions) < queueCap) {
+          return { ok: true, mode: "enqueue_first", headKey, headRoom, runKey: getRunKey(lab) };
+        }
+        if (nonPartyCount < queueCap) {
+          return { ok: true, mode: "stop_then_enqueue", headKey, headRoom, runKey: getRunKey(lab) };
+        }
+        return { ok: false, reason: "动作队列已满，无法添加队列" };
+      }
+      if (queueCap <= 0 || nonPartyCount < queueCap) {
+        return { ok: true, mode: "enqueue", headKey, headRoom, runKey: getRunKey(lab) };
+      }
+      return { ok: false, reason: "动作队列已满，无法添加队列" };
     }
     return { ok: true, mode: "start", headKey, headRoom, runKey: getRunKey(lab) };
   }
@@ -30770,15 +30823,22 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     const headRoom = getRoomAt(lab?.roomData, headKey);
 
     if (pending) {
-      const remaining = pending.stepKind === "stop" ? 2 : 1;
+      const remaining = Number(pending.actionableCount) || (pending.stepKind === "stop" ? 2 : 1);
       const busyLabel =
-        pending.stepKind === "stop" ? "撤离中…" : pending.stepKind === "promote" ? "置顶中…" : "重开中…";
+        pending.stepKind === "enqueue"
+          ? "添加队列中…"
+          : pending.stepKind === "stop"
+            ? "撤离中…"
+            : pending.stepKind === "promote"
+              ? "置顶中…"
+              : "重开中…";
       return {
         visible: true,
         phase: "pending",
         status: "pending",
         inFlight: true,
         actionableCount: remaining,
+        totalSteps: pending.totalSteps || 2,
         nextStep: null,
         emphasized: true,
         canDismiss: false,
@@ -30866,30 +30926,51 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         };
       }
       const isPromote = startCheck.mode === "promote";
+      const isEnqueue = startCheck.mode === "enqueue";
+      const totalSteps = session.totalSteps === 3 ? 3 : 2;
       return {
         visible: true,
         phase: "await_start",
         status: "ready",
         inFlight: false,
-        actionableCount: 1,
-        nextStep: isPromote
+        actionableCount: isEnqueue ? 2 : 1,
+        totalSteps,
+        nextStep: isEnqueue
           ? {
-              kind: "promote",
-              actionId: startCheck.actionId,
-              label: "置顶迷宫探索",
+              kind: "enqueue",
+              label: "添加迷宫队列",
               runKey: startCheck.runKey,
-              roomKey: startCheck.headKey
+              roomKey: startCheck.headKey,
+              totalSteps
             }
-          : {
-              kind: "start",
-              label: "重新进入当前房间",
-              runKey: startCheck.runKey,
-              roomKey: startCheck.headKey
-            },
+          : isPromote
+            ? {
+                kind: "promote",
+                actionId: startCheck.actionId,
+                label: "置顶迷宫探索",
+                runKey: startCheck.runKey,
+                roomKey: startCheck.headKey,
+                totalSteps
+              }
+            : {
+                kind: "start",
+                label: "重新进入当前房间",
+                runKey: startCheck.runKey,
+                roomKey: startCheck.headKey,
+                totalSteps
+              },
         emphasized: true,
         canDismiss: true,
         roomTitle: session.roomTitle || "",
-        buttonLabel: isPromote ? "置顶重进（2/2）" : "重新进入（2/2）",
+        buttonLabel: isEnqueue
+          ? totalSteps === 3
+            ? "添加队列（2/3）"
+            : "添加队列（1/2）"
+          : isPromote
+            ? totalSteps === 3
+              ? "置顶重进（3/3）"
+              : "置顶重进（2/2）"
+            : "重新进入（2/2）",
         hint: notice?.text || "",
         isWarn: Boolean(notice?.isWarn)
       };
@@ -30981,23 +31062,58 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     }
 
     const recommended = adviceState === "restart";
+    if (startCheck.mode === "enqueue_first") {
+      return {
+        visible: true,
+        phase: "in_room",
+        status: "ready",
+        inFlight: false,
+        actionableCount: 3,
+        totalSteps: 3,
+        nextStep: {
+          kind: "enqueue",
+          label: "添加迷宫队列",
+          runKey: startCheck.runKey,
+          roomKey: startCheck.headKey,
+          totalSteps: 3
+        },
+        emphasized: recommended,
+        canDismiss: false,
+        roomTitle,
+        buttonLabel: "添加队列（1/3）",
+        hint: notice?.text || "",
+        isWarn: Boolean(notice?.isWarn)
+      };
+    }
+
+    const isStopThenEnqueue = startCheck.mode === "stop_then_enqueue";
+    const isAfterEnqueue =
+      !isStopThenEnqueue &&
+      session?.phase === "enqueued" &&
+      session.totalSteps === 3 &&
+      (!session.runKey || session.runKey === startCheck.runKey) &&
+      (!session.roomKey || session.roomKey === startCheck.headKey);
+    const totalSteps = isStopThenEnqueue || isAfterEnqueue ? 3 : 2;
+    const stepSuffix = isStopThenEnqueue ? "（1/3）" : isAfterEnqueue ? "（2/3）" : "（1/2）";
     return {
       visible: true,
       phase: "in_room",
       status: "ready",
       inFlight: false,
-      actionableCount: 2,
+      actionableCount: isStopThenEnqueue ? 3 : 2,
+      totalSteps,
       nextStep: {
         kind: "stop",
         actionId: activeExplore.id,
         label: "撤离当前房间",
         runKey: startCheck.runKey,
-        roomKey: startCheck.headKey
+        roomKey: startCheck.headKey,
+        totalSteps
       },
       emphasized: recommended,
       canDismiss: false,
       roomTitle,
-      buttonLabel: recommended ? "撤离重开（1/2）" : "快速重开（1/2）",
+      buttonLabel: `${recommended ? "撤离重开" : "快速重开"}${stepSuffix}`,
       hint: notice?.text || "",
       isWarn: Boolean(notice?.isWarn)
     };
@@ -31137,6 +31253,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
             } else {
               session = {
                 phase: "await_start",
+                totalSteps: finished.totalSteps || 2,
                 runKey: finished.runKey,
                 roomKey: finished.roomKey,
                 roomTitle: finished.roomTitle,
@@ -31144,6 +31261,88 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
               };
               clearNotice();
             }
+          }
+        } else if (pending.stepKind === "enqueue") {
+          const lab = state?.characterLabyrinth;
+          const sameRun = isLabyrinthActive(lab) && (!pending.runKey || getRunKey(lab) === pending.runKey);
+          const targetRoom = sameRun ? getRoomAt(lab?.roomData, pending.roomKey) : null;
+          const rawActions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+          const queuedAfterCancel = getQueuedExploreAction({ characterActions: rawActions.slice(1) }, 1);
+          const queuedNow = getQueuedExploreAction(state, 1);
+          if (!sameRun) {
+            clearPending();
+            clearReenterTimer();
+            session = null;
+            changed = true;
+          } else if (targetRoom?.isCleared === true) {
+            const finished = pending;
+            clearPending();
+            clearReenterTimer();
+            session = null;
+            setNotice("该房间已通关，无需重开", false, finished.roomTitle);
+            changed = true;
+          } else if (pending.fromPhase === "await_start") {
+            if (activeExplore) {
+              const finished = pending;
+              clearPending();
+              clearNotice();
+              changed = true;
+              if (hasLiveRoomData(state)) {
+                session = null;
+                clearReenterTimer();
+              } else {
+                const expectedSeconds = Math.max(1, Number(ctx.gameTravelTiming?.restart) || 3);
+                session = {
+                  phase: "reentering",
+                  runKey: finished.runKey,
+                  roomKey: finished.roomKey,
+                  roomTitle: finished.roomTitle,
+                  startedAtMs: Date.now(),
+                  expectedSeconds
+                };
+                startReenterTimer();
+              }
+            } else if (queuedNow && fingerprint !== pending.fingerprint) {
+              const finished = pending;
+              clearPending();
+              clearNotice();
+              session = {
+                phase: "await_start",
+                totalSteps: finished.totalSteps || session?.totalSteps || 2,
+                runKey: finished.runKey,
+                roomKey: finished.roomKey,
+                roomTitle: finished.roomTitle,
+                updatedAt: Date.now()
+              };
+              changed = true;
+            }
+          } else if (!activeExplore && fingerprint !== pending.fingerprint) {
+            const finished = pending;
+            clearPending();
+            clearReenterTimer();
+            session = {
+              phase: "await_start",
+              totalSteps: finished.totalSteps || 3,
+              runKey: finished.runKey,
+              roomKey: finished.roomKey,
+              roomTitle: finished.roomTitle,
+              updatedAt: Date.now()
+            };
+            clearNotice();
+            changed = true;
+          } else if (queuedAfterCancel && fingerprint !== pending.fingerprint) {
+            const finished = pending;
+            clearPending();
+            clearNotice();
+            session = {
+              phase: "enqueued",
+              totalSteps: finished.totalSteps || 3,
+              runKey: finished.runKey,
+              roomKey: finished.roomKey,
+              roomTitle: finished.roomTitle,
+              updatedAt: Date.now()
+            };
+            changed = true;
           }
         } else if (pending.stepKind === "start" || pending.stepKind === "promote") {
           if (activeExplore) {
@@ -31191,6 +31390,27 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
             updatedAt: Date.now()
           };
           clearReenterTimer();
+          changed = true;
+        }
+      }
+
+      if (!pending && session?.phase === "enqueued") {
+        const activeExplore = getActiveExploreAction(state);
+        const lab = state?.characterLabyrinth;
+        const sameRun = isLabyrinthActive(lab) && (!session.runKey || getRunKey(lab) === session.runKey);
+        const path = parsePath(lab?.pathData);
+        const headKey = toRoomKey(path[0]);
+        const targetRoom = sameRun ? getRoomAt(lab?.roomData, session.roomKey) : null;
+        const rawActions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+        const queuedAfterCancel = getQueuedExploreAction({ characterActions: rawActions.slice(1) }, 1);
+        if (
+          !sameRun ||
+          !activeExplore ||
+          !queuedAfterCancel ||
+          targetRoom?.isCleared === true ||
+          (session.roomKey && headKey && session.roomKey !== headKey)
+        ) {
+          session = null;
           changed = true;
         }
       }
@@ -31270,6 +31490,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       clearNotice();
       pending = {
         stepKind: step.kind,
+        fromPhase: session?.phase === "await_start" ? "await_start" : "in_room",
+        totalSteps: step.totalSteps || plan.totalSteps || 2,
+        actionableCount: plan.actionableCount,
         label: step.label,
         fingerprint,
         runKey: step.runKey || session?.runKey || "",
@@ -31282,6 +31505,9 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (step.kind === "stop") {
           if (typeof handlers.cancel !== "function") throw new Error("当前页面暂不支持撤离操作");
           handlers.cancel(step.actionId);
+        } else if (step.kind === "enqueue") {
+          if (typeof handlers.start !== "function") throw new Error("当前页面暂不支持添加队列操作");
+          handlers.start(EXPLORE_ACTION_HRID, 0, false, 0, "", "", 0, 0, 0, false);
         } else if (step.kind === "promote") {
           if (typeof handlers.promote !== "function") throw new Error("当前页面暂不支持置顶队列操作");
           handlers.promote(step.actionId);
@@ -32628,6 +32854,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (!next) {
         ctx.resetLiveCombatGate?.();
         ctx.resetLiveSkillingRestartLatch?.();
+        ctx.clearLiveSkillingPrecomputed?.();
         ctx.cancelQuickRestart?.();
       }
       ctx.lastLiveActionRateToken = "";
@@ -32656,11 +32883,127 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     const SKILLING_WS_JITTER_GRACE_MAX_SECONDS = 1.25;
     const SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS = 1.45;
     ctx.liveSkillingRestartLatch = { timeoutAt: "", actionCounter: -1, progressKey: "", active: false };
+    ctx.liveSkillingPrecomputed = null;
+    ctx.clearLiveSkillingPrecomputed = () => {
+      ctx.liveSkillingPrecomputed = null;
+    };
     ctx.resetLiveSkillingRestartLatch = () => {
       ctx.liveSkillingRestartLatch.timeoutAt = "";
       ctx.liveSkillingRestartLatch.actionCounter = -1;
       ctx.liveSkillingRestartLatch.progressKey = "";
       ctx.liveSkillingRestartLatch.active = false;
+    };
+    const buildSkillingPrecomputeKey = (timeoutAt, isEnhancing, goal, success, double, actionTimeMs, timing) =>
+      JSON.stringify([
+        String(timeoutAt || ""),
+        isEnhancing ? "enhancing" : "skilling",
+        goal,
+        success,
+        double,
+        actionTimeMs,
+        timing ? timing.restart : null,
+        timing ? timing.retry : null
+      ]);
+    const annotateNextOutcomes = (rawOutcomes) => {
+      if (!Array.isArray(rawOutcomes) || !rawOutcomes.length) return null;
+      return rawOutcomes.map((outcome) => {
+        const commitSaving = Number.isFinite(outcome.commitSaving) ? outcome.commitSaving : outcome.saving;
+        const advice =
+          outcome.decision === "done"
+            ? "done"
+            : outcome.decision === "restart" && commitSaving > 2
+              ? "restart"
+              : "continue";
+        return { ...outcome, advice };
+      });
+    };
+    const tryBuildPrecomputedSkillingEstimate = (progress) => {
+      const pre = ctx.liveSkillingPrecomputed;
+      if (!pre || !ctx.restartAdviceEnabled || !progress || typeof progress !== "object") return null;
+      if (!Number.isInteger(progress.actionCounter) || progress.actionCounter < 0) return null;
+      const timing = ctx.getEffectiveRestartTiming();
+      if (!timing) return null;
+      const isEnhancing = progress.targetLevel !== null && progress.targetLevel !== undefined;
+      const successChance = ctx.normalizeChance(progress.successRate);
+      const doubleChance = ctx.normalizeChance(progress.doubleProgressChance);
+      const fallbackActionMs = (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) * 1000;
+      const actionTimeMs = Math.max(1, ctx.finiteNumber(progress.actionTimeMs, fallbackActionMs));
+      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs + 1e-9));
+      const actionCounter = progress.actionCounter;
+      const attemptsLeft = Math.max(0, totalAttempts - actionCounter);
+      if (attemptsLeft !== pre.attemptsLeft) return null;
+
+      if (isEnhancing) {
+        if (!Number.isInteger(progress.targetLevel) || !Number.isInteger(progress.currentEnhLevel)) return null;
+        const targetLevel = progress.targetLevel;
+        const currentLevel = progress.currentEnhLevel;
+        if (targetLevel <= 0 || currentLevel < 0) return null;
+        const key = buildSkillingPrecomputeKey(
+          progress.timeoutAt,
+          true,
+          targetLevel,
+          successChance,
+          doubleChance,
+          actionTimeMs,
+          timing
+        );
+        if (key !== pre.key) return null;
+        const hit = pre.byX.get(currentLevel);
+        if (!hit) return null;
+        return {
+          isEnhancing: true,
+          successChance,
+          doubleChance,
+          actionCounter,
+          totalAttempts,
+          attemptsLeft,
+          targetLevel,
+          currentLevel,
+          clearChance: ctx.clamp01(hit.chance),
+          precomputedHit: true,
+          _precomputed: { pre, hit }
+        };
+      }
+
+      const workPower = Math.max(0, ctx.finiteNumber(progress.progressPerAction, 0));
+      const progressPerSuccess = ctx.getEffectiveSkillingProgressPerSuccess(workPower);
+      const targetWorkValue = Math.max(0, ctx.finiteNumber(progress.targetWorkValue, 0));
+      if (!(targetWorkValue > 0) || !(progressPerSuccess > 0)) return null;
+      let currentWorkValue = Math.max(0, ctx.finiteNumber(progress.currentWorkValue, 0));
+      if (currentWorkValue <= 0) {
+        const progressRatio = ctx.clamp01(ctx.finiteNumber(progress.currentProgress, 0));
+        if (progressRatio > 0) currentWorkValue = targetWorkValue * progressRatio;
+      }
+      const goal = Math.ceil(targetWorkValue / progressPerSuccess - 1e-9);
+      const x = Math.round(currentWorkValue / progressPerSuccess);
+      if (x < 0 || x > goal || Math.abs(x * progressPerSuccess - currentWorkValue) > 1e-5) return null;
+      const key = buildSkillingPrecomputeKey(
+        progress.timeoutAt,
+        false,
+        goal,
+        successChance,
+        doubleChance,
+        actionTimeMs,
+        timing
+      );
+      if (key !== pre.key) return null;
+      const hit = pre.byX.get(x);
+      if (!hit) return null;
+      return {
+        isEnhancing: false,
+        successChance,
+        doubleChance,
+        actionCounter,
+        totalAttempts,
+        attemptsLeft,
+        targetWorkValue,
+        currentWorkValue,
+        workPower,
+        progressPerSuccess,
+        clearChance: ctx.clamp01(hit.chance),
+        precomputedHit: true,
+        _precomputed: { pre, hit }
+      };
     };
     ctx.estimateRestart = (progress, estimate) => {
       if (!progress || !estimate) return null;
@@ -32692,16 +33035,20 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       const goal = estimate.isEnhancing
         ? estimate.targetLevel
         : Math.ceil(estimate.targetWorkValue / estimate.progressPerSuccess - 1e-9);
-      const model = root.MwiLabyrinthRestart.solve({
-        kind: estimate.isEnhancing ? "enhancing" : "skilling",
-        goal,
-        success: estimate.successChance,
-        double: estimate.doubleChance,
-        interval,
-        duration: ctx.ROOM_DURATION_SECONDS,
-        restart: timing.restart,
-        retry: timing.retry
-      });
+      const preEntry = estimate._precomputed || null;
+      delete estimate._precomputed;
+      const model =
+        preEntry?.pre?.model ||
+        root.MwiLabyrinthRestart.solve({
+          kind: estimate.isEnhancing ? "enhancing" : "skilling",
+          goal,
+          success: estimate.successChance,
+          double: estimate.doubleChance,
+          interval,
+          duration: ctx.ROOM_DURATION_SECONDS,
+          restart: timing.restart,
+          retry: timing.retry
+        });
       if (!model) return unavailable("当前参数无法可靠估算重开收益");
       const x = estimate.isEnhancing
         ? estimate.currentLevel
@@ -32725,9 +33072,37 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         ctx.resetLiveSkillingRestartLatch();
         return unavailable("正在等待新的动作结果，暂不建议撤离重开");
       }
-      const clampedWait = Math.max(0, Math.min(wait, estimate.attemptsLeft ? interval : model.tail));
-      const evaluated = model.evaluate(estimate.attemptsLeft, Math.min(goal, x), clampedWait);
+      const defaultWait = estimate.attemptsLeft ? interval : model.tail;
+      const clampedWait = Math.max(0, Math.min(wait, defaultWait));
+      const clampedX = Math.min(goal, x);
+      const useDirectPrecomputed = Boolean(preEntry?.hit && Math.abs(clampedWait - defaultWait) <= 0.05);
+      const evaluated = useDirectPrecomputed
+        ? preEntry.hit
+        : model.evaluate(estimate.attemptsLeft, clampedX, clampedWait);
       if (!evaluated) return null;
+      const nextOutcomes = annotateNextOutcomes(model.previewNext?.(estimate.attemptsLeft, clampedX));
+      if (nextOutcomes) {
+        const byX = new Map();
+        for (const outcome of nextOutcomes) {
+          if (!byX.has(outcome.nextX)) byX.set(outcome.nextX, outcome);
+        }
+        ctx.liveSkillingPrecomputed = {
+          key: buildSkillingPrecomputeKey(
+            timeoutAt,
+            estimate.isEnhancing,
+            goal,
+            estimate.successChance,
+            estimate.doubleChance,
+            Math.max(1, ctx.finiteNumber(progress.actionTimeMs, interval * 1000)),
+            timing
+          ),
+          attemptsLeft: estimate.attemptsLeft - 1,
+          model,
+          byX
+        };
+      } else {
+        ctx.liveSkillingPrecomputed = null;
+      }
       const latch = ctx.liveSkillingRestartLatch;
       const progressKey = estimate.isEnhancing
         ? `enh:${estimate.currentLevel}/${estimate.targetLevel}`
@@ -32768,6 +33143,8 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         ...evaluated,
         decision,
         latched,
+        precomputedHit: useDirectPrecomputed,
+        nextOutcomes,
         freshChance: ctx.clamp01(model.probability[model.count]?.[0] ?? 0)
       };
     };
@@ -32782,7 +33159,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         )
       )
         return null;
-      const estimate = estimateLive(progress);
+      const estimate = tryBuildPrecomputedSkillingEstimate(progress) || estimateLive(progress);
       if (estimate) {
         estimate.progressPerSuccess = ctx.getEffectiveSkillingProgressPerSuccess(progress.progressPerAction);
         if (ctx.restartAdviceEnabled) {
@@ -33064,7 +33441,10 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
           restartBtn.setAttribute("aria-busy", String(Boolean(qr.inFlight)));
           restartBtn.dataset.emphasis = qr.emphasized ? "primary" : "secondary";
           restartBtn.dataset.status = qr.status || "idle";
-          restartBtn.title = "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
+          restartBtn.title =
+            qr.nextStep?.kind === "enqueue" || qr.totalSteps === 3
+              ? "每次点击执行 1 步：添加迷宫队列 → 撤离当前房间 → 置顶重进，不清空已有队列"
+              : "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
         }
         cancelBtn.hidden = !qr.canDismiss;
         const nextHint = qr.hint || "";
@@ -38826,7 +39206,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.38",
+    version: "0.12.39",
     status: "ready",
     plan: core?.plan,
     destroy() {

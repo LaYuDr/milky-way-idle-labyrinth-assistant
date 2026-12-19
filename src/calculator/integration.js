@@ -182,6 +182,7 @@
       if (!next) {
         ctx.resetLiveCombatGate?.();
         ctx.resetLiveSkillingRestartLatch?.();
+        ctx.clearLiveSkillingPrecomputed?.();
         ctx.cancelQuickRestart?.();
       }
       ctx.lastLiveActionRateToken = "";
@@ -210,11 +211,127 @@
     const SKILLING_WS_JITTER_GRACE_MAX_SECONDS = 1.25;
     const SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS = 1.45;
     ctx.liveSkillingRestartLatch = { timeoutAt: "", actionCounter: -1, progressKey: "", active: false };
+    ctx.liveSkillingPrecomputed = null;
+    ctx.clearLiveSkillingPrecomputed = () => {
+      ctx.liveSkillingPrecomputed = null;
+    };
     ctx.resetLiveSkillingRestartLatch = () => {
       ctx.liveSkillingRestartLatch.timeoutAt = "";
       ctx.liveSkillingRestartLatch.actionCounter = -1;
       ctx.liveSkillingRestartLatch.progressKey = "";
       ctx.liveSkillingRestartLatch.active = false;
+    };
+    const buildSkillingPrecomputeKey = (timeoutAt, isEnhancing, goal, success, double, actionTimeMs, timing) =>
+      JSON.stringify([
+        String(timeoutAt || ""),
+        isEnhancing ? "enhancing" : "skilling",
+        goal,
+        success,
+        double,
+        actionTimeMs,
+        timing ? timing.restart : null,
+        timing ? timing.retry : null
+      ]);
+    const annotateNextOutcomes = (rawOutcomes) => {
+      if (!Array.isArray(rawOutcomes) || !rawOutcomes.length) return null;
+      return rawOutcomes.map((outcome) => {
+        const commitSaving = Number.isFinite(outcome.commitSaving) ? outcome.commitSaving : outcome.saving;
+        const advice =
+          outcome.decision === "done"
+            ? "done"
+            : outcome.decision === "restart" && commitSaving > 2
+              ? "restart"
+              : "continue";
+        return { ...outcome, advice };
+      });
+    };
+    const tryBuildPrecomputedSkillingEstimate = (progress) => {
+      const pre = ctx.liveSkillingPrecomputed;
+      if (!pre || !ctx.restartAdviceEnabled || !progress || typeof progress !== "object") return null;
+      if (!Number.isInteger(progress.actionCounter) || progress.actionCounter < 0) return null;
+      const timing = ctx.getEffectiveRestartTiming();
+      if (!timing) return null;
+      const isEnhancing = progress.targetLevel !== null && progress.targetLevel !== undefined;
+      const successChance = ctx.normalizeChance(progress.successRate);
+      const doubleChance = ctx.normalizeChance(progress.doubleProgressChance);
+      const fallbackActionMs = (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) * 1000;
+      const actionTimeMs = Math.max(1, ctx.finiteNumber(progress.actionTimeMs, fallbackActionMs));
+      const totalAttempts = Math.max(0, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionTimeMs + 1e-9));
+      const actionCounter = progress.actionCounter;
+      const attemptsLeft = Math.max(0, totalAttempts - actionCounter);
+      if (attemptsLeft !== pre.attemptsLeft) return null;
+
+      if (isEnhancing) {
+        if (!Number.isInteger(progress.targetLevel) || !Number.isInteger(progress.currentEnhLevel)) return null;
+        const targetLevel = progress.targetLevel;
+        const currentLevel = progress.currentEnhLevel;
+        if (targetLevel <= 0 || currentLevel < 0) return null;
+        const key = buildSkillingPrecomputeKey(
+          progress.timeoutAt,
+          true,
+          targetLevel,
+          successChance,
+          doubleChance,
+          actionTimeMs,
+          timing
+        );
+        if (key !== pre.key) return null;
+        const hit = pre.byX.get(currentLevel);
+        if (!hit) return null;
+        return {
+          isEnhancing: true,
+          successChance,
+          doubleChance,
+          actionCounter,
+          totalAttempts,
+          attemptsLeft,
+          targetLevel,
+          currentLevel,
+          clearChance: ctx.clamp01(hit.chance),
+          precomputedHit: true,
+          _precomputed: { pre, hit }
+        };
+      }
+
+      const workPower = Math.max(0, ctx.finiteNumber(progress.progressPerAction, 0));
+      const progressPerSuccess = ctx.getEffectiveSkillingProgressPerSuccess(workPower);
+      const targetWorkValue = Math.max(0, ctx.finiteNumber(progress.targetWorkValue, 0));
+      if (!(targetWorkValue > 0) || !(progressPerSuccess > 0)) return null;
+      let currentWorkValue = Math.max(0, ctx.finiteNumber(progress.currentWorkValue, 0));
+      if (currentWorkValue <= 0) {
+        const progressRatio = ctx.clamp01(ctx.finiteNumber(progress.currentProgress, 0));
+        if (progressRatio > 0) currentWorkValue = targetWorkValue * progressRatio;
+      }
+      const goal = Math.ceil(targetWorkValue / progressPerSuccess - 1e-9);
+      const x = Math.round(currentWorkValue / progressPerSuccess);
+      if (x < 0 || x > goal || Math.abs(x * progressPerSuccess - currentWorkValue) > 1e-5) return null;
+      const key = buildSkillingPrecomputeKey(
+        progress.timeoutAt,
+        false,
+        goal,
+        successChance,
+        doubleChance,
+        actionTimeMs,
+        timing
+      );
+      if (key !== pre.key) return null;
+      const hit = pre.byX.get(x);
+      if (!hit) return null;
+      return {
+        isEnhancing: false,
+        successChance,
+        doubleChance,
+        actionCounter,
+        totalAttempts,
+        attemptsLeft,
+        targetWorkValue,
+        currentWorkValue,
+        workPower,
+        progressPerSuccess,
+        clearChance: ctx.clamp01(hit.chance),
+        precomputedHit: true,
+        _precomputed: { pre, hit }
+      };
     };
     ctx.estimateRestart = (progress, estimate) => {
       if (!progress || !estimate) return null;
@@ -246,16 +363,20 @@
       const goal = estimate.isEnhancing
         ? estimate.targetLevel
         : Math.ceil(estimate.targetWorkValue / estimate.progressPerSuccess - 1e-9);
-      const model = root.MwiLabyrinthRestart.solve({
-        kind: estimate.isEnhancing ? "enhancing" : "skilling",
-        goal,
-        success: estimate.successChance,
-        double: estimate.doubleChance,
-        interval,
-        duration: ctx.ROOM_DURATION_SECONDS,
-        restart: timing.restart,
-        retry: timing.retry
-      });
+      const preEntry = estimate._precomputed || null;
+      delete estimate._precomputed;
+      const model =
+        preEntry?.pre?.model ||
+        root.MwiLabyrinthRestart.solve({
+          kind: estimate.isEnhancing ? "enhancing" : "skilling",
+          goal,
+          success: estimate.successChance,
+          double: estimate.doubleChance,
+          interval,
+          duration: ctx.ROOM_DURATION_SECONDS,
+          restart: timing.restart,
+          retry: timing.retry
+        });
       if (!model) return unavailable("当前参数无法可靠估算重开收益");
       const x = estimate.isEnhancing
         ? estimate.currentLevel
@@ -279,9 +400,37 @@
         ctx.resetLiveSkillingRestartLatch();
         return unavailable("正在等待新的动作结果，暂不建议撤离重开");
       }
-      const clampedWait = Math.max(0, Math.min(wait, estimate.attemptsLeft ? interval : model.tail));
-      const evaluated = model.evaluate(estimate.attemptsLeft, Math.min(goal, x), clampedWait);
+      const defaultWait = estimate.attemptsLeft ? interval : model.tail;
+      const clampedWait = Math.max(0, Math.min(wait, defaultWait));
+      const clampedX = Math.min(goal, x);
+      const useDirectPrecomputed = Boolean(preEntry?.hit && Math.abs(clampedWait - defaultWait) <= 0.05);
+      const evaluated = useDirectPrecomputed
+        ? preEntry.hit
+        : model.evaluate(estimate.attemptsLeft, clampedX, clampedWait);
       if (!evaluated) return null;
+      const nextOutcomes = annotateNextOutcomes(model.previewNext?.(estimate.attemptsLeft, clampedX));
+      if (nextOutcomes) {
+        const byX = new Map();
+        for (const outcome of nextOutcomes) {
+          if (!byX.has(outcome.nextX)) byX.set(outcome.nextX, outcome);
+        }
+        ctx.liveSkillingPrecomputed = {
+          key: buildSkillingPrecomputeKey(
+            timeoutAt,
+            estimate.isEnhancing,
+            goal,
+            estimate.successChance,
+            estimate.doubleChance,
+            Math.max(1, ctx.finiteNumber(progress.actionTimeMs, interval * 1000)),
+            timing
+          ),
+          attemptsLeft: estimate.attemptsLeft - 1,
+          model,
+          byX
+        };
+      } else {
+        ctx.liveSkillingPrecomputed = null;
+      }
       const latch = ctx.liveSkillingRestartLatch;
       const progressKey = estimate.isEnhancing
         ? `enh:${estimate.currentLevel}/${estimate.targetLevel}`
@@ -322,6 +471,8 @@
         ...evaluated,
         decision,
         latched,
+        precomputedHit: useDirectPrecomputed,
+        nextOutcomes,
         freshChance: ctx.clamp01(model.probability[model.count]?.[0] ?? 0)
       };
     };
@@ -336,7 +487,7 @@
         )
       )
         return null;
-      const estimate = estimateLive(progress);
+      const estimate = tryBuildPrecomputedSkillingEstimate(progress) || estimateLive(progress);
       if (estimate) {
         estimate.progressPerSuccess = ctx.getEffectiveSkillingProgressPerSuccess(progress.progressPerAction);
         if (ctx.restartAdviceEnabled) {
@@ -618,7 +769,10 @@
           restartBtn.setAttribute("aria-busy", String(Boolean(qr.inFlight)));
           restartBtn.dataset.emphasis = qr.emphasized ? "primary" : "secondary";
           restartBtn.dataset.status = qr.status || "idle";
-          restartBtn.title = "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
+          restartBtn.title =
+            qr.nextStep?.kind === "enqueue" || qr.totalSteps === 3
+              ? "每次点击执行 1 步：添加迷宫队列 → 撤离当前房间 → 置顶重进，不清空已有队列"
+              : "每次点击执行 1 步：第 1 下撤离当前房间，第 2 下重新开始探索";
         }
         cancelBtn.hidden = !qr.canDismiss;
         const nextHint = qr.hint || "";

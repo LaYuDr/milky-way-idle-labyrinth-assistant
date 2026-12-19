@@ -115,11 +115,50 @@ try {
     const skillingCardText = await liveCard.innerText();
     assert.match(skillingCardText, /建议撤离重开 · 省 \d+s/);
     assert.match(skillingCardText, /打完约 \d+s · 重开约 \d+s/);
+    assert.equal(await liveCard.locator(".mwi-labyrinth-calc-live-card__branch").count(), 0);
     assert.doesNotMatch(skillingCardText, /继续一步约|不会自动操作|置信：/);
     assert.match(await liveCard.getAttribute("title"), /继续一步约.*打完本场约.*不会自动撤离或重新开始/s);
     await assertNoOverflow(notice, "skilling-notice");
     await assertNoOverflow(liveCard, "skilling-card");
     await page.screenshot({ path: path.join(directory, `restart-${width}.png`) });
+
+    // Advance one action (single success +100 work) and verify internal precomputed result replaces directly.
+    const precomputedCheck = await page.evaluate(() => {
+      const ctx = window.testApi.context;
+      const before = ctx.latestLiveRoomEstimate?.restart?.nextOutcomes?.find((o) => o.key === "single");
+      const savedHealth = { ...ctx.liveSkillingHealth };
+      const savedClockOffset = ctx.liveServerClockOffsetMs;
+      const savedTimeoutAt = window.progress.timeoutAt;
+      window.progress = {
+        ...window.progress,
+        actionCounter: window.progress.actionCounter + 1,
+        currentWorkValue: window.progress.currentWorkValue + 100
+      };
+      ctx.recordLiveSkillingPacket(window.progress, Date.now());
+      const nextEst = ctx.computeLabyrinthLiveSkillingEstimate(window.progress);
+      // Restore progress and WS anchor state for subsequent timing assertions.
+      window.progress = {
+        ...window.progress,
+        actionCounter: window.progress.actionCounter - 1,
+        currentWorkValue: window.progress.currentWorkValue - 100,
+        timeoutAt: savedTimeoutAt
+      };
+      Object.assign(ctx.liveSkillingHealth, savedHealth);
+      ctx.liveServerClockOffsetMs = savedClockOffset;
+      ctx.refreshLiveActionRateDisplay(null, window.progress);
+      return {
+        beforeChance: before?.chance ?? null,
+        beforeDecision: before?.decision ?? null,
+        hit: Boolean(nextEst?.precomputedHit),
+        restartHit: Boolean(nextEst?.restart?.precomputedHit),
+        nextChance: nextEst?.clearChance ?? null,
+        nextDecision: nextEst?.restart?.decision ?? null
+      };
+    });
+    assert.equal(precomputedCheck.hit, true);
+    assert.equal(precomputedCheck.restartHit, true);
+    assert.equal(precomputedCheck.nextDecision, precomputedCheck.beforeDecision);
+    assert.ok(Math.abs(precomputedCheck.beforeChance - precomputedCheck.nextChance) < 1e-12);
 
     await page.clock.fastForward(9000);
     assert.match(await notice.innerText(), /继续本场/);
@@ -518,6 +557,77 @@ try {
         Math.abs(nextRoundCardBox.width - step1CardBox.width) <= 1,
       `next-round button shifted (${width}px): ${JSON.stringify({ step1CardBox, nextRoundCardBox })}`
     );
+
+    // Three-step multi-queue flow (insertToFrontOnStartNow=false with >=2 queued actions):
+    // Step 1/3 add to queue -> Step 2/3 stop -> Step 3/3 promote without clearing queue or shifting button.
+    await page.evaluate(() => {
+      window.qrCalls = [];
+      const ctx = window.testApi.context;
+      window.qrState = {
+        ...window.qrState,
+        characterActions: [
+          { id: 601, actionHrid: "/actions/labyrinth/explore" },
+          { id: 602, actionHrid: "/actions/alchemy/transmute" },
+          { id: 603, actionHrid: "/actions/foraging/volcanic_coffee_bean" }
+        ],
+        characterSetting: { insertToFrontOnStartNow: false },
+        characterInfo: { actionQueueCap: 13 }
+      };
+      ctx.getQuickRestartHandlers = () => ({
+        cancel: (id) => window.qrCalls.push(["cancel", id]),
+        start: (...args) => window.qrCalls.push(["start", args[0], args[9]]),
+        promote: (id) => window.qrCalls.push(["promote", id])
+      });
+      ctx.refreshLiveActionRateDisplay(window.qrState);
+    });
+    assert.equal(await cardRestartBtn.isDisabled(), false);
+    assert.match(await cardRestartBtn.innerText(), /添加队列（1\/3）/);
+    await cardRestartBtn.click();
+    assert.equal(await cardRestartBtn.isDisabled(), true);
+    assert.match(await cardRestartBtn.innerText(), /添加队列中…/);
+    assert.deepEqual(await page.evaluate(() => window.qrCalls), [["start", "/actions/labyrinth/explore", false]]);
+
+    await page.evaluate(() => {
+      window.qrState = {
+        ...window.qrState,
+        characterActions: [
+          { id: 601, actionHrid: "/actions/labyrinth/explore" },
+          { id: 602, actionHrid: "/actions/alchemy/transmute" },
+          { id: 603, actionHrid: "/actions/foraging/volcanic_coffee_bean" },
+          { id: 604, actionHrid: "/actions/labyrinth/explore" }
+        ]
+      };
+    });
+    await page.clock.fastForward(160);
+    assert.equal(await cardRestartBtn.isDisabled(), false);
+    assert.match(await cardRestartBtn.innerText(), /重开（2\/3）/);
+    await cardRestartBtn.click();
+    assert.deepEqual(await page.evaluate(() => window.qrCalls[1]), ["cancel", 601]);
+
+    await page.evaluate(() => {
+      window.qrState = {
+        ...window.qrState,
+        characterActions: [
+          { id: 602, actionHrid: "/actions/alchemy/transmute" },
+          { id: 603, actionHrid: "/actions/foraging/volcanic_coffee_bean" },
+          { id: 604, actionHrid: "/actions/labyrinth/explore" }
+        ],
+        labyrinthRoomProgress: null
+      };
+    });
+    await page.clock.fastForward(160);
+    assert.equal(await cardRestartBtn.isDisabled(), false);
+    assert.match(await cardRestartBtn.innerText(), /置顶重进（3\/3）/);
+    const step3CardBox = await measureCardBtn();
+    assert.ok(
+      Math.abs(step3CardBox.relX - step1CardBox.relX) <= 1 &&
+        Math.abs(step3CardBox.relY - step1CardBox.relY) <= 1 &&
+        Math.abs(step3CardBox.width - step1CardBox.width) <= 1 &&
+        Math.abs(step3CardBox.height - step1CardBox.height) <= 1,
+      `step3 restart button shifted (${width}px): ${JSON.stringify({ step1CardBox, step3CardBox })}`
+    );
+    await cardRestartBtn.click();
+    assert.deepEqual(await page.evaluate(() => window.qrCalls[2]), ["promote", 604]);
 
     await page.evaluate(() => window.testApi.destroy());
     await page.clock.fastForward(2000);

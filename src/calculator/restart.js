@@ -122,6 +122,29 @@
           restartSeconds: reset,
           chance: probability[n][x]
         };
+      },
+      previewNext(n, x) {
+        if (!Number.isInteger(n) || !Number.isInteger(x) || n < 1 || n > count || x < 0 || x >= goal) return null;
+        const nextN = n - 1;
+        const specs = [
+          { key: "fail", label: "失败", probability: failure, nextX: down[x] },
+          { key: "single", label: "成功", probability: single, nextX: up[x] },
+          { key: "double", label: "双倍", probability: doubled, nextX: upDouble[x] }
+        ];
+        const outcomes = [];
+        for (const spec of specs) {
+          const evaluated = this.evaluate(nextN, spec.nextX);
+          if (!evaluated) continue;
+          outcomes.push({
+            key: spec.key,
+            label: spec.label,
+            probability: spec.probability,
+            nextAttemptsLeft: nextN,
+            nextX: spec.nextX,
+            ...evaluated
+          });
+        }
+        return outcomes;
       }
     };
     if (cache.size >= 64) cache.delete(cache.keys().next().value);

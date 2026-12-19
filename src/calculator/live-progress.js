@@ -181,6 +181,7 @@
       ctx.liveSkillingHealth.lastPacketLocalMs = NaN;
       ctx.liveSkillingHealth.wsAnchored = false;
       ctx.resetLiveSkillingRestartLatch?.();
+      ctx.clearLiveSkillingPrecomputed?.();
     };
 
     ctx.recordLiveSkillingPacket = function recordLiveSkillingPacket(msg, nowMs = Date.now()) {
@@ -307,6 +308,7 @@
       ctx.lastLiveRoomProgressOverride = null;
       ctx.resetLiveCombatGate("");
       ctx.resetLiveSkillingRestartLatch?.();
+      ctx.clearLiveSkillingPrecomputed?.();
       ctx.syncLiveRoomPanelCard?.(null);
     };
 
@@ -1039,8 +1041,16 @@
       if (typeof rawData !== "string") {
         return;
       }
-      if (ctx.hasActiveQuickRestartSession?.() && rawData.includes('"actions_updated"')) {
-        ctx.notifyQuickRestartActionPacket?.();
+      if (rawData.includes('"actions_updated"')) {
+        if (ctx.hasActiveQuickRestartSession?.()) {
+          ctx.notifyQuickRestartActionPacket?.();
+        } else if (ctx.latestLiveRoomEstimate && ctx.restartAdviceEnabled) {
+          ctx.setTimeout(() => {
+            if (!ctx.destroyed && ctx.latestLiveRoomEstimate) {
+              ctx.renderQuickRestartUi?.();
+            }
+          }, 0);
+        }
         return;
       }
       if (rawData.includes('"labyrinth_updated"')) {

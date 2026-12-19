@@ -71,3 +71,51 @@ test("最后动作后使用实际剩余等待，临近结束应等待自然重�
   assert.ok(Math.abs(mid.commitSaving - (mid.commitSeconds - mid.restartSeconds)) < 1e-9);
   assert.equal(solve({ kind: "unknown", goal: 5, success: 0.7, double: 0.2, interval: 11 }), null);
 });
+
+test("previewNext 提前计算失败/成功/双倍三种下轮结果并与 evaluate 完全一致", () => {
+  const skilling = solve({ kind: "skilling", goal: 10, success: 0.55, double: 0.2, interval: 10, restart: 5 });
+  const skNext = skilling.previewNext(8, 3);
+  assert.equal(skNext.length, 3);
+  assert.deepEqual(
+    Array.from(skNext, (o) => [o.key, o.label, o.nextAttemptsLeft, o.nextX]),
+    [
+      ["fail", "失败", 7, 3],
+      ["single", "成功", 7, 4],
+      ["double", "双倍", 7, 5]
+    ]
+  );
+  const probSum = skNext.reduce((acc, o) => acc + o.probability, 0);
+  assert.ok(Math.abs(probSum - 1) < 1e-12);
+  for (const outcome of skNext) {
+    const direct = skilling.evaluate(7, outcome.nextX);
+    assert.equal(outcome.decision, direct.decision);
+    assert.equal(outcome.chance, direct.chance);
+    assert.equal(outcome.continueSeconds, direct.continueSeconds);
+    assert.equal(outcome.commitSeconds, direct.commitSeconds);
+    assert.equal(outcome.restartSeconds, direct.restartSeconds);
+  }
+  assert.equal(skilling.previewNext(0, 3), null);
+  assert.equal(skilling.previewNext(5, 10), null);
+
+  // Near-goal skilling: single and double both clear immediately.
+  const nearGoal = skilling.previewNext(3, 9);
+  assert.equal(nearGoal[0].decision === "done", false);
+  assert.equal(nearGoal[1].decision, "done");
+  assert.equal(nearGoal[1].chance, 1);
+  assert.equal(nearGoal[2].decision, "done");
+  assert.equal(nearGoal[2].chance, 1);
+
+  // Enhancing: failure drops 1 level (clamped at 0), single +1, double +2.
+  const enhancing = solve({ kind: "enhancing", goal: 5, success: 0.55, double: 0.15, interval: 8, restart: 5 });
+  const enhAt2 = enhancing.previewNext(10, 2);
+  assert.deepEqual(
+    Array.from(enhAt2, (o) => [o.key, o.nextX]),
+    [
+      ["fail", 1],
+      ["single", 3],
+      ["double", 4]
+    ]
+  );
+  const enhAt0 = enhancing.previewNext(10, 0);
+  assert.equal(enhAt0[0].nextX, 0);
+});

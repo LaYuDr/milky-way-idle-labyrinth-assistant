@@ -54,6 +54,12 @@
     return null;
   }
 
+  function countNonPartyActions(actions) {
+    let count = actions.length;
+    if (actions[0]?.partyID) count -= 1;
+    return count;
+  }
+
   function hasLiveRoomData(state) {
     return Boolean(
       state?.labyrinthRoomProgress ||
@@ -134,15 +140,29 @@
     if (!canStart) {
       return { ok: false, reason: "当前页面暂不支持重新开始操作" };
     }
-    let nonPartyCount = actions.length;
-    if (actions[0]?.partyID) nonPartyCount -= 1;
+    const nonPartyCount = countNonPartyActions(actions);
     const insertToFront = Boolean(state?.characterSetting?.insertToFrontOnStartNow);
     const queueCap = Number(state?.characterInfo?.actionQueueCap || 0);
     if (insertToFront && actions.length > 0 && queueCap > 0 && nonPartyCount >= queueCap) {
       return { ok: false, reason: "动作队列已满，无法立即开始" };
     }
     if (!insertToFront && actions.length >= 2) {
-      return { ok: false, reason: "存在多个排队动作，请手动开始以免清空队列" };
+      if (!canPromote) {
+        return { ok: false, reason: "存在多个排队动作，请手动开始以免清空队列" };
+      }
+      if (afterCancelingFirst) {
+        if (queueCap <= 0 || countNonPartyActions(rawActions) < queueCap) {
+          return { ok: true, mode: "enqueue_first", headKey, headRoom, runKey: getRunKey(lab) };
+        }
+        if (nonPartyCount < queueCap) {
+          return { ok: true, mode: "stop_then_enqueue", headKey, headRoom, runKey: getRunKey(lab) };
+        }
+        return { ok: false, reason: "动作队列已满，无法添加队列" };
+      }
+      if (queueCap <= 0 || nonPartyCount < queueCap) {
+        return { ok: true, mode: "enqueue", headKey, headRoom, runKey: getRunKey(lab) };
+      }
+      return { ok: false, reason: "动作队列已满，无法添加队列" };
     }
     return { ok: true, mode: "start", headKey, headRoom, runKey: getRunKey(lab) };
   }
@@ -174,15 +194,22 @@
     const headRoom = getRoomAt(lab?.roomData, headKey);
 
     if (pending) {
-      const remaining = pending.stepKind === "stop" ? 2 : 1;
+      const remaining = Number(pending.actionableCount) || (pending.stepKind === "stop" ? 2 : 1);
       const busyLabel =
-        pending.stepKind === "stop" ? "撤离中…" : pending.stepKind === "promote" ? "置顶中…" : "重开中…";
+        pending.stepKind === "enqueue"
+          ? "添加队列中…"
+          : pending.stepKind === "stop"
+            ? "撤离中…"
+            : pending.stepKind === "promote"
+              ? "置顶中…"
+              : "重开中…";
       return {
         visible: true,
         phase: "pending",
         status: "pending",
         inFlight: true,
         actionableCount: remaining,
+        totalSteps: pending.totalSteps || 2,
         nextStep: null,
         emphasized: true,
         canDismiss: false,
@@ -270,30 +297,51 @@
         };
       }
       const isPromote = startCheck.mode === "promote";
+      const isEnqueue = startCheck.mode === "enqueue";
+      const totalSteps = session.totalSteps === 3 ? 3 : 2;
       return {
         visible: true,
         phase: "await_start",
         status: "ready",
         inFlight: false,
-        actionableCount: 1,
-        nextStep: isPromote
+        actionableCount: isEnqueue ? 2 : 1,
+        totalSteps,
+        nextStep: isEnqueue
           ? {
-              kind: "promote",
-              actionId: startCheck.actionId,
-              label: "置顶迷宫探索",
+              kind: "enqueue",
+              label: "添加迷宫队列",
               runKey: startCheck.runKey,
-              roomKey: startCheck.headKey
+              roomKey: startCheck.headKey,
+              totalSteps
             }
-          : {
-              kind: "start",
-              label: "重新进入当前房间",
-              runKey: startCheck.runKey,
-              roomKey: startCheck.headKey
-            },
+          : isPromote
+            ? {
+                kind: "promote",
+                actionId: startCheck.actionId,
+                label: "置顶迷宫探索",
+                runKey: startCheck.runKey,
+                roomKey: startCheck.headKey,
+                totalSteps
+              }
+            : {
+                kind: "start",
+                label: "重新进入当前房间",
+                runKey: startCheck.runKey,
+                roomKey: startCheck.headKey,
+                totalSteps
+              },
         emphasized: true,
         canDismiss: true,
         roomTitle: session.roomTitle || "",
-        buttonLabel: isPromote ? "置顶重进（2/2）" : "重新进入（2/2）",
+        buttonLabel: isEnqueue
+          ? totalSteps === 3
+            ? "添加队列（2/3）"
+            : "添加队列（1/2）"
+          : isPromote
+            ? totalSteps === 3
+              ? "置顶重进（3/3）"
+              : "置顶重进（2/2）"
+            : "重新进入（2/2）",
         hint: notice?.text || "",
         isWarn: Boolean(notice?.isWarn)
       };
@@ -385,23 +433,58 @@
     }
 
     const recommended = adviceState === "restart";
+    if (startCheck.mode === "enqueue_first") {
+      return {
+        visible: true,
+        phase: "in_room",
+        status: "ready",
+        inFlight: false,
+        actionableCount: 3,
+        totalSteps: 3,
+        nextStep: {
+          kind: "enqueue",
+          label: "添加迷宫队列",
+          runKey: startCheck.runKey,
+          roomKey: startCheck.headKey,
+          totalSteps: 3
+        },
+        emphasized: recommended,
+        canDismiss: false,
+        roomTitle,
+        buttonLabel: "添加队列（1/3）",
+        hint: notice?.text || "",
+        isWarn: Boolean(notice?.isWarn)
+      };
+    }
+
+    const isStopThenEnqueue = startCheck.mode === "stop_then_enqueue";
+    const isAfterEnqueue =
+      !isStopThenEnqueue &&
+      session?.phase === "enqueued" &&
+      session.totalSteps === 3 &&
+      (!session.runKey || session.runKey === startCheck.runKey) &&
+      (!session.roomKey || session.roomKey === startCheck.headKey);
+    const totalSteps = isStopThenEnqueue || isAfterEnqueue ? 3 : 2;
+    const stepSuffix = isStopThenEnqueue ? "（1/3）" : isAfterEnqueue ? "（2/3）" : "（1/2）";
     return {
       visible: true,
       phase: "in_room",
       status: "ready",
       inFlight: false,
-      actionableCount: 2,
+      actionableCount: isStopThenEnqueue ? 3 : 2,
+      totalSteps,
       nextStep: {
         kind: "stop",
         actionId: activeExplore.id,
         label: "撤离当前房间",
         runKey: startCheck.runKey,
-        roomKey: startCheck.headKey
+        roomKey: startCheck.headKey,
+        totalSteps
       },
       emphasized: recommended,
       canDismiss: false,
       roomTitle,
-      buttonLabel: recommended ? "撤离重开（1/2）" : "快速重开（1/2）",
+      buttonLabel: `${recommended ? "撤离重开" : "快速重开"}${stepSuffix}`,
       hint: notice?.text || "",
       isWarn: Boolean(notice?.isWarn)
     };
@@ -541,6 +624,7 @@
             } else {
               session = {
                 phase: "await_start",
+                totalSteps: finished.totalSteps || 2,
                 runKey: finished.runKey,
                 roomKey: finished.roomKey,
                 roomTitle: finished.roomTitle,
@@ -548,6 +632,88 @@
               };
               clearNotice();
             }
+          }
+        } else if (pending.stepKind === "enqueue") {
+          const lab = state?.characterLabyrinth;
+          const sameRun = isLabyrinthActive(lab) && (!pending.runKey || getRunKey(lab) === pending.runKey);
+          const targetRoom = sameRun ? getRoomAt(lab?.roomData, pending.roomKey) : null;
+          const rawActions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+          const queuedAfterCancel = getQueuedExploreAction({ characterActions: rawActions.slice(1) }, 1);
+          const queuedNow = getQueuedExploreAction(state, 1);
+          if (!sameRun) {
+            clearPending();
+            clearReenterTimer();
+            session = null;
+            changed = true;
+          } else if (targetRoom?.isCleared === true) {
+            const finished = pending;
+            clearPending();
+            clearReenterTimer();
+            session = null;
+            setNotice("该房间已通关，无需重开", false, finished.roomTitle);
+            changed = true;
+          } else if (pending.fromPhase === "await_start") {
+            if (activeExplore) {
+              const finished = pending;
+              clearPending();
+              clearNotice();
+              changed = true;
+              if (hasLiveRoomData(state)) {
+                session = null;
+                clearReenterTimer();
+              } else {
+                const expectedSeconds = Math.max(1, Number(ctx.gameTravelTiming?.restart) || 3);
+                session = {
+                  phase: "reentering",
+                  runKey: finished.runKey,
+                  roomKey: finished.roomKey,
+                  roomTitle: finished.roomTitle,
+                  startedAtMs: Date.now(),
+                  expectedSeconds
+                };
+                startReenterTimer();
+              }
+            } else if (queuedNow && fingerprint !== pending.fingerprint) {
+              const finished = pending;
+              clearPending();
+              clearNotice();
+              session = {
+                phase: "await_start",
+                totalSteps: finished.totalSteps || session?.totalSteps || 2,
+                runKey: finished.runKey,
+                roomKey: finished.roomKey,
+                roomTitle: finished.roomTitle,
+                updatedAt: Date.now()
+              };
+              changed = true;
+            }
+          } else if (!activeExplore && fingerprint !== pending.fingerprint) {
+            const finished = pending;
+            clearPending();
+            clearReenterTimer();
+            session = {
+              phase: "await_start",
+              totalSteps: finished.totalSteps || 3,
+              runKey: finished.runKey,
+              roomKey: finished.roomKey,
+              roomTitle: finished.roomTitle,
+              updatedAt: Date.now()
+            };
+            clearNotice();
+            changed = true;
+          } else if (queuedAfterCancel && fingerprint !== pending.fingerprint) {
+            const finished = pending;
+            clearPending();
+            clearNotice();
+            session = {
+              phase: "enqueued",
+              totalSteps: finished.totalSteps || 3,
+              runKey: finished.runKey,
+              roomKey: finished.roomKey,
+              roomTitle: finished.roomTitle,
+              updatedAt: Date.now()
+            };
+            changed = true;
           }
         } else if (pending.stepKind === "start" || pending.stepKind === "promote") {
           if (activeExplore) {
@@ -595,6 +761,27 @@
             updatedAt: Date.now()
           };
           clearReenterTimer();
+          changed = true;
+        }
+      }
+
+      if (!pending && session?.phase === "enqueued") {
+        const activeExplore = getActiveExploreAction(state);
+        const lab = state?.characterLabyrinth;
+        const sameRun = isLabyrinthActive(lab) && (!session.runKey || getRunKey(lab) === session.runKey);
+        const path = parsePath(lab?.pathData);
+        const headKey = toRoomKey(path[0]);
+        const targetRoom = sameRun ? getRoomAt(lab?.roomData, session.roomKey) : null;
+        const rawActions = Array.isArray(state?.characterActions) ? state.characterActions : [];
+        const queuedAfterCancel = getQueuedExploreAction({ characterActions: rawActions.slice(1) }, 1);
+        if (
+          !sameRun ||
+          !activeExplore ||
+          !queuedAfterCancel ||
+          targetRoom?.isCleared === true ||
+          (session.roomKey && headKey && session.roomKey !== headKey)
+        ) {
+          session = null;
           changed = true;
         }
       }
@@ -674,6 +861,9 @@
       clearNotice();
       pending = {
         stepKind: step.kind,
+        fromPhase: session?.phase === "await_start" ? "await_start" : "in_room",
+        totalSteps: step.totalSteps || plan.totalSteps || 2,
+        actionableCount: plan.actionableCount,
         label: step.label,
         fingerprint,
         runKey: step.runKey || session?.runKey || "",
@@ -686,6 +876,9 @@
         if (step.kind === "stop") {
           if (typeof handlers.cancel !== "function") throw new Error("当前页面暂不支持撤离操作");
           handlers.cancel(step.actionId);
+        } else if (step.kind === "enqueue") {
+          if (typeof handlers.start !== "function") throw new Error("当前页面暂不支持添加队列操作");
+          handlers.start(EXPLORE_ACTION_HRID, 0, false, 0, "", "", 0, 0, 0, false);
         } else if (step.kind === "promote") {
           if (typeof handlers.promote !== "function") throw new Error("当前页面暂不支持置顶队列操作");
           handlers.promote(step.actionId);
