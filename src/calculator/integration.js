@@ -966,8 +966,6 @@
       if (ctx.latestLiveRoomEstimate || ctx.hasActiveQuickRestartSession?.()) {
         ctx.syncLiveRoomPanelCard(ctx.latestLiveRoomEstimate);
       }
-      for (const input of panel.querySelectorAll('input[type="number"]'))
-        if (!input.getAttribute("aria-label")) input.setAttribute("aria-label", "战斗模拟预算，每份为 120 秒模拟时长");
       return panel;
     };
     const style = ctx.ensureStyle;
@@ -981,7 +979,7 @@
 #mwi-labyrinth-calc-dock h3{margin:0 0 8px;font-size:13px;font-weight:600;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}{gap:6px;}
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
-#mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
+#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
 .${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}

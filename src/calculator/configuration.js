@@ -52,36 +52,10 @@
       return n;
     };
 
-    function saveTrialsSetting(key, value) {
-      const normalized = ctx.normalizeCombatSimTrials(value);
-      try {
-        ctx.storage.setItem(key, String(normalized));
-      } catch (_error) {
-        // The current calculation can still use the normalized value.
-      }
-      ctx.combatSimTrialsRevision = (ctx.combatSimTrialsRevision || 0) + 1;
-      return normalized;
-    }
-
-    function loadTrialsSetting(key, fallback) {
-      try {
-        const raw = ctx.storage.getItem(key)?.trim();
-        if (!raw) return fallback;
-        // Earlier versions accepted up to 5000, beyond the embedded engine's limit.
-        if (Number(raw) > ctx.MAX_COMBAT_SIM_TRIALS) return saveTrialsSetting(key, ctx.MAX_COMBAT_SIM_TRIALS);
-        return ctx.normalizeCombatSimTrials(raw);
-      } catch (_error) {
-        return fallback;
-      }
-    }
-
-    ctx.loadCombatSimTrialsSetting = () =>
-      loadTrialsSetting(ctx.COMBAT_SIM_TRIALS_STORAGE_KEY, ctx.DEFAULT_COMBAT_SIM_TRIALS);
-    ctx.saveCombatSimTrialsSetting = (value) => saveTrialsSetting(ctx.COMBAT_SIM_TRIALS_STORAGE_KEY, value);
-    ctx.loadAutomationCombatSimTrialsSetting = () =>
-      loadTrialsSetting(ctx.AUTOMATION_COMBAT_SIM_TRIALS_STORAGE_KEY, ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS);
-    ctx.saveAutomationCombatSimTrialsSetting = (value) =>
-      saveTrialsSetting(ctx.AUTOMATION_COMBAT_SIM_TRIALS_STORAGE_KEY, value);
+    ctx.loadCombatSimTrialsSetting = () => ctx.DEFAULT_COMBAT_SIM_TRIALS;
+    ctx.saveCombatSimTrialsSetting = (value) => ctx.normalizeCombatSimTrials(value);
+    ctx.loadAutomationCombatSimTrialsSetting = () => ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS;
+    ctx.saveAutomationCombatSimTrialsSetting = (value) => ctx.normalizeCombatSimTrials(value);
 
     ctx.normalizeAutomationTargetWinRate = function normalizeAutomationTargetWinRate(value) {
       let n = Number(value);
@@ -178,19 +152,17 @@
 
     ctx.DEFAULT_COMBAT_SIM_SEED = 88421001;
 
-    ctx.DEFAULT_COMBAT_SIM_TRIALS = 400;
+    ctx.DEFAULT_COMBAT_SIM_TRIALS = 2500;
 
     ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS = 2500;
+
+    ctx.HOVER_UPGRADE_COMBAT_SIM_TRIALS = 1000;
 
     ctx.DEFAULT_AUTOMATION_TARGET_WIN_RATE = 70;
 
     ctx.MIN_COMBAT_SIM_TRIALS = 1;
 
     ctx.MAX_COMBAT_SIM_TRIALS = 3000;
-
-    ctx.COMBAT_SIM_TRIALS_STORAGE_KEY = "mwi-labyrinth:calculator:clear_rate_combat_trials";
-
-    ctx.AUTOMATION_COMBAT_SIM_TRIALS_STORAGE_KEY = "mwi-labyrinth:calculator:auto_combat_trials";
 
     ctx.AUTOMATION_TARGET_WIN_RATE_STORAGE_KEY = "mwi-labyrinth:calculator:auto_target_win_rate";
 
@@ -417,9 +389,7 @@
 
     ctx.AUTOMATION_ESTIMATE_CONTROL_SCHEMA_ATTR = "data-mwi-labyrinth-calc-labyrinth-calc-auto-schema";
 
-    ctx.AUTOMATION_ESTIMATE_CONTROL_SCHEMA_VERSION = "5";
-
-    ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS = "mwi-labyrinth-calc-auto-estimate-control__trials-input";
+    ctx.AUTOMATION_ESTIMATE_CONTROL_SCHEMA_VERSION = "6";
 
     ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_RATE_INPUT_CLASS =
       "mwi-labyrinth-calc-auto-estimate-control__target-rate-input";

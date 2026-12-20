@@ -91,7 +91,6 @@ try {
     await page.goto("https://mwi-fixture.invalid/");
     await prepare();
     await change("快速通过至第几层", "6");
-    await change("战斗场数", "600");
     await change("规划使用数量", "3");
     for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "放大地图", exact: true }).click();
     await page.getByRole("checkbox", { name: "自动路线", exact: true }).uncheck();
@@ -104,7 +103,7 @@ try {
     await page.reload();
     await prepare();
     assert.equal(await page.getByLabel("快速通过至第几层", { exact: true }).inputValue(), "6");
-    assert.equal(await page.getByLabel("战斗场数", { exact: true }).inputValue(), "600");
+    assert.equal(await page.locator("#mwi-labyrinth-calc-clear-rate-control input[type='number']").count(), 0);
     assert.equal(await page.getByLabel("规划使用数量", { exact: true }).inputValue(), "3");
     assert.equal(await page.getByRole("button", { name: "恢复地图大小至 100%", exact: true }).textContent(), "130%");
     assert.equal(await page.getByRole("checkbox", { name: "自动路线", exact: true }).isChecked(), false);

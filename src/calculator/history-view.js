@@ -7,24 +7,8 @@
       return document.getElementById(ctx.CONTROL_ID);
     };
 
-    ctx.getControlCombatTrialsInput = function getControlCombatTrialsInput() {
-      const root = ctx.getControlPanel();
-      if (!root) {
-        return null;
-      }
-      return root.querySelector(`.${ctx.CONTROL_CLASS}__settings-input`);
-    };
-
     ctx.getSelectedCombatSimTrials = function getSelectedCombatSimTrials() {
-      const input = ctx.getControlCombatTrialsInput();
-      if (!input) {
-        return ctx.loadCombatSimTrialsSetting();
-      }
-      const normalized = ctx.normalizeCombatSimTrials(Number(input.value));
-      if (input.value !== String(normalized)) {
-        input.value = String(normalized);
-      }
-      return normalized;
+      return ctx.loadCombatSimTrialsSetting();
     };
 
     ctx.loadRoomLogPanelPosition = function loadRoomLogPanelPosition() {

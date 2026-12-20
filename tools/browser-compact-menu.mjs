@@ -82,12 +82,8 @@ try {
     const floor = page.getByLabel("快速通过至第几层", { exact: true });
     await floor.fill("5");
     await floor.dispatchEvent("change");
-    const budget = page.getByLabel("战斗场数", { exact: true });
-    await budget.fill("500");
-    await budget.dispatchEvent("input");
-    await budget.press("Tab");
     assert.equal(await page.getByRole("button", { name: "计算迷宫", exact: true }).isEnabled(), true);
-    assert.equal(await page.locator(".mwi-lab-calculate-action").getByLabel("战斗场数", { exact: true }).count(), 1);
+    assert.equal(await page.locator("#mwi-labyrinth-calc-clear-rate-control input[type='number']").count(), 0);
     assert.equal(await page.locator(".mwi-labyrinth-calc-clear-rate-control__progress").isVisible(), false);
     const auto = page.getByRole("checkbox", { name: "自动路线", exact: true });
     await auto.focus();
@@ -122,7 +118,6 @@ try {
     await page.waitForFunction(
       () => !document.querySelector(".mwi-labyrinth-calc-clear-rate-control__button").disabled
     );
-    assert.equal(await budget.inputValue(), "500");
     assert.notEqual(await page.locator(".mwi-labyrinth-calc-clear-rate-control__text").textContent(), "待计算");
     assert.deepEqual(errors, []);
     await context.close();

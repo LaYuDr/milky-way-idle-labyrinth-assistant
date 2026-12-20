@@ -665,6 +665,27 @@ test("Worker 增强垫片 + CurveEngine：批处理零拷贝、渐进两阶段�
       assert.equal(hoverRefined.profileHash, p2.profileHash);
       assert.equal(hoverRefined.baseResult.combatMeta.trials, 120);
       assert.equal(env2.ctx.lookupCombatLevelSync(p2, 28, 1).trials, 120);
+
+      // 5. Extreme 0%/100% rooms stop at 250 base trials under allowExtremeBaseHit without refining to 2500
+      const extremeRoom = {
+        roomType: "/labyrinth_room_types/combat",
+        monsterHrid: "/monsters/shadow_archer",
+        recommendedLevel: 29
+      };
+      const extremeRes = await env2.ctx.queryCombatRoomViaCurve(
+        {},
+        gameData,
+        extremeRoom,
+        new Map(),
+        null,
+        2500,
+        "0,1",
+        { profile: p2, allowExtremeBaseHit: true }
+      );
+      assert.equal(extremeRes.combatMeta.trials, 250);
+      assert.equal(extremeRes.combatMeta.successes, 0);
+      assert.ok(env2.ctx.lookupCombatLevelSync(p2, 29, 2500, { allowExtremeBase: true }));
+      assert.equal(env2.ctx.lookupCombatLevelSync(p2, 29, 2500), null);
     } finally {
       env2.ctx.disposeCurveEngine();
       env2.ctx.resetCombatSimulatorWorker();

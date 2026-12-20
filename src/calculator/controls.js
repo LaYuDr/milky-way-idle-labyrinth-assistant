@@ -11,10 +11,6 @@
         root = null;
       }
       if (root) {
-        const settingsLabel = root.querySelector(`.${ctx.CONTROL_CLASS}__settings-label`);
-        if (settingsLabel) {
-          settingsLabel.textContent = ctx.t("combatTrials");
-        }
         const logToggle = root.querySelector(`.${ctx.CONTROL_LOG_TOGGLE_CLASS}`);
         if (logToggle) {
           logToggle.textContent = ctx.t("roomLog");
@@ -43,11 +39,6 @@
   <input type="checkbox" />
   <span>${ctx.t("roomDistribution")}</span>
 </label>
-<div class="${ctx.CONTROL_CLASS}__settings">
-  <span class="${ctx.CONTROL_CLASS}__settings-label">${ctx.t("combatTrials")}</span>
-  <input type="number" class="${ctx.CONTROL_CLASS}__settings-input" min="${ctx.MIN_COMBAT_SIM_TRIALS}" max="${ctx.MAX_COMBAT_SIM_TRIALS}" step="1" value="${ctx.DEFAULT_COMBAT_SIM_TRIALS}" inputmode="numeric" />
-  <span class="${ctx.CONTROL_CLASS}__settings-unit">场</span>
-</div>
 <div class="${ctx.CONTROL_CLASS}__progress" hidden>
   <div class="${ctx.CONTROL_CLASS}__track"><div class="${ctx.CONTROL_CLASS}__bar"></div></div>
   <div class="${ctx.CONTROL_CLASS}__text">${ctx.t("pending")}</div>
@@ -115,69 +106,6 @@
               event.stopImmediatePropagation();
             }
             ctx.setRoomDistributionEnabled(distributionCheckbox.checked);
-          },
-          true
-        );
-      }
-
-      const trialsInput = root.querySelector(`.${ctx.CONTROL_CLASS}__settings-input`);
-      if (trialsInput) {
-        const initialTrials = ctx.loadCombatSimTrialsSetting();
-        trialsInput.value = String(initialTrials);
-        const syncTrials = (finalize = false) => {
-          const raw = String(trialsInput.value ?? "").trim();
-          if (!raw) {
-            if (finalize) {
-              const fallback = ctx.saveCombatSimTrialsSetting(ctx.DEFAULT_COMBAT_SIM_TRIALS);
-              trialsInput.value = String(fallback);
-            }
-            return;
-          }
-
-          const parsed = Number(raw);
-          if (!Number.isFinite(parsed)) {
-            if (finalize) {
-              const fallback = ctx.saveCombatSimTrialsSetting(ctx.DEFAULT_COMBAT_SIM_TRIALS);
-              trialsInput.value = String(fallback);
-            }
-            return;
-          }
-
-          const normalized = ctx.saveCombatSimTrialsSetting(parsed);
-          if (finalize || /^\d+$/.test(raw)) {
-            trialsInput.value = String(normalized);
-          }
-        };
-        ctx.listen(
-          trialsInput,
-          "input",
-          (event) => {
-            if (event && typeof event.stopImmediatePropagation === "function") {
-              event.stopImmediatePropagation();
-            }
-            syncTrials(false);
-          },
-          true
-        );
-        ctx.listen(
-          trialsInput,
-          "change",
-          (event) => {
-            if (event && typeof event.stopImmediatePropagation === "function") {
-              event.stopImmediatePropagation();
-            }
-            syncTrials(true);
-          },
-          true
-        );
-        ctx.listen(
-          trialsInput,
-          "blur",
-          (event) => {
-            if (event && typeof event.stopImmediatePropagation === "function") {
-              event.stopImmediatePropagation();
-            }
-            syncTrials(true);
           },
           true
         );
@@ -284,6 +212,7 @@
       const distributionCheckbox = root.querySelector(
         `.${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS} input[type="checkbox"]`
       );
+      const progress = root.querySelector(`.${ctx.CONTROL_CLASS}__progress`);
       const bar = root.querySelector(`.${ctx.CONTROL_CLASS}__bar`);
       const text = root.querySelector(`.${ctx.CONTROL_CLASS}__text`);
       if (button && Object.prototype.hasOwnProperty.call(status, "running")) {
@@ -304,6 +233,7 @@
       if (text && typeof status.message === "string") {
         text.textContent = status.message;
         text.style.display = status.error ? "block" : "";
+        if (progress) progress.hidden = !status.error;
       }
     };
 

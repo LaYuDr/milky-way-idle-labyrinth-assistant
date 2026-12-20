@@ -275,43 +275,40 @@ try {
     }
     if (trialRecovery) {
       const button = page.getByRole("button", { name: "计算迷宫", exact: true });
-      const trials = page.getByRole("spinbutton", { name: "战斗场数", exact: true });
-      const storedTrials = () =>
-        page.evaluate(() => localStorage.getItem("mwi-labyrinth:calculator:clear_rate_combat_trials:character:1001"));
       await page.waitForFunction(() => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length === 3);
-      assert.equal(await trials.inputValue(), "3000");
-      assert.equal(await storedTrials(), "3000");
-      await trials.fill("3001");
-      await trials.blur();
-      assert.equal(await trials.inputValue(), "3000");
-      // Hold the first combat request until the input has been edited, then exercise the error path.
+      assert.equal(await page.locator("#mwi-labyrinth-calc-clear-rate-control input[type='number']").count(), 0);
+      // Exercise the error path on a fresh manual run, then confirm retry succeeds cleanly.
       await page.evaluate(() => {
         const proto = window.Worker.prototype;
         const post = proto.postMessage;
-        proto.postMessage = function (message, ...args) {
-          if (message.type !== "run") return post.call(this, message, ...args);
+        window.fixtureRestoreWorker = () => {
           proto.postMessage = post;
-          window.fixtureFailBattle = () =>
+        };
+        proto.postMessage = function (message, ...args) {
+          const jobs = message.jobs || message.params?.jobs;
+          const isTargetLevel =
+            (message.type === "run" && message.params?.mazeDifficulty === 20) ||
+            (message.type === "runBatch" && Array.isArray(jobs) && jobs.some((j) => j.level === 20));
+          if (!isTargetLevel) return post.call(this, message, ...args);
+          window.setTimeout(() => {
             this.dispatchEvent(
               new window.MessageEvent("message", { data: { type: "error", id: message.id, error: "模拟中断测试" } })
             );
+          }, 0);
         };
+        window.fixtureState.characterSkillMap["/skills/melee"].level++;
       });
       await button.click();
-      await page.waitForFunction(() => typeof window.fixtureFailBattle === "function");
-      await trials.fill("25");
-      await trials.blur();
-      await page.evaluate(() => window.fixtureFailBattle());
       await page.getByText(/计算失败.*模拟中断测试/).waitFor({ state: "visible" });
-      assert.equal(await storedTrials(), "25");
+      await page.evaluate(() => window.fixtureRestoreWorker());
       await button.click();
       await page.waitForFunction(() => {
         const raw = localStorage.getItem("mwi-labyrinth:calculator:room-results:v1:character:1001");
-        return raw && JSON.parse(raw).rooms.some((entry) => entry.result?.debug?.includes("trials=25 |"));
+        return raw && JSON.parse(raw).rooms.some((entry) => entry.result?.debug?.includes("trials="));
       });
       assert.deepEqual(errors, []);
       await context.close();
-      console.log(`通过 ${width}px：旧值恢复、超限输入、计算中改数和失败后重试，全程无弹窗。`);
+      console.log(`通过 ${width}px：固定场数模式无输入框且失败后可重试，全程无弹窗。`);
       continue;
     }
     if (process.argv.includes("--combat-preview-only")) {
@@ -412,19 +409,13 @@ try {
     assert.equal(await page.locator("#mwi-labyrinth-calc-clear-rate-control").isVisible(), true);
     assert.deepEqual(await page.locator(".LabyrinthPanel_roomGrid_fixture").boundingBox(), originalMapBox);
     await page.screenshot({ path: path.join(directory, `unified-${width}.png`) });
-    const settings = page.locator("#mwi-labyrinth-planner .mwi-lab-calculate-action");
-    assert.equal(await settings.locator("summary, details").count(), 0);
+    const controlPanel = page.locator("#mwi-labyrinth-calc-clear-rate-control");
+    assert.equal(await controlPanel.locator("summary, details").count(), 0);
+    assert.equal(await controlPanel.locator('input[type="number"]').count(), 0);
     assert.equal(await page.locator(".mwi-labyrinth-calc-restart-setting").count(), 0);
-    await settings.locator('input[type="number"]').first().focus();
-    assert.equal(
-      await settings
-        .locator('input[type="number"]')
-        .first()
-        .evaluate((el) => getComputedStyle(el).outlineStyle),
-      "solid"
-    );
+    await controlPanel.locator(".mwi-labyrinth-calc-clear-rate-control__button").focus();
     await page.locator("#mwi-labyrinth-planner").screenshot({ path: path.join(directory, `settings-${width}.png`) });
-    assert.equal(await settings.locator("summary, details").count(), 0);
+    assert.equal(await controlPanel.locator("summary, details").count(), 0);
     assert.equal(await page.locator(".mwi-labyrinth-calc-restart-setting").count(), 0);
     // Entering the map calculates revealed rooms automatically, without a Calculate click.
     await page.waitForFunction(
@@ -893,11 +884,10 @@ try {
     await auto.getByRole("button", { name: "停止", exact: true }).click();
     await page.waitForFunction(() => !document.querySelector(".mwi-labyrinth-calc-experience-recommend").disabled);
     assert.equal(await auto.locator(".mwi-labyrinth-calc-experience-stop").isVisible(), false);
-    // Stopping can finish and cache the entire small scan. Use a new trial count
+    // Stopping can finish and cache the entire small scan. Bump a combat skill level
     // so this next assertion always observes a real Worker run, not a cache hit.
-    const scanBudget = auto.getByRole("spinbutton", { name: "模拟预算", exact: true });
-    await scanBudget.fill(String(Number(await scanBudget.inputValue()) - 1));
     await page.evaluate(() => {
+      window.fixtureState.characterSkillMap["/skills/stamina"].level++;
       window.mwiLabyrinthTestUpgradeDuringScan = true;
       window.mwiLabyrinthTestWorkers.clear();
     });

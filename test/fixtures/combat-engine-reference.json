@@ -1,6 +1,6 @@
 {
   "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "c2d502a6983670006d5f36526c35f73b0de31ce93f6766ca5e37e533ba84465f",
+  "wasmSha256": "65e7c062451fa8f6b2029832861e90434f54da713f95fffe2bad4c2c57b469d1",
   "cases": [
     {
       "params": {
@@ -800,6 +800,58 @@
         "failedByDeath": 17,
         "failedByTimeout": 0,
         "totalSpentSeconds": 1612.016446486926
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/jackalope_staff",
+              "enhancementLevel": 10
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [
+            {
+              "hrid": "/abilities/entangle",
+              "level": 60
+            },
+            {
+              "hrid": "/abilities/life_drain",
+              "level": 60
+            },
+            null,
+            null,
+            null
+          ],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_scorpion",
+        "mazeDifficulty": 100,
+        "trials": 40,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 40,
+        "successes": 0,
+        "failedByDeath": 40,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1151.4285714285716
       }
     }
   ],

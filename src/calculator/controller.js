@@ -474,7 +474,7 @@
           const isFastCurveHit = Boolean(
             combatProfile &&
             typeof ctx.lookupCombatLevelSync === "function" &&
-            ctx.lookupCombatLevelSync(combatProfile, roomLv, combatTrials)
+            ctx.lookupCombatLevelSync(combatProfile, roomLv, combatTrials, { allowExtremeBase: true })
           );
           if (!isFastCurveHit) {
             ctx.setControlStatus({
@@ -496,6 +496,7 @@
                 profile: combatProfile,
                 deferUpgradesToHover,
                 allowBaseCurveHit: false,
+                allowExtremeBaseHit: true,
                 priority: 0,
                 ...(deferCombatUpgrades || deferUpgradesToHover ? {} : { combatUpgrades }),
                 parallel: true,

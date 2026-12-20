@@ -1036,7 +1036,6 @@
         root = null;
       }
       if (!root) {
-        const initialTrials = ctx.loadAutomationCombatSimTrialsSetting();
         const initialTargetWinRate = ctx.loadAutomationTargetWinRateSetting();
         const initialTargetSeconds = ctx.loadAutomationTargetSecondsSetting();
         root = document.createElement("div");
@@ -1044,10 +1043,6 @@
         root.className = ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS;
         root.setAttribute(ctx.AUTOMATION_ESTIMATE_CONTROL_SCHEMA_ATTR, ctx.AUTOMATION_ESTIMATE_CONTROL_SCHEMA_VERSION);
         root.innerHTML = `
-<div class="${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__settings">
-  <span class="${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__settings-label">${ctx.t("combatTrials")}</span>
-  <input type="number" class="${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS}" min="${ctx.MIN_COMBAT_SIM_TRIALS}" max="${ctx.MAX_COMBAT_SIM_TRIALS}" step="1" value="${initialTrials}" inputmode="numeric" />
-</div>
 <button type="button" class="${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__button">${ctx.t("calcChance")}</button>
 <span class="${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__break"></span>
 <div class="${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__settings">
@@ -1069,10 +1064,6 @@
           anchor = anchor.previousElementSibling;
         }
         section.insertBefore(root, anchor || null);
-      }
-      const settingsLabel = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__settings-label`);
-      if (settingsLabel) {
-        settingsLabel.textContent = ctx.t("combatTrials");
       }
       const targetRateLabel = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_RATE_LABEL_CLASS}`);
       if (targetRateLabel) {
@@ -1117,42 +1108,6 @@
       }
       if (recommendSecondsButton) {
         recommendSecondsButton.textContent = ctx.t("recommendBySeconds");
-      }
-      const trialsInput = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS}`);
-      if (trialsInput && !trialsInput.dataset.bound) {
-        trialsInput.dataset.bound = "1";
-        trialsInput.value = String(ctx.loadAutomationCombatSimTrialsSetting());
-        const syncTrials = (finalize = false) => {
-          const raw = String(trialsInput.value ?? "").trim();
-          if (!raw) {
-            if (finalize) {
-              const fallback = ctx.saveAutomationCombatSimTrialsSetting(ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS);
-              trialsInput.value = String(fallback);
-            }
-            return;
-          }
-          const parsed = Number(raw);
-          if (!Number.isFinite(parsed)) {
-            if (finalize) {
-              const fallback = ctx.saveAutomationCombatSimTrialsSetting(ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS);
-              trialsInput.value = String(fallback);
-            }
-            return;
-          }
-          const normalized = ctx.saveAutomationCombatSimTrialsSetting(parsed);
-          if (finalize || /^\d+$/.test(raw)) {
-            trialsInput.value = String(normalized);
-          }
-        };
-        ctx.listen(trialsInput, "input", () => {
-          syncTrials(false);
-        });
-        ctx.listen(trialsInput, "change", () => {
-          syncTrials(true);
-        });
-        ctx.listen(trialsInput, "blur", () => {
-          syncTrials(true);
-        });
       }
       const targetRateInput = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_RATE_INPUT_CLASS}`);
       if (targetRateInput && !targetRateInput.dataset.bound) {
@@ -1211,14 +1166,6 @@
       return root;
     };
 
-    ctx.getAutomationEstimateTrialsInput = function getAutomationEstimateTrialsInput() {
-      const root = document.getElementById(ctx.AUTOMATION_ESTIMATE_CONTROL_ID);
-      if (!root) {
-        return null;
-      }
-      return root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS}`);
-    };
-
     ctx.getAutomationTargetWinRateInput = function getAutomationTargetWinRateInput() {
       const root = document.getElementById(ctx.AUTOMATION_ESTIMATE_CONTROL_ID);
       if (!root) {
@@ -1228,15 +1175,7 @@
     };
 
     ctx.getSelectedAutomationCombatTrials = function getSelectedAutomationCombatTrials() {
-      const input = ctx.getAutomationEstimateTrialsInput();
-      if (!input) {
-        return ctx.loadAutomationCombatSimTrialsSetting();
-      }
-      const normalized = ctx.normalizeCombatSimTrials(Number(input.value));
-      if (input.value !== String(normalized)) {
-        input.value = String(normalized);
-      }
-      return normalized;
+      return ctx.loadAutomationCombatSimTrialsSetting();
     };
 
     ctx.getSelectedAutomationTargetWinRate = function getSelectedAutomationTargetWinRate() {
@@ -1274,7 +1213,6 @@
       const button = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__button`);
       const recommendButton = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_RECOMMEND_BUTTON_CLASS}`);
       const text = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__status`);
-      const trialsInput = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS}`);
       const targetRateInput = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_RATE_INPUT_CLASS}`);
       const targetSecondsInput = root.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_SECONDS_INPUT_CLASS}`);
       const recommendSecondsButton = root.querySelector(
@@ -1296,9 +1234,6 @@
         }
         if (recommendSecondsButton && recommendSecondsButton.disabled !== running) {
           recommendSecondsButton.disabled = running;
-        }
-        if (trialsInput && trialsInput.disabled !== running) {
-          trialsInput.disabled = running;
         }
         if (targetRateInput && targetRateInput.disabled !== running) {
           targetRateInput.disabled = running;
@@ -2086,6 +2021,7 @@
                   {
                     includePersonalBuffs: false,
                     parallel: true,
+                    allowExtremeBaseHit: true,
                     labyrinthUpgradeLevels: ctx.automationRunSnapshot.labyrinthUpgradeLevels
                   }
                 )

@@ -283,8 +283,8 @@ test("推荐耗时不先四舍五入；战斗使用置信下限", async () => {
 test("设置使用独立键，不迁移或重置参考插件数据；压缩客户端数据可读取", async () => {
   const { ctx, sandbox, store } = await fixture();
   store.set("mwi_lab_clear_rate_combat_trials", "1234");
-  ctx.saveCombatSimTrialsSetting(750);
-  assert.equal(ctx.loadCombatSimTrialsSetting(), 750);
+  ctx.saveAutomationTargetWinRateSetting(85);
+  assert.equal(ctx.loadAutomationTargetWinRateSetting(), 85);
   assert.equal(store.get("mwi_lab_clear_rate_combat_trials"), "1234");
   assert.ok([...store.keys()].some((k) => k.startsWith("mwi-labyrinth:calculator:")));
   const raw = JSON.stringify({ itemDetailMap: { x: { name: "测试" } } });
@@ -358,40 +358,40 @@ test("同帧并发只创建一个战斗 Worker；销毁拒绝未完成请求并�
   assert.equal(ctx.combatWorkerPendingRequests.size, 0);
 });
 
-test("房间和自动化的超限旧场数均修正保存，仍可继续调低", async () => {
+test("战斗模拟场数采用分层固定值并忽略旧本地设置", async () => {
   const { ctx } = await fixture();
-  for (const [key, load, save] of [
-    [ctx.COMBAT_SIM_TRIALS_STORAGE_KEY, ctx.loadCombatSimTrialsSetting, ctx.saveCombatSimTrialsSetting],
-    [
-      ctx.AUTOMATION_COMBAT_SIM_TRIALS_STORAGE_KEY,
-      ctx.loadAutomationCombatSimTrialsSetting,
-      ctx.saveAutomationCombatSimTrialsSetting
-    ]
+  assert.equal(ctx.DEFAULT_COMBAT_SIM_TRIALS, 2500);
+  assert.equal(ctx.DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS, 2500);
+  assert.equal(ctx.HOVER_UPGRADE_COMBAT_SIM_TRIALS, 1000);
+  for (const [key, load] of [
+    ["mwi-labyrinth:calculator:clear_rate_combat_trials", ctx.loadCombatSimTrialsSetting],
+    ["mwi-labyrinth:calculator:auto_combat_trials", ctx.loadAutomationCombatSimTrialsSetting]
   ]) {
     ctx.storage.setItem(key, "5000");
-    assert.equal(load(), 3000);
-    assert.equal(ctx.storage.getItem(key), "3000");
-    assert.equal(save(3001), 3000);
-    assert.equal(save(250), 250);
-    assert.equal(load(), 250);
+    assert.equal(load(), 2500);
+    ctx.storage.setItem(key, "50");
+    assert.equal(load(), 2500);
   }
+  assert.equal(ctx.normalizeCombatSimTrials(3001), 3000);
+  assert.equal(ctx.normalizeCombatSimTrials(0), 1);
+  assert.equal(ctx.normalizeCombatSimTrials(NaN), 2500);
 });
 
 test("角色切换与未识别角色不会读写其他角色设置", async () => {
   const { ctx, store } = await fixture({});
   let id = 1001;
   ctx.getGameState = () => ({ character: { id } });
-  ctx.saveCombatSimTrialsSetting(750);
+  ctx.saveAutomationTargetWinRateSetting(85);
   id = 1002;
-  ctx.saveCombatSimTrialsSetting(250);
-  assert.equal(ctx.loadCombatSimTrialsSetting(), 250);
+  ctx.saveAutomationTargetWinRateSetting(60);
+  assert.equal(ctx.loadAutomationTargetWinRateSetting(), 60);
   id = 1001;
-  assert.equal(ctx.loadCombatSimTrialsSetting(), 750);
+  assert.equal(ctx.loadAutomationTargetWinRateSetting(), 85);
   id = null;
   const before = JSON.stringify([...store]);
-  ctx.saveCombatSimTrialsSetting(1000);
+  ctx.saveAutomationTargetWinRateSetting(90);
   assert.equal(JSON.stringify([...store]), before);
-  assert.equal(ctx.storage.getItem("mwi-labyrinth:calculator:clear_rate_combat_trials"), null);
+  assert.equal(ctx.storage.getItem(ctx.AUTOMATION_TARGET_WIN_RATE_STORAGE_KEY), null);
 });
 test("计算销毁后不会重建面板或启动尚未准备好的 Worker", async () => {
   const { ctx, sandbox } = await fixture();
@@ -1900,7 +1900,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
   const noFake = ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
   assert.equal(noFake.stats, null);
 
-  // Verify curve lookup requests minTrials >= 200 (or user trials when < 200).
+  // Verify curve lookup requests minTrials >= 200 under fixed 2500 combat trials.
   const seenMinTrials = [];
   ctx.getInitClientData = () => ({ combatMonsterDetailMap: {} });
   ctx.extractCombatProfile = () => ({ profileHash: "p1", monsterHrid: room.monsterHrid });
@@ -1908,13 +1908,8 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
     seenMinTrials.push(minTrials);
     return null;
   };
-  ctx.saveCombatSimTrialsSetting(400);
   ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
   assert.equal(seenMinTrials.at(-1), 200);
-  ctx.saveCombatSimTrialsSetting(120);
-  ctx.resolveLiveCombatBaseline(makeState({ elapsedSec: 40, monsterHp: 8800 }), room, "0,0");
-  assert.equal(seenMinTrials.at(-1), 120);
-  ctx.saveCombatSimTrialsSetting(400);
   ctx.lookupCombatLevelSync = null;
 
   const fullBaseline = {
@@ -2584,7 +2579,7 @@ test("实时战斗基线不再锁死 250 场，且接入 WASM 续算后解除死
   vm.runInContext("Date.now = () => globalThis.__getNow()", sandbox);
   ctx.gameTravelTiming = { restart: 3, retry: 1 };
 
-  // 1) resolveLiveCombatBaseline honors default 400 and userTrials > 400 (no 250 cap).
+  // 1) resolveLiveCombatBaseline honors default 2500 target (no 250 cap).
   const requestedTargets = [];
   const fakeProfile = {
     profileHash: "prof-hash-1",
@@ -2623,11 +2618,9 @@ test("实时战斗基线不再锁死 250 场，且接入 WASM 续算后解除死
       maxManapoints: 600
     }
   };
-  ctx.loadCombatSimTrialsSetting = () => 1000;
-  ctx.combatSimTrialsRevision = 1;
   const loadingRes = ctx.resolveLiveCombatBaseline(baseState, room, "0,0");
   assert.equal(loadingRes.loading, true);
-  assert.deepEqual(requestedTargets, [1000]);
+  assert.deepEqual(requestedTargets, [2500]);
 
   // 2) Full WASM resume E2E on a Dryad + death-dominated room: unlocks restart & shows honest boundary note.
   const deathDryadBaseline = {

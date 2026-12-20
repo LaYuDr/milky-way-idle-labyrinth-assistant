@@ -441,34 +441,6 @@
 .${ctx.CONTROL_LOG_ACTION_CLASS}--unknown {
   color: #9ab0d8;
 }
-.${ctx.CONTROL_CLASS}__settings {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-.${ctx.CONTROL_CLASS}__settings-label {
-  font-size: 10px;
-  line-height: 1;
-  opacity: 0.92;
-}
-.${ctx.CONTROL_CLASS}__settings-input {
-  width: 46px;
-  height: 18px;
-  box-sizing: border-box;
-  border: 1px solid rgba(150, 190, 255, 0.45);
-  border-radius: 4px;
-  background: rgba(20, 28, 42, 0.9);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-  outline: none;
-}
-.${ctx.CONTROL_CLASS}__settings-input:disabled {
-  opacity: 0.75;
-  cursor: wait;
-}
 .${ctx.CONTROL_CLASS}__progress {
   flex: 1 1 100%;
   min-width: 0;
@@ -502,23 +474,6 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-.${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__settings-label {
-  font-size: 11px;
-  color: rgba(240, 244, 255, 0.92);
-}
-.${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS} {
-  width: 68px;
-  height: 22px;
-  box-sizing: border-box;
-  border: 1px solid rgba(150, 190, 255, 0.45);
-  border-radius: 4px;
-  background: rgba(20, 28, 42, 0.9);
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-  outline: none;
 }
 .${ctx.AUTOMATION_ESTIMATE_CONTROL_TARGET_RATE_LABEL_CLASS} {
   font-size: 11px;

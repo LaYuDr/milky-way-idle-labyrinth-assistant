@@ -6,15 +6,22 @@ import { gzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { ROOT } from "./project.mjs";
 
-const PLANNER_ROOT = path.resolve(ROOT, "../规划助手");
+const PLANNER_ROOT = path.resolve(process.env.MWI_PLANNER_DIR || path.resolve(ROOT, "../规划助手"));
 const DEFAULT_WASM = path.join(
   PLANNER_ROOT,
   "rust/mwi-labyrinth-engine/target/lab-only/wasm32-unknown-unknown/release/mwi_labyrinth_engine.wasm"
 );
+const PLANNER_WORKER = path.join(PLANNER_ROOT, "src/labyrinth-v2/labyrinth-worker.js");
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-function buildCompactData(LAB_META) {
+function buildCompactData(engineMod) {
+  const { LAB_META, NUMERIC_STAT_NAMES, EQUIPMENT_COMBAT_STATS, MONSTER_OPTIONAL_STATS } = engineMod;
+  for (const requiredStat of ["tenacity", "abilityHaste"]) {
+    if (!MONSTER_OPTIONAL_STATS.includes(requiredStat)) {
+      throw new Error(`规划助手 MONSTER_OPTIONAL_STATS 缺少必需字段：${requiredStat}`);
+    }
+  }
   const dataDir = path.join(PLANNER_ROOT, "data");
   const allItems = JSON.parse(fs.readFileSync(path.join(dataDir, "items.json"), "utf8"));
   const equipmentItems = {};
@@ -30,6 +37,11 @@ function buildCompactData(LAB_META) {
     fallbackData: {},
     originalMaps: {
       LAB_META,
+      ENGINE_STAT_LISTS: {
+        NUMERIC_STAT_NAMES: Array.from(NUMERIC_STAT_NAMES),
+        EQUIPMENT_COMBAT_STATS: Array.from(EQUIPMENT_COMBAT_STATS),
+        MONSTER_OPTIONAL_STATS: Array.from(MONSTER_OPTIONAL_STATS)
+      },
       itemDetailMap: equipmentItems,
       abilityDetailMap: abilities,
       combatMonsterDetailMap: LAB_META.LAB_MONSTERS,
@@ -118,8 +130,33 @@ async function main() {
   }
 
   const engineMod = await import(pathToFileURL(path.join(PLANNER_ROOT, "src/labyrinth-v2/engine.mjs")).href);
-  const workerSource = fs.readFileSync(path.join(ROOT, "tools/labyrinth-worker.js"), "utf8");
-  const dataObj = buildCompactData(engineMod.LAB_META);
+  const policyMod = await import(pathToFileURL(path.join(PLANNER_ROOT, "web/labyrinth-policy.js")).href);
+  // Cross-verify shared Wilson-95 lower bound formula matches 迷宫助手 combat-stats.js
+  const statsSandbox = {};
+  statsSandbox.globalThis = statsSandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "src/calculator/combat-stats.js"), "utf8"), statsSandbox);
+  const pluginWilsonLower = statsSandbox.MwiLabyrinthCombatStats.wilsonLower;
+  for (const [w, n] of [
+    [0, 100],
+    [20, 100],
+    [80, 400],
+    [120, 400],
+    [208, 400],
+    [220, 400],
+    [400, 400]
+  ]) {
+    const a = policyMod.wilsonLower95(w, n);
+    const b = pluginWilsonLower(w, n);
+    if (Math.abs(a - b) > 1e-12) {
+      throw new Error(`Wilson-95 公式不一致 (${w}/${n}): planner=${a} plugin=${b}`);
+    }
+  }
+
+  if (!fs.existsSync(PLANNER_WORKER)) {
+    throw new Error(`找不到规划助手单一真源 Worker：${PLANNER_WORKER}`);
+  }
+  const workerSource = fs.readFileSync(PLANNER_WORKER, "utf8");
+  const dataObj = buildCompactData(engineMod);
   const dataJson = JSON.stringify(dataObj);
 
   const wasmHash = sha(wasmBytes);

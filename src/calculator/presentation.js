@@ -11,18 +11,7 @@
     const control = ctx.createControlPanel;
     ctx.createControlPanel = () => {
       if (ctx.destroyed) return null;
-      const panel = control();
-      if (!panel || panel.querySelector(".mwi-lab-calculate-action")) return panel;
-      const budget = panel.querySelector(`.${ctx.CONTROL_CLASS}__settings`);
-      if (budget) {
-        budget.querySelector("input").setAttribute("aria-label", ctx.t("combatTrials"));
-        const action = document.createElement("div");
-        action.className = "mwi-lab-calculate-action";
-        const button = panel.querySelector(`.${ctx.CONTROL_CLASS}__button`);
-        panel.prepend(action);
-        action.append(button, budget);
-      }
-      return panel;
+      return control();
     };
     let disposeCurveListener = null;
     let companionView = null;
@@ -82,12 +71,6 @@
         title.textContent = text("房间推荐", "Room recommendations");
         toolbar.className = "mwi-labyrinth-calc-auto-toolbar";
         const calculate = control.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_CLASS}__button`);
-        const budget = control.querySelector(`.${ctx.AUTOMATION_ESTIMATE_CONTROL_TRIALS_INPUT_CLASS}`)?.parentElement;
-        if (budget) {
-          budget.classList.add("mwi-labyrinth-calc-auto-budget");
-          budget.querySelector("input").setAttribute("aria-label", text("模拟预算", "Simulation budget"));
-          actions.append(budget);
-        }
         const stop = document.createElement("button");
         stop.type = "button";
         stop.className = "mwi-labyrinth-calc-experience-stop";

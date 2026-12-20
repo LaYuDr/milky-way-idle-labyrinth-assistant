@@ -358,15 +358,23 @@
       };
     };
 
+    function isExtremeBaseStats(stats) {
+      return Boolean(
+        stats && stats.trials >= DEFAULT_BASE_TRIALS && (stats.successes === 0 || stats.successes === stats.trials)
+      );
+    }
+
     // O(1) synchronous lookup from active L1 memory combat curve.
-    ctx.lookupCombatLevelSync = function lookupCombatLevelSync(profile, roomLevel, minTrials = 1) {
+    ctx.lookupCombatLevelSync = function lookupCombatLevelSync(profile, roomLevel, minTrials = 1, options = null) {
       const lv = Math.floor(ctx.finiteNumber(roomLevel, 0));
       if (!profile || lv < 1) return null;
       const entry = getCombatCurveSync(profile);
       if (!entry || lv > entry.maxLevel) return null;
       const stats = statsMod.readLevel(entry.view, lv);
-      if (!stats || stats.trials < minTrials) return null;
-      return stats;
+      if (!stats) return null;
+      if (stats.trials >= minTrials) return stats;
+      if (options?.allowExtremeBase && isExtremeBaseStats(stats)) return stats;
+      return null;
     };
 
     // Ensure a specific (profile, level) reaches at least targetTrials using P0 chunked multi-core dispatch.
@@ -379,6 +387,7 @@
         seed = ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         chunkSize = DEFAULT_CHUNK_TRIALS,
         progressTracker = null,
+        skipExistingProgress = false,
         isRunStale = null
       } = {}
     ) {
@@ -390,12 +399,12 @@
 
       const existing = statsMod.readLevel(entry.view, lv);
       if (existing && existing.trials >= goal) {
-        progressTracker?.add(goal);
+        if (!skipExistingProgress) progressTracker?.add(goal);
         return existing;
       }
 
       const existingTrials = existing ? existing.trials : 0;
-      if (existingTrials > 0) progressTracker?.add(existingTrials);
+      if (existingTrials > 0 && !skipExistingProgress) progressTracker?.add(existingTrials);
 
       const releaseLock = await acquireLevelLocks(entry.key, [lv]);
       if (!releaseLock) return null;
@@ -459,20 +468,41 @@
       const trials = ctx.normalizeCombatSimTrials(combatTrials);
       const minAcceptableTrials = options.allowBaseCurveHit ? Math.min(trials, DEFAULT_BASE_TRIALS) : trials;
 
+      const allowExtremeBase = Boolean(options.allowExtremeBaseHit);
+
       // Fast synchronous O(1) curve hit when memory table already has enough samples.
-      const syncStats = ctx.lookupCombatLevelSync(profile, roomLevel, minAcceptableTrials);
+      const syncStats = ctx.lookupCombatLevelSync(profile, roomLevel, minAcceptableTrials, { allowExtremeBase });
       if (syncStats && (!options.combatUpgrades || options.deferUpgradesToHover)) {
         progressTracker?.add(trials);
         return ctx.buildCombatResultFromCurveStats(syncStats, profile, room, roomKey, { source: "curve" });
       }
 
-      const stats = await ctx.ensureCombatLevelStats(profile, roomLevel, {
-        targetTrials: minAcceptableTrials,
-        priority: options.priority ?? 0,
-        seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
-        progressTracker,
-        isRunStale: options.isRunStale
-      });
+      let stats = null;
+      let baseReported = false;
+      if (allowExtremeBase && minAcceptableTrials > DEFAULT_BASE_TRIALS) {
+        const baseStats = await ctx.ensureCombatLevelStats(profile, roomLevel, {
+          targetTrials: DEFAULT_BASE_TRIALS,
+          priority: options.priority ?? 0,
+          seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
+          progressTracker,
+          isRunStale: options.isRunStale
+        });
+        if (!baseStats || options.isRunStale?.()) return null;
+        baseReported = true;
+        if (isExtremeBaseStats(baseStats)) {
+          stats = baseStats;
+        }
+      }
+      if (!stats) {
+        stats = await ctx.ensureCombatLevelStats(profile, roomLevel, {
+          targetTrials: minAcceptableTrials,
+          priority: options.priority ?? 0,
+          seed: options.seed ?? ctx.DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
+          progressTracker,
+          skipExistingProgress: baseReported,
+          isRunStale: options.isRunStale
+        });
+      }
       if (!stats || options.isRunStale?.()) return null;
 
       let upgradeImpact;
@@ -525,7 +555,7 @@
       if (!profile) return null;
 
       const roomLevel = Math.max(1, Math.floor(ctx.positiveNumber(room.recommendedLevel, 1)));
-      const trials = ctx.normalizeCombatSimTrials(options.trials ?? ctx.getSelectedCombatSimTrials());
+      const trials = ctx.normalizeCombatSimTrials(options.trials ?? ctx.HOVER_UPGRADE_COMBAT_SIM_TRIALS ?? 1000);
       const cacheKey = `${profile.curveKey}:${roomLevel}:${trials}`;
 
       const hit = upgradeImpactCache.get(cacheKey);
