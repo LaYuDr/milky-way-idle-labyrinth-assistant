@@ -242,3 +242,158 @@ test("数量允许零与三盏以上，大库存不重复使用无收益点位",
   assert.equal(plan(small, 4).total, 7);
   assert.equal(plan(small, 4).exact, true);
 });
+
+const freshFloor = (size) => ({
+  size,
+  cells: Array.from({ length: size * size }, (_, id) => ({
+    revealed: id === 0 || id === 1 || id === size,
+    visited: id === 0
+  }))
+});
+
+test("常规 6×6 至 8×8 各档位多盏联合规划达到精确最优且无冗余灯", () => {
+  const { analyze, plan } = require("../src/runtime/beacons.js");
+  // 8×8 专家灯（60 未知格）：6 盏 57 格，7 盏即全亮 60 格，8 盏以上不多用灯
+  const exp8 = analyze(freshFloor(8), item("expert"));
+  const p8e6 = plan(exp8, 6);
+  const p8e7 = plan(exp8, 7);
+  const p8e8 = plan(exp8, 8);
+  assert.equal(p8e6.total, 57);
+  assert.equal(p8e6.exact, true);
+  assert.equal(p8e7.total, 60);
+  assert.equal(p8e7.points.length, 7);
+  assert.equal(p8e7.exact, true);
+  assert.equal(p8e8.total, 60);
+  assert.equal(p8e8.points.length, 7);
+  assert.equal(p8e8.exact, true);
+
+  // 8×8 高级灯（60 未知格）：7 盏 56 格，8 盏 59 格，9 盏全亮 60 格
+  const adv8 = analyze(freshFloor(8), item("advanced"));
+  assert.equal(plan(adv8, 7).total, 56);
+  assert.equal(plan(adv8, 8).total, 59);
+  const p8a10 = plan(adv8, 10);
+  assert.equal(p8a10.total, 60);
+  assert.equal(p8a10.points.length, 9);
+  assert.equal(p8a10.exact, true);
+
+  // 7×7 专家灯（45 未知格）：5 盏全亮，调大数量不退化多花灯
+  const exp7 = analyze(freshFloor(7), item("expert"));
+  for (const k of [5, 6, 7, 8, 10]) {
+    const res = plan(exp7, k);
+    assert.equal(res.total, 45);
+    assert.equal(res.points.length, 5);
+    assert.equal(res.exact, true);
+  }
+
+  // 7×7 高级灯（45 未知格）：7 盏全亮且无事后 0 贡献冗余灯
+  const adv7 = analyze(freshFloor(7), item("advanced"));
+  for (const k of [7, 8, 10]) {
+    const res = plan(adv7, k);
+    assert.equal(res.total, 45);
+    assert.equal(res.points.length, 7);
+    assert.equal(res.exact, true);
+  }
+
+  // 6×6 初级/高级/专家灯全亮最优与单调性回归
+  const bas6 = analyze(freshFloor(6), item("basic"));
+  assert.equal(plan(bas6, 8).total, 32);
+  assert.equal(plan(bas6, 10).points.length, 8);
+  for (const tier of ["advanced", "expert"]) {
+    const a6 = analyze(freshFloor(6), item(tier));
+    for (const k of [4, 5, 6, 7, 8]) {
+      const res = plan(a6, k);
+      assert.equal(res.total, 32);
+      assert.equal(res.points.length, 4);
+      assert.equal(res.exact, true);
+    }
+  }
+});
+
+test("随机小图四至五盏与独立穷举一致（含最少用灯数）", () => {
+  const { analyze, plan } = require("../src/runtime/beacons.js");
+  let seed = 97;
+  const next = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let run = 0; run < 10; run++) {
+    const map = board(4);
+    map.cells.forEach((cell, id) => {
+      cell.revealed = id === 0 || (id !== 15 && next() < 0.35);
+    });
+    for (const tier of ["basic", "advanced", "expert"]) {
+      const analysis = analyze(map, item(tier));
+      for (const count of [4, 5]) {
+        let bestTotal = 0,
+          bestLen = 0;
+        const cov = new Set();
+        const scan = (start, used) => {
+          if (cov.size > bestTotal || (cov.size === bestTotal && used < bestLen)) {
+            bestTotal = cov.size;
+            bestLen = used;
+          }
+          if (used === count) return;
+          for (let i = start; i < analysis.groups.length; i++) {
+            const added = analysis.groups[i].targets.filter((t) => !cov.has(t));
+            if (!added.length) continue;
+            added.forEach((t) => cov.add(t));
+            scan(i + 1, used + 1);
+            added.forEach((t) => cov.delete(t));
+          }
+        };
+        scan(0, 0);
+        const result = plan(analysis, count);
+        assert.equal(result.total, bestTotal);
+        assert.equal(result.points.length, bestLen);
+        assert.equal(result.exact, true);
+      }
+    }
+  }
+});
+
+test("方案满足单调性、无事后冗余灯、边际收益降序编号且返回值与缓存隔离", () => {
+  const { analyze, plan } = require("../src/runtime/beacons.js");
+  for (const size of [6, 7, 8, 10]) {
+    for (const tier of ["basic", "advanced", "expert"]) {
+      const analysis = analyze(freshFloor(size), item(tier));
+      let prev = null;
+      for (const k of [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 999]) {
+        const res = plan(analysis, k);
+        // 1. 边际收益严格按顺序递减且与实际去重增量一致
+        const seen = new Set();
+        for (let i = 0; i < res.points.length; i++) {
+          const fresh = analysis.candidates[res.points[i].id].targets.filter((t) => !seen.has(t));
+          assert.equal(res.points[i].added, fresh.length);
+          assert.ok(fresh.length > 0);
+          if (i > 0) assert.ok(res.points[i - 1].added >= res.points[i].added);
+          fresh.forEach((t) => seen.add(t));
+        }
+        assert.equal(seen.size, res.total);
+        // 2. 删去任意一盏灯都会严格减少总覆盖数（无事后冗余灯）
+        for (let i = 0; i < res.points.length; i++) {
+          const without = new Set();
+          for (let j = 0; j < res.points.length; j++) {
+            if (j === i) continue;
+            analysis.candidates[res.points[j].id].targets.forEach((t) => without.add(t));
+          }
+          assert.ok(without.size < res.total, `${size}x${size} ${tier} k=${k} 存在冗余灯`);
+        }
+        // 3. 随数量增加单调不退化
+        if (prev) {
+          assert.ok(res.total >= prev.total);
+          if (res.total === prev.total) assert.ok(res.points.length <= prev.points.length);
+        }
+        prev = res;
+      }
+    }
+  }
+  // 4. 修改返回值不影响后续缓存读取
+  const analysis = analyze(freshFloor(8), item("expert"));
+  const first = plan(analysis, 7);
+  first.points.pop();
+  first.targets.length = 0;
+  const second = plan(analysis, 7);
+  assert.equal(second.total, 60);
+  assert.equal(second.points.length, 7);
+  assert.equal(second.targets.length, 60);
+});

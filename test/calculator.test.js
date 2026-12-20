@@ -1790,21 +1790,17 @@ test("战斗预计通关耗时计入每场入场时间，且有效战斗等级�
   );
 });
 
-test("实时重开建议默认开启，支持站点开关、WS廉价预过滤、时钟锚定、停更/hrid校验与战斗房平铺卡片", async () => {
+test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价预过滤、时钟锚定、停更/hrid校验与战斗房平铺卡片", async () => {
   const { ctx, sandbox, store } = await fixture({ identity: "live-combat" });
   assert.equal(ctx.restartAdviceEnabled, true);
   assert.equal(ctx.getEffectiveRestartTiming(), null);
   const disabled = await fixture({ identity: "live-off", enableRestartAdvice: false });
   assert.equal(disabled.ctx.restartAdviceEnabled, false);
 
-  // Site-scoped restart advice toggle persists under mwi-labyrinth: prefix and defaults to true.
-  ctx.setRestartAdviceEnabled(false);
-  assert.equal(ctx.restartAdviceEnabled, false);
-  assert.equal(store.get(ctx.RESTART_ADVICE_STORAGE_KEY), "false");
-  assert.equal(ctx.loadRestartAdviceEnabled(), false);
-  ctx.setRestartAdviceEnabled(true);
-  assert.equal(ctx.restartAdviceEnabled, true);
-  assert.equal(store.get(ctx.RESTART_ADVICE_STORAGE_KEY), "true");
+  // Removing the toggle must not leave users with legacy "false" storage stuck off.
+  store.set("mwi-labyrinth:restart-advice-enabled:v1", "false");
+  const legacy = sandbox.MwiLabyrinthCalculator.create({ start: false, identity: "live-legacy" });
+  assert.equal(legacy.context.restartAdviceEnabled, true);
 
   let now = 1700000000000;
   sandbox.__getNow = () => now;

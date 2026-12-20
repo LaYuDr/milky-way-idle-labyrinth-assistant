@@ -154,48 +154,7 @@
       if (dock) dock.hidden = !panel;
       return panel;
     };
-    ctx.loadRestartAdviceEnabled = () => {
-      if (ctx.options.enableRestartAdvice === false) return false;
-      try {
-        return window.localStorage.getItem(ctx.RESTART_ADVICE_STORAGE_KEY) !== "false";
-      } catch {
-        return true;
-      }
-    };
-    ctx.restartAdviceEnabled = ctx.loadRestartAdviceEnabled();
-    ctx.syncRestartAdviceToggleState = () => {
-      if (typeof document === "undefined") return;
-      const panel = ctx.getControlPanel?.();
-      const checkbox = panel?.querySelector?.(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input[type="checkbox"]`);
-      if (checkbox) checkbox.checked = Boolean(ctx.restartAdviceEnabled);
-    };
-    ctx.setRestartAdviceEnabled = (enabled) => {
-      const next = Boolean(enabled);
-      ctx.restartAdviceEnabled = next;
-      try {
-        window.localStorage.setItem(ctx.RESTART_ADVICE_STORAGE_KEY, String(next));
-      } catch {
-        /* Keep current session usable when localStorage is unavailable. */
-      }
-      ctx.syncRestartAdviceToggleState();
-      if (next && !ctx.gameTravelTiming && typeof document !== "undefined") void ctx.loadGameTravelTiming?.();
-      if (!next) {
-        ctx.resetLiveCombatGate?.();
-        ctx.resetLiveSkillingRestartLatch?.();
-        ctx.clearLiveSkillingPrecomputed?.();
-        ctx.cancelQuickRestart?.();
-      }
-      ctx.lastLiveActionRateToken = "";
-      if (typeof document !== "undefined") {
-        const state = ctx.getGameState?.() || null;
-        const override =
-          !state?.labyrinthRoomProgress && ctx.latestLiveRoomEstimate && !ctx.latestLiveRoomEstimate.isCombat
-            ? ctx.lastLiveRoomProgressOverride
-            : null;
-        ctx.refreshLiveActionRateDisplay?.(state, override);
-      }
-      return next;
-    };
+    ctx.restartAdviceEnabled = ctx.options.enableRestartAdvice !== false;
     ctx.getEffectiveRestartTiming = () => {
       const timing = ctx.gameTravelTiming;
       if (!timing || !(Number(timing.restart) > 0) || !(Number(timing.retry) >= 0)) return null;
@@ -985,13 +944,6 @@
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}{gap:6px;}
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
-#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:12px;line-height:1.4;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:0 9px;border-radius:8px;background:#171928;border:1px solid #30344d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;transition:border-color .15s ease,background-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}:hover{border-color:#444b6e;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{order:1;position:relative;appearance:none;-webkit-appearance:none;width:28px;height:16px;margin:0;border:1px solid #3e4466;border-radius:999px;background:#262b42;cursor:pointer;flex:0 0 auto;transition:background-color .15s ease,border-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:#9da6be;transition:transform .15s ease,background-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked{background:#43c4ad;border-color:#43c4ad;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked::after{transform:translateX(12px);background:#10201f;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
 .${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}

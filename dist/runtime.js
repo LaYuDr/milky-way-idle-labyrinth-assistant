@@ -2824,63 +2824,390 @@ SOFTWARE.
     }
     return best;
   }
-  // Exact maximum coverage for up to three lamps; bounded improvement above three. Count bounds only prune
-  // branches that cannot improve the result; equal coverage prefers fewer lamps.
-  function plan(analysis, count) {
-    const groups = analysis?.groups || [];
-    const limit = Number.isFinite(count) ? Math.max(0, Math.min(groups.length, Math.trunc(count))) : 0;
-    let best = { total: 0, points: [], targets: [] };
-    const covered = new Set(),
-      chosen = [];
-    let operations = 0,
-      stopped = false;
-    const budget = limit > 3 ? 20000 : Infinity;
-    // Seed larger searches with a useful full plan before bounded improvement.
-    if (limit > 3) {
-      const seen = new Set(),
-        points = [];
-      for (let n = 0; n < limit; n++) {
-        let candidate = null,
-          added = [];
-        for (const group of groups) {
-          const fresh = group.targets.filter((id) => !seen.has(id));
-          if (fresh.length > added.length) {
-            candidate = group;
-            added = fresh;
+  function popcount32(x) {
+    x -= (x >>> 1) & 0x55555555;
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+  const planModels = new WeakMap();
+  function getPlanModel(analysis) {
+    const cached = planModels.get(analysis);
+    if (cached) return cached;
+    const rawGroups = analysis.groups;
+    const targetIds = [];
+    const targetToBit = new Map();
+    for (const g of rawGroups) {
+      for (const t of g.targets) {
+        if (!targetToBit.has(t)) {
+          targetToBit.set(t, targetIds.length);
+          targetIds.push(t);
+        }
+      }
+    }
+    const U = targetIds.length;
+    const W = (U + 31) >>> 5;
+    const rawMasks = rawGroups.map((g) => {
+      const bits = new Uint32Array(W);
+      for (const t of g.targets) {
+        const b = targetToBit.get(t);
+        bits[b >>> 5] |= 1 << (b & 31);
+      }
+      return { id: g.id, count: g.count, offRoute: g.offRoute ?? 0, bits };
+    });
+    // Exact dominated-set elimination: drop any candidate whose targets are a subset of another.
+    const cands = [];
+    for (let i = 0; i < rawMasks.length; i++) {
+      const a = rawMasks[i];
+      let dominated = false;
+      for (let j = 0; j < rawMasks.length; j++) {
+        if (i === j) continue;
+        const b = rawMasks[j];
+        if (b.count < a.count || (b.count === a.count && j > i)) continue;
+        let sub = true;
+        for (let w = 0; w < W; w++) {
+          if ((a.bits[w] & ~b.bits[w]) !== 0) {
+            sub = false;
+            break;
           }
         }
-        if (!candidate) break;
-        for (const id of added) seen.add(id);
-        points.push({ id: candidate.id, added: added.length });
+        if (sub) {
+          dominated = true;
+          break;
+        }
       }
-      best = { total: seen.size, points, targets: [...seen] };
+      if (!dominated) cands.push(a);
     }
-    function search(start) {
-      if (covered.size > best.total || (covered.size === best.total && chosen.length < best.points.length)) {
-        best = { total: covered.size, points: chosen.map((p) => ({ ...p })), targets: [...covered] };
+    const model = { targetIds, U, W, cands, results: new Map(), exactFull: null };
+    planModels.set(analysis, model);
+    return model;
+  }
+  // Exact maximum coverage for 1-3 lamps and all standard labyrinth sizes (4x4-8x8); bounded dynamic
+  // branch-and-bound with bitsets, dominated-set elimination, local-search seeding, zero-slack MRV
+  // branching, post-hoc redundancy pruning, and greedy marginal display ordering.
+  function plan(analysis, count) {
+    const rawGroups = analysis?.groups || [];
+    const limit = Number.isFinite(count) ? Math.max(0, Math.min(rawGroups.length, Math.trunc(count))) : 0;
+    if (!limit || !rawGroups.length) return { total: 0, points: [], targets: [], exact: true };
+    const model = getPlanModel(analysis);
+    const { targetIds, U, W, cands } = model;
+    const G = cands.length;
+    const effLimit = Math.min(limit, G);
+    function maskCount(m) {
+      let sum = 0;
+      for (let w = 0; w < W; w++) sum += popcount32(m[w]);
+      return sum;
+    }
+    function gainOf(idx, cov) {
+      const b = cands[idx].bits;
+      let sum = 0;
+      for (let w = 0; w < W; w++) sum += popcount32(b[w] & ~cov[w]);
+      return sum;
+    }
+    function unionOf(set, skipA = -1, skipB = -1) {
+      const m = new Uint32Array(W);
+      for (let i = 0; i < set.length; i++) {
+        if (i === skipA || i === skipB) continue;
+        const b = cands[set[i]].bits;
+        for (let w = 0; w < W; w++) m[w] |= b[w];
       }
-      const left = limit - chosen.length;
-      if (!left) return;
-      for (let i = start; i < groups.length; i++) {
-        if (stopped || ++operations > budget) {
-          stopped = true;
+      return m;
+    }
+    function pruneRedundant(set) {
+      const out = set.slice();
+      for (let i = out.length - 1; i >= 0; i--) {
+        if (gainOf(out[i], unionOf(out, i)) === 0) out.splice(i, 1);
+      }
+      return out;
+    }
+    function formatPlan(set, exact) {
+      const cleaned = pruneRedundant(set);
+      const rem = cleaned.slice();
+      const dispCov = new Uint32Array(W);
+      const points = [];
+      while (rem.length) {
+        let pickPos = 0,
+          bestG = -1;
+        for (let i = 0; i < rem.length; i++) {
+          const g = gainOf(rem[i], dispCov);
+          const ca = cands[rem[i]],
+            cb = cands[rem[pickPos]];
+          if (
+            g > bestG ||
+            (g === bestG &&
+              (ca.count > cb.count ||
+                (ca.count === cb.count &&
+                  (ca.offRoute > cb.offRoute || (ca.offRoute === cb.offRoute && ca.id < cb.id)))))
+          ) {
+            bestG = g;
+            pickPos = i;
+          }
+        }
+        const idx = rem.splice(pickPos, 1)[0];
+        if (bestG <= 0) continue;
+        const bits = cands[idx].bits;
+        for (let w = 0; w < W; w++) dispCov[w] |= bits[w];
+        points.push({ id: cands[idx].id, added: bestG });
+      }
+      const targets = [];
+      for (let b = 0; b < U; b++) {
+        if (dispCov[b >>> 5] & (1 << (b & 31))) targets.push(targetIds[b]);
+      }
+      targets.sort((a, b) => a - b);
+      return { total: targets.length, points, targets, exact };
+    }
+    const existing = model.results.get(effLimit);
+    if (existing) return formatPlan(existing.set, existing.exact);
+    if (model.exactFull && model.exactFull.set.length <= effLimit) {
+      model.results.set(effLimit, { set: model.exactFull.set, tot: model.exactFull.tot, exact: true });
+      return formatPlan(model.exactFull.set, true);
+    }
+    function improveLocal(set) {
+      let cur = pruneRedundant(set);
+      let tot = maskCount(unionOf(cur));
+      let improved = true;
+      while (improved) {
+        improved = false;
+        for (let a = 0; a < cur.length; a++) {
+          const base = unionOf(cur, a);
+          const baseCnt = maskCount(base);
+          if (baseCnt === tot) {
+            cur.splice(a, 1);
+            improved = true;
+            break;
+          }
+          let pick = -1,
+            bestG = tot - baseCnt;
+          for (let i = 0; i < G; i++) {
+            const g = gainOf(i, base);
+            if (g > bestG) {
+              bestG = g;
+              pick = i;
+            }
+          }
+          if (pick >= 0) {
+            cur[a] = pick;
+            tot = baseCnt + bestG;
+            cur = pruneRedundant(cur);
+            improved = true;
+            break;
+          }
+        }
+        if (improved) continue;
+        // 2-to-1 reduction: replace two lamps with one when coverage does not drop.
+        if (cur.length >= 2 && cur.length <= 24) {
+          outer: for (let a = 0; a < cur.length; a++) {
+            for (let b = a + 1; b < cur.length; b++) {
+              const base = unionOf(cur, a, b);
+              const baseCnt = maskCount(base);
+              const need = tot - baseCnt;
+              let pick = -1,
+                bestG = Math.max(0, need - 1);
+              for (let i = 0; i < G; i++) {
+                const g = gainOf(i, base);
+                if (g > bestG) {
+                  bestG = g;
+                  pick = i;
+                }
+              }
+              if (pick >= 0) {
+                cur[a] = pick;
+                cur.splice(b, 1);
+                tot = baseCnt + bestG;
+                cur = pruneRedundant(cur);
+                improved = true;
+                break outer;
+              }
+            }
+          }
+        }
+        if (improved) continue;
+        if (tot < U && cur.length < effLimit) {
+          const base = unionOf(cur);
+          let pick = -1,
+            bestG = 0;
+          for (let i = 0; i < G; i++) {
+            const g = gainOf(i, base);
+            if (g > bestG) {
+              bestG = g;
+              pick = i;
+            }
+          }
+          if (pick >= 0) {
+            cur.push(pick);
+            tot += bestG;
+            improved = true;
+          }
+        }
+      }
+      return { set: cur, tot };
+    }
+    const seedCov = new Uint32Array(W);
+    const seedChosen = [];
+    for (let s = 0; s < effLimit; s++) {
+      let pick = -1,
+        bestG = 0;
+      for (let i = 0; i < G; i++) {
+        const g = gainOf(i, seedCov);
+        if (g > bestG) {
+          bestG = g;
+          pick = i;
+        }
+      }
+      if (pick < 0) break;
+      seedChosen.push(pick);
+      const b = cands[pick].bits;
+      for (let w = 0; w < W; w++) seedCov[w] |= b[w];
+    }
+    let { set: bestSet, tot: bestTotal } = improveLocal(seedChosen);
+    // Guarantee monotonic quality against any previously solved smaller budget on this analysis.
+    for (const prev of model.results.values()) {
+      if (prev.set.length > effLimit) continue;
+      const lifted = prev.set.length < effLimit && prev.tot < U ? improveLocal(prev.set) : prev;
+      if (lifted.tot > bestTotal || (lifted.tot === bestTotal && lifted.set.length < bestSet.length)) {
+        bestSet = lifted.set.slice();
+        bestTotal = lifted.tot;
+      }
+    }
+    // shortcut: opBudget bounds worst-case latency on huge 10x10-20x20 maps, upgrade only if maps exceed 8x8.
+    const opBudget = effLimit > 3 ? 3000000 : Infinity;
+    let ops = 0,
+      stopped = false;
+    const stack = [];
+    function topGainSum(scored, start, n) {
+      let sum = 0;
+      const end = Math.min(scored.length, start + n);
+      for (let t = start; t < end; t++) sum += scored[t].g;
+      return sum;
+    }
+    function search(avail, cov, covCnt, depth) {
+      if (covCnt > bestTotal || (covCnt === bestTotal && depth < bestSet.length)) {
+        bestTotal = covCnt;
+        bestSet = stack.slice();
+      }
+      const left = effLimit - depth;
+      const tieLeft = Math.min(left, bestSet.length - 1 - depth);
+      const possibleA = bestTotal < U && left > 0;
+      const possibleB = tieLeft > 0;
+      if ((!possibleA && !possibleB) || avail.length === 0) return;
+      ops += avail.length * W + 1;
+      if (stopped || ops > opBudget) {
+        stopped = true;
+        return;
+      }
+      const union = new Uint32Array(W);
+      const scored = [];
+      for (let i = 0; i < avail.length; i++) {
+        const idx = avail[i];
+        const bits = cands[idx].bits;
+        let g = 0;
+        for (let w = 0; w < W; w++) {
+          const d = bits[w] & ~cov[w];
+          if (d) {
+            g += popcount32(d);
+            union[w] |= d;
+          }
+        }
+        if (g > 0) scored.push({ idx, g });
+      }
+      if (!scored.length) return;
+      const unionCnt = maskCount(union);
+      const canUnionA = possibleA && covCnt + unionCnt > bestTotal;
+      const canUnionB = possibleB && covCnt + unionCnt >= bestTotal;
+      if (!canUnionA && !canUnionB) return;
+      scored.sort((a, b) => b.g - a.g || a.idx - b.idx);
+      const canA = canUnionA && covCnt + topGainSum(scored, 0, left) > bestTotal;
+      const canB = canUnionB && covCnt + topGainSum(scored, 0, tieLeft) >= bestTotal;
+      if (!canA && !canB) return;
+      const branchLeft = canA ? left : tieLeft;
+      if (branchLeft === 1) {
+        const nc = covCnt + scored[0].g;
+        if (nc > bestTotal || (nc === bestTotal && depth + 1 < bestSet.length)) {
+          bestTotal = nc;
+          bestSet = [...stack, scored[0].idx];
+        }
+        return;
+      }
+      // Zero-slack MRV branching: when every remaining uncovered target must be hit, branch on the rarest one.
+      const zeroSlack =
+        (!canA && canB && covCnt + unionCnt === bestTotal) || (canA && !canB && covCnt + unionCnt === bestTotal + 1);
+      if (zeroSlack) {
+        let bestBit = -1,
+          bestFreq = Infinity;
+        for (let w = 0; w < W; w++) {
+          let m = union[w];
+          while (m) {
+            const lsb = m & -m;
+            const bit = (w << 5) + 31 - Math.clz32(lsb);
+            let freq = 0;
+            for (let i = 0; i < scored.length; i++) {
+              if (cands[scored[i].idx].bits[w] & lsb) {
+                if (++freq >= bestFreq) break;
+              }
+            }
+            if (freq < bestFreq) {
+              bestFreq = freq;
+              bestBit = bit;
+              if (bestFreq <= 1) break;
+            }
+            m ^= lsb;
+          }
+          if (bestFreq <= 1) break;
+        }
+        if (bestBit >= 0) {
+          const bw = bestBit >>> 5,
+            bm = 1 << (bestBit & 31);
+          const covering = [],
+            rest = [];
+          for (let i = 0; i < scored.length; i++) {
+            if (cands[scored[i].idx].bits[bw] & bm) covering.push(scored[i]);
+            else rest.push(scored[i].idx);
+          }
+          for (let i = 0; i < covering.length; i++) {
+            if (stopped) return;
+            const pick = covering[i];
+            const nextCov = new Uint32Array(W);
+            const bits = cands[pick.idx].bits;
+            for (let w = 0; w < W; w++) nextCov[w] = cov[w] | bits[w];
+            const nextAvail = rest.slice();
+            for (let j = i + 1; j < covering.length; j++) nextAvail.push(covering[j].idx);
+            stack.push(pick.idx);
+            search(nextAvail, nextCov, covCnt + pick.g, depth + 1);
+            stack.pop();
+          }
           return;
         }
-        let bound = covered.size;
-        for (let k = i; k < Math.min(groups.length, i + left); k++) bound += groups[k].count;
-        if (bound < best.total || (bound === best.total && chosen.length + 1 >= best.points.length)) break;
-        const candidate = groups[i];
-        const added = candidate.targets.filter((id) => !covered.has(id));
-        if (!added.length) continue;
-        for (const id of added) covered.add(id);
-        chosen.push({ id: candidate.id, added: added.length });
-        search(i + 1);
-        chosen.pop();
-        for (const id of added) covered.delete(id);
+      }
+      for (let i = 0; i < scored.length; i++) {
+        if (stopped) return;
+        const curLeft = effLimit - depth;
+        const curTieLeft = Math.min(curLeft, bestSet.length - 1 - depth);
+        const subA = bestTotal < U && curLeft > 0 && covCnt + topGainSum(scored, i, curLeft) > bestTotal;
+        const subB = curTieLeft > 0 && covCnt + topGainSum(scored, i, curTieLeft) >= bestTotal;
+        if (!subA && !subB) break;
+        const pick = scored[i];
+        const nextCov = new Uint32Array(W);
+        const bits = cands[pick.idx].bits;
+        for (let w = 0; w < W; w++) nextCov[w] = cov[w] | bits[w];
+        const nextAvail = [];
+        for (let j = i + 1; j < scored.length; j++) nextAvail.push(scored[j].idx);
+        stack.push(pick.idx);
+        search(nextAvail, nextCov, covCnt + pick.g, depth + 1);
+        stack.pop();
       }
     }
-    search(0);
-    return { ...best, exact: !stopped };
+    search(
+      cands.map((_, i) => i),
+      new Uint32Array(W),
+      0,
+      0
+    );
+    ({ set: bestSet, tot: bestTotal } = improveLocal(bestSet));
+    const exact = !stopped;
+    model.results.set(effLimit, { set: bestSet.slice(), tot: bestTotal, exact });
+    if (exact && bestTotal === U && (!model.exactFull || bestSet.length < model.exactFull.set.length)) {
+      model.exactFull = { set: bestSet.slice(), tot: bestTotal };
+    }
+    return formatPlan(bestSet, exact);
   }
   function apply(map, state) {
     const labyrinth = state?.characterLabyrinth;
@@ -9117,8 +9444,6 @@ SOFTWARE.
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:hover:not(:has(:disabled)){background:var(--ml-hover-active);border-color:var(--ml-field-line);}
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:active:not(:has(:disabled)){background:var(--ml-inset);}
 #mwi-labyrinth-planner .mwi-labyrinth-calc-clear-rate-control__distribution-toggle:has(:disabled){opacity:.55;cursor:default;}
-#mwi-labyrinth-planner .mwi-labyrinth-calc-options{grid-column:1/-1;border:0;padding:0;margin:0;}
-#mwi-labyrinth-planner .mwi-labyrinth-calc-options:empty{display:none;}
 #mwi-labyrinth-calc-clear-rate-control>.mwi-labyrinth-calc-clear-rate-control__progress{grid-column:1/-1;width:100%;margin:0;display:flex;flex-direction:column;gap:3px;}
 #mwi-labyrinth-calc-clear-rate-control .mwi-labyrinth-calc-clear-rate-control__track{height:3px;background:var(--ml-inset);border-radius:2px;}
 #mwi-labyrinth-calc-clear-rate-control .mwi-labyrinth-calc-clear-rate-control__bar{background:var(--ml-action);}
@@ -14463,10 +14788,6 @@ SOFTWARE.
 
     ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS = "mwi-labyrinth-calc-clear-rate-control__distribution-toggle";
 
-    ctx.CONTROL_RESTART_TOGGLE_CLASS = "mwi-labyrinth-calc-clear-rate-control__restart-toggle";
-
-    ctx.RESTART_ADVICE_STORAGE_KEY = "mwi-labyrinth:restart-advice-enabled:v1";
-
     ctx.RESTART_OPERATION_DELAY_SECONDS = 2;
 
     ctx.CONTROL_DISTRIBUTION_STEP_CLASS = "mwi-labyrinth-calc-clear-rate-control__distribution-step";
@@ -14513,7 +14834,7 @@ SOFTWARE.
 
     ctx.CONTROL_SCHEMA_ATTR = "data-mwi-labyrinth-calc-labyrinth-calc-clear-schema";
 
-    ctx.CONTROL_SCHEMA_VERSION = "8";
+    ctx.CONTROL_SCHEMA_VERSION = "9";
 
     ctx.CONTROL_BOUND_FLAG = "__mwiLabyrinthCalcControlBound";
 
@@ -14832,7 +15153,6 @@ SOFTWARE.
         roomLogClear: "Clear",
         roomLogClose: "Close",
         roomDistribution: "Win Rate Distribution",
-        restartAdvice: "Live Restart Advice",
         roomDistributionStep: "Bin Width",
         roomDistributionTitleFmt: "Win rates · Floor {floor}",
         roomDistributionWaiting: "Waiting for Calculate Labyrinth",
@@ -14973,7 +15293,6 @@ SOFTWARE.
         roomLogClear: "清空",
         roomLogClose: "关闭",
         roomDistribution: "胜率分布",
-        restartAdvice: "实时重开建议",
         roomDistributionStep: "分档",
         roomDistributionTitleFmt: "胜率分布 · {floor} 层",
         roomDistributionWaiting: "点击“计算迷宫”生成分布",
@@ -23511,17 +23830,12 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         if (distributionLabel) {
           distributionLabel.textContent = ctx.t("roomDistribution");
         }
-        const restartLabel = root.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} span`);
-        if (restartLabel) {
-          restartLabel.textContent = ctx.t("restartAdvice");
-        }
         const text = root.querySelector(`.${ctx.CONTROL_CLASS}__text`);
         if (text && !String(text.textContent || "").trim()) {
           text.textContent = ctx.t("pending");
         }
         ctx.bindControlPanelInteractions(root);
         ctx.syncRoomDistributionToggleState();
-        ctx.syncRestartAdviceToggleState?.();
         ctx.refreshRoomLogPanelIfVisible();
         return root;
       }
@@ -23536,10 +23850,6 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
   <input type="checkbox" />
   <span>${ctx.t("roomDistribution")}</span>
 </label>
-<label class="${ctx.CONTROL_RESTART_TOGGLE_CLASS}">
-  <input type="checkbox" />
-  <span>${ctx.t("restartAdvice")}</span>
-</label>
 <div class="${ctx.CONTROL_CLASS}__settings">
   <span class="${ctx.CONTROL_CLASS}__settings-label">${ctx.t("combatTrials")}</span>
   <input type="number" class="${ctx.CONTROL_CLASS}__settings-input" min="${ctx.MIN_COMBAT_SIM_TRIALS}" max="${ctx.MAX_COMBAT_SIM_TRIALS}" step="1" value="${ctx.DEFAULT_COMBAT_SIM_TRIALS}" inputmode="numeric" />
@@ -23552,7 +23862,6 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 `;
       ctx.bindControlPanelInteractions(root);
       ctx.syncRoomDistributionToggleState();
-      ctx.syncRestartAdviceToggleState?.();
       ctx.refreshRoomLogPanelIfVisible();
       return root;
     };
@@ -23613,22 +23922,6 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
               event.stopImmediatePropagation();
             }
             ctx.setRoomDistributionEnabled(distributionCheckbox.checked);
-          },
-          true
-        );
-      }
-
-      const restartCheckbox = root.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input[type="checkbox"]`);
-      if (restartCheckbox) {
-        restartCheckbox.checked = Boolean(ctx.restartAdviceEnabled);
-        ctx.listen(
-          restartCheckbox,
-          "change",
-          (event) => {
-            if (event && typeof event.stopImmediatePropagation === "function") {
-              event.stopImmediatePropagation();
-            }
-            ctx.setRestartAdviceEnabled?.(restartCheckbox.checked);
           },
           true
         );
@@ -34251,48 +34544,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
       if (dock) dock.hidden = !panel;
       return panel;
     };
-    ctx.loadRestartAdviceEnabled = () => {
-      if (ctx.options.enableRestartAdvice === false) return false;
-      try {
-        return window.localStorage.getItem(ctx.RESTART_ADVICE_STORAGE_KEY) !== "false";
-      } catch {
-        return true;
-      }
-    };
-    ctx.restartAdviceEnabled = ctx.loadRestartAdviceEnabled();
-    ctx.syncRestartAdviceToggleState = () => {
-      if (typeof document === "undefined") return;
-      const panel = ctx.getControlPanel?.();
-      const checkbox = panel?.querySelector?.(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input[type="checkbox"]`);
-      if (checkbox) checkbox.checked = Boolean(ctx.restartAdviceEnabled);
-    };
-    ctx.setRestartAdviceEnabled = (enabled) => {
-      const next = Boolean(enabled);
-      ctx.restartAdviceEnabled = next;
-      try {
-        window.localStorage.setItem(ctx.RESTART_ADVICE_STORAGE_KEY, String(next));
-      } catch {
-        /* Keep current session usable when localStorage is unavailable. */
-      }
-      ctx.syncRestartAdviceToggleState();
-      if (next && !ctx.gameTravelTiming && typeof document !== "undefined") void ctx.loadGameTravelTiming?.();
-      if (!next) {
-        ctx.resetLiveCombatGate?.();
-        ctx.resetLiveSkillingRestartLatch?.();
-        ctx.clearLiveSkillingPrecomputed?.();
-        ctx.cancelQuickRestart?.();
-      }
-      ctx.lastLiveActionRateToken = "";
-      if (typeof document !== "undefined") {
-        const state = ctx.getGameState?.() || null;
-        const override =
-          !state?.labyrinthRoomProgress && ctx.latestLiveRoomEstimate && !ctx.latestLiveRoomEstimate.isCombat
-            ? ctx.lastLiveRoomProgressOverride
-            : null;
-        ctx.refreshLiveActionRateDisplay?.(state, override);
-      }
-      return next;
-    };
+    ctx.restartAdviceEnabled = ctx.options.enableRestartAdvice !== false;
     ctx.getEffectiveRestartTiming = () => {
       const timing = ctx.gameTravelTiming;
       if (!timing || !(Number(timing.restart) > 0) || !(Number(timing.retry) >= 0)) return null;
@@ -35082,13 +35334,6 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}{gap:6px;}
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_CLASS}__settings-label,#mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
-#mwi-labyrinth-calc-dock .${ctx.CONTROL_RESTART_TOGGLE_CLASS}{font-size:12px;line-height:1.4;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;padding:0 9px;border-radius:8px;background:#171928;border:1px solid #30344d;color:#cbd5e1;font-size:12px;font-weight:500;cursor:pointer;user-select:none;box-sizing:border-box;width:100%;transition:border-color .15s ease,background-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS}:hover{border-color:#444b6e;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input{order:1;position:relative;appearance:none;-webkit-appearance:none;width:28px;height:16px;margin:0;border:1px solid #3e4466;border-radius:999px;background:#262b42;cursor:pointer;flex:0 0 auto;transition:background-color .15s ease,border-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:#9da6be;transition:transform .15s ease,background-color .15s ease;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked{background:#43c4ad;border-color:#43c4ad;}
-.${ctx.CONTROL_RESTART_TOGGLE_CLASS} input:checked::after{transform:translateX(12px);background:#10201f;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
 .${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}
@@ -36393,9 +36638,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     ctx.createControlPanel = () => {
       if (ctx.destroyed) return null;
       const panel = control();
-      if (!panel || panel.querySelector(".mwi-labyrinth-calc-options")) return panel;
-      const advanced = document.createElement("div");
-      advanced.className = "mwi-labyrinth-calc-options";
+      if (!panel || panel.querySelector(".mwi-lab-calculate-action")) return panel;
       const budget = panel.querySelector(`.${ctx.CONTROL_CLASS}__settings`);
       if (budget) {
         budget.querySelector("input").setAttribute("aria-label", ctx.t("combatTrials"));
@@ -36405,9 +36648,6 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
         panel.prepend(action);
         action.append(button, budget);
       }
-      const restartToggle = panel.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS}`);
-      if (restartToggle) advanced.append(restartToggle);
-      panel.append(advanced);
       return panel;
     };
     let disposeCurveListener = null;
@@ -40631,7 +40871,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.40",
+    version: "0.12.41",
     status: "ready",
     plan: core?.plan,
     destroy() {

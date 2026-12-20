@@ -67,7 +67,6 @@ try {
     }, enableRestartAdvice);
     const notice = page.locator("#mwi-labyrinth-calc-live-action-rate");
     const liveCard = page.locator("#mwi-labyrinth-calc-live-card");
-    const restartToggle = page.locator('.mwi-labyrinth-calc-clear-rate-control__restart-toggle input[type="checkbox"]');
     const assertNoOverflow = async (locator, label) => {
       const geometry = await locator.evaluate((el) => ({
         right: el.getBoundingClientRect().right,
@@ -99,13 +98,8 @@ try {
       continue;
     }
 
-    // Verify visible uncollapsed restart toggle in room calculation settings.
-    assert.equal(await restartToggle.isVisible(), true);
-    assert.equal(await restartToggle.isChecked(), true);
-    await restartToggle.uncheck();
-    assert.doesNotMatch(await notice.innerText(), /撤离后重新开始/);
-    await restartToggle.check();
-    await page.evaluate(() => window.refreshLive());
+    // Restart advice toggle has been removed from the control panel; advice stays active by default.
+    assert.equal(await page.locator(".mwi-labyrinth-calc-clear-rate-control__restart-toggle").count(), 0);
 
     assert.match(await notice.innerText(), /建议撤离后重新开始，省约/);
     assert.equal(await notice.getAttribute("data-restart-advice"), "restart");

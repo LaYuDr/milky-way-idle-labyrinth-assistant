@@ -12,9 +12,7 @@
     ctx.createControlPanel = () => {
       if (ctx.destroyed) return null;
       const panel = control();
-      if (!panel || panel.querySelector(".mwi-labyrinth-calc-options")) return panel;
-      const advanced = document.createElement("div");
-      advanced.className = "mwi-labyrinth-calc-options";
+      if (!panel || panel.querySelector(".mwi-lab-calculate-action")) return panel;
       const budget = panel.querySelector(`.${ctx.CONTROL_CLASS}__settings`);
       if (budget) {
         budget.querySelector("input").setAttribute("aria-label", ctx.t("combatTrials"));
@@ -24,9 +22,6 @@
         panel.prepend(action);
         action.append(button, budget);
       }
-      const restartToggle = panel.querySelector(`.${ctx.CONTROL_RESTART_TOGGLE_CLASS}`);
-      if (restartToggle) advanced.append(restartToggle);
-      panel.append(advanced);
       return panel;
     };
     let disposeCurveListener = null;
