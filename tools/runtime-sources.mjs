@@ -40,6 +40,7 @@ export default [
   "src/calculator/curve-store.js",
   "src/calculator/simulation-cache.js",
   "src/calculator/combat-engine.js",
+  "src/calculator/live-combat-tracker.js",
   "src/calculator/live-progress.js",
   "src/calculator/loadouts.js",
   "src/calculator/combat.js",

@@ -2576,3 +2576,154 @@ test("实时重开建议防闪烁：生活房WS抖动/读条中段/滞后state�
   assert.equal(c3.wsAnchored, true);
   assert.equal(ctx.getRestartAdviceState(c3), "restart");
 });
+
+test("实时战斗基线不再锁死 250 场，且接入 WASM 续算后解除死亡主导房/树精限制并清晰展示边界说明", async () => {
+  const { ctx, sandbox } = await fixture({ identity: "wasm-resume-e2e", enableRestartAdvice: true });
+  let now = 1700005000000;
+  sandbox.__getNow = () => now;
+  vm.runInContext("Date.now = () => globalThis.__getNow()", sandbox);
+  ctx.gameTravelTiming = { restart: 3, retry: 1 };
+
+  // 1) resolveLiveCombatBaseline honors default 400 and userTrials > 400 (no 250 cap).
+  const requestedTargets = [];
+  const fakeProfile = {
+    profileHash: "prof-hash-1",
+    playerDto: { hrid: "player1", equipment: {}, abilities: [] },
+    mazeCrateItemHrids: []
+  };
+  ctx.getInitClientData = () => ({ abilityDetailMap: {}, combatMonsterDetailMap: {}, itemDetailMap: {} });
+  ctx.extractCombatProfile = () => fakeProfile;
+  ctx.lookupCombatLevelSync = () => null;
+  ctx.getSavedRoomResult = () => null;
+  ctx.ensureCombatLevelStats = (_profile, _level, opts) => {
+    requestedTargets.push(opts.targetTrials);
+    return new Promise(() => {});
+  };
+  const room = {
+    roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+    monsterHrid: "/monsters/dryad",
+    recommendedLevel: 88
+  };
+  const baseState = {
+    character: { id: "wasm-resume-e2e" },
+    characterLabyrinth: {
+      startedAt: "2026-12-20T00:00:00Z",
+      currentFloor: 12,
+      pathData: JSON.stringify([{ x: 0, y: 0 }]),
+      roomData: [[room]]
+    },
+    battleId: "b-resume-1",
+    combatStartTime: new Date(now).toISOString(),
+    labyrinthBattleMonsters: [{ combatMonsterHrid: "/monsters/dryad", currentHitpoints: 3200, maxHitpoints: 4400 }],
+    combatUnitInBattle: {
+      character: { id: "wasm-resume-e2e" },
+      currentHitpoints: 200,
+      maxHitpoints: 1000,
+      currentManapoints: 150,
+      maxManapoints: 600
+    }
+  };
+  ctx.loadCombatSimTrialsSetting = () => 1000;
+  ctx.combatSimTrialsRevision = 1;
+  const loadingRes = ctx.resolveLiveCombatBaseline(baseState, room, "0,0");
+  assert.equal(loadingRes.loading, true);
+  assert.deepEqual(requestedTargets, [1000]);
+
+  // 2) Full WASM resume E2E on a Dryad + death-dominated room: unlocks restart & shows honest boundary note.
+  const deathDryadBaseline = {
+    trials: 400,
+    successes: 220,
+    failedByDeath: 140,
+    failedByTimeout: 40,
+    totalSpentSeconds: 220 * 55 + 140 * 40 + 40 * 120,
+    minElapsedSeconds: 25,
+    maxElapsedSeconds: 120,
+    durationM2SecondsSquared: 400 * 300,
+    durationSuccessComomentSeconds: 220 * (55 - (220 * 55 + 140 * 40 + 40 * 120) / 400)
+  };
+  ctx.lookupCombatLevelSync = () => deathDryadBaseline;
+  const resumeCalls = [];
+  ctx.simulateLiveCombatResumeWithWorker = async (params) => {
+    resumeCalls.push(params);
+    return {
+      trials: params.trials,
+      completedTrials: params.trials,
+      successes: Math.round(params.trials * 0.08),
+      failedByDeath: Math.round(params.trials * 0.82),
+      failedByTimeout: Math.round(params.trials * 0.1),
+      clearChance: 0.08,
+      deathRate: 0.82,
+      timeoutRate: 0.1,
+      elapsedSeconds: params.resumeState.elapsedSeconds,
+      meanRemainingSpentSeconds: 26,
+      meanWinRemainingSeconds: 38,
+      remainingM2SecondsSquared: params.trials * 20
+    };
+  };
+  ctx.upsertLiveActionRateDisplay = () => true;
+  ctx.syncLiveRoomPanelCard = () => {};
+  ctx.getGameState = () => baseState;
+
+  ctx.recordLiveCombatPacket(
+    {
+      type: "new_battle",
+      battleId: "b-resume-1",
+      combatStartTime: new Date(now).toISOString(),
+      players: [baseState.combatUnitInBattle],
+      monsters: baseState.labyrinthBattleMonsters
+    },
+    now
+  );
+
+  // Advance to 30s into fight -> triggers immediate first WASM resume solve.
+  now += 30000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-resume-1" }, now);
+  const firstFrame = ctx.computeLabyrinthLiveCombatEstimate(baseState);
+  assert.equal(firstFrame.engineMode, "analytic-fallback");
+  assert.equal(resumeCalls.length, 1);
+  assert.equal(resumeCalls[0].trials, 4000);
+  assert.equal(resumeCalls[0].resumeState.trackingCompleteness, "full");
+
+  // Wait microtasks for WASM resume result to land -> 1st WASM eval enters confirming.
+  await new Promise((r) => {
+    setTimeout(r, 10);
+  });
+  const w1 = ctx.computeLabyrinthLiveCombatEstimate(baseState);
+  assert.equal(w1.engineMode, "wasm-resume");
+  assert.equal(w1.trackingCompleteness, "full");
+  assert.equal(w1.restart.confirming, true);
+  assert.equal(ctx.getRestartAdviceState(w1), "continue");
+
+  // 1s later -> 2nd WASM eval confirms restart on death-dominated Dryad room!
+  now += 1000;
+  ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-resume-1" }, now);
+  const w2 = ctx.computeLabyrinthLiveCombatEstimate(baseState);
+  assert.equal(w2.engineMode, "wasm-resume");
+  assert.equal(ctx.getRestartAdviceState(w2), "restart");
+  assert.ok(w2.restart.saving > 5);
+
+  const headerText = ctx.formatLabyrinthLiveEstimateText(w2);
+  assert.ok(headerText.includes("实时 8%") && headerText.includes("建议撤离后重新开始"), headerText);
+  const tooltipText = ctx.formatLabyrinthLiveEstimateTitle(w2);
+  assert.ok(tooltipText.includes("WASM 续算 4000 场"), tooltipText);
+  assert.ok(tooltipText.includes("开局全程追踪"), tooltipText);
+  assert.ok(tooltipText.includes("角色蓝量 25%"), tooltipText);
+  assert.ok(tooltipText.includes("阵亡 82%"), tooltipText);
+  assert.ok(tooltipText.includes("battle_updated"), tooltipText);
+
+  // Stale (>3s) withdraws restart advice even when WASM resume result exists.
+  now += 3500;
+  const stale = ctx.computeLabyrinthLiveCombatEstimate(baseState);
+  assert.equal(stale.dataHealth, "stale");
+  assert.equal(stale.restart, null);
+  assert.equal(ctx.getRestartAdviceState(stale), "stale");
+
+  // Monster mismatch withdraws restart advice cleanly.
+  now += 100;
+  const mismatch = ctx.computeLabyrinthLiveCombatEstimate({
+    ...baseState,
+    labyrinthBattleMonsters: [{ combatMonsterHrid: "/monsters/cyclops", currentHitpoints: 3000, maxHitpoints: 4400 }]
+  });
+  assert.equal(mismatch.dataHealth, "mismatch");
+  assert.equal(mismatch.restart, null);
+});

@@ -623,6 +623,105 @@ try {
     await cardRestartBtn.click();
     assert.deepEqual(await page.evaluate(() => window.qrCalls[2]), ["promote", 604]);
 
+    // WASM mid-fight resume UI check: death-dominated Dryad room unlocks restart & displays honest tooltip boundary.
+    await page.evaluate(() => {
+      const ctx = window.testApi.context;
+      ctx.resetLiveRoomHealth();
+      const nowMs = Date.now();
+      const dryadRoom = {
+        roomType: "/labyrinth_room_types/combat",
+        monsterHrid: "/monsters/dryad",
+        recommendedLevel: 88
+      };
+      const baseline = {
+        trials: 400,
+        successes: 220,
+        failedByDeath: 140,
+        failedByTimeout: 40,
+        totalSpentSeconds: 220 * 55 + 140 * 40 + 40 * 120,
+        minElapsedSeconds: 25,
+        maxElapsedSeconds: 120,
+        durationM2SecondsSquared: 400 * 300,
+        durationSuccessComomentSeconds: 220 * (55 - (220 * 55 + 140 * 40 + 40 * 120) / 400)
+      };
+      ctx.getSavedRoomResult = () => ({
+        combatPreview: { monsterHrid: "/monsters/dryad", liveCombatBaseline: baseline }
+      });
+      ctx.getCombatMonsterDisplayName = () => "树精";
+      const startMs = nowMs - 30000;
+      ctx.recordLiveCombatPacket(
+        {
+          type: "new_battle",
+          battleId: "b-wasm-ui",
+          combatStartTime: new Date(startMs).toISOString(),
+          players: [{ currentHitpoints: 200, maxHitpoints: 1000, currentManapoints: 150, maxManapoints: 600 }],
+          monsters: [{ combatMonsterHrid: "/monsters/dryad", currentHitpoints: 3200, maxHitpoints: 4400 }]
+        },
+        startMs
+      );
+      ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-wasm-ui" }, nowMs);
+      ctx.liveCombatResume.result = {
+        seq: 1,
+        battleId: "b-wasm-ui",
+        roomKey: "0,0",
+        monsterHrid: "/monsters/dryad",
+        roomLevel: 88,
+        profileHash: "",
+        solvedAtMs: nowMs,
+        trackingCompleteness: "full",
+        stats: {
+          trials: 4000,
+          completedTrials: 4000,
+          successes: 320,
+          failedByDeath: 3280,
+          failedByTimeout: 400,
+          clearChance: 0.08,
+          deathRate: 0.82,
+          timeoutRate: 0.1,
+          elapsedSeconds: 30,
+          meanRemainingSpentSeconds: 26,
+          meanWinRemainingSeconds: 38,
+          remainingM2SecondsSquared: 4000 * 20
+        }
+      };
+      window.combatState = {
+        character: { id: "browser-wasm" },
+        characterLabyrinth: {
+          startedAt: "2026-12-20T00:00:00Z",
+          currentFloor: 12,
+          pathData: JSON.stringify([{ x: 0, y: 0 }]),
+          roomData: [[dryadRoom]]
+        },
+        battleId: "b-wasm-ui",
+        combatStartTime: new Date(startMs).toISOString(),
+        labyrinthBattleMonsters: [{ combatMonsterHrid: "/monsters/dryad", currentHitpoints: 3200, maxHitpoints: 4400 }],
+        combatUnitInBattle: {
+          character: { id: "browser-wasm" },
+          currentHitpoints: 200,
+          maxHitpoints: 1000,
+          currentManapoints: 150,
+          maxManapoints: 600
+        }
+      };
+      window.refreshLive();
+    });
+    await page.clock.fastForward(1100);
+    await page.evaluate(() => {
+      const ctx = window.testApi.context;
+      ctx.liveCombatResume.result.solvedAtMs = Date.now();
+      ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-wasm-ui" }, Date.now());
+      window.refreshLive();
+    });
+    assert.equal(await liveCard.getAttribute("data-advice"), "restart");
+    assert.match(await notice.innerText(), /实时 8%｜开局 55%｜建议撤离后重新开始/);
+    const wasmTitle = await liveCard.getAttribute("title");
+    assert.match(wasmTitle, /WASM 续算 4000 场/);
+    assert.match(wasmTitle, /开局全程追踪/);
+    assert.match(wasmTitle, /角色蓝量 25%/);
+    assert.match(wasmTitle, /battle_updated/);
+    await assertNoOverflow(notice, "wasm-resume-notice");
+    await assertNoOverflow(liveCard, "wasm-resume-card");
+
     await page.evaluate(() => window.testApi.destroy());
     await page.clock.fastForward(2000);
     assert.equal(await notice.count(), 0);

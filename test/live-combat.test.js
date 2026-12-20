@@ -13,6 +13,7 @@ const {
   wilsonUpper,
   calibrateFromStats,
   solveCombatRestart,
+  evaluateResumedCombatState,
   createRestartGate,
   applyRestartGate,
   clearCache
@@ -490,4 +491,270 @@ test("迟滞（进 >5s / 出 <2s）与连续 2 次（≥1s）确认状态机", (
   assert.equal(boundary.staysRestart, true);
   const step9 = applyRestartGate(gate, boundary, 17000, key);
   assert.equal(step9.decision, "restart");
+});
+
+test("原解析兜底 4 项数学缺陷修复：全胜房无 t=0 断崖、纯死亡房无偏校准、近边界利用二阶矩", () => {
+  clearCache();
+  // 1) All-win room (400/400 wins, meanWin=112s, std=6s): previously dropped to 90.58% at t=0.
+  const allWinLate = {
+    trials: 400,
+    successes: 400,
+    failedByDeath: 0,
+    failedByTimeout: 0,
+    totalSpentSeconds: 400 * 112,
+    minElapsedSeconds: 95,
+    maxElapsedSeconds: 119.5,
+    durationM2SecondsSquared: 400 * 36,
+    durationSuccessComomentSeconds: 0
+  };
+  const calAllWin = calibrateFromStats(allWinLate, 120);
+  assert.ok(calAllWin);
+  const p0AllWin = clearProbability(1, 120, calAllWin.drift, calAllWin.sigma, calAllWin.deathHazard);
+  assert.ok(p0AllWin >= 0.995, `all-win t=0 cliff drop not fixed: got ${p0AllWin}`);
+
+  // 2) Pure death-only room (16,000 ideal Brownian samples): recovers unbiased drift, deathHazard & P(1,120).
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function sampleNormal(rng) {
+    return Math.sqrt(-2 * Math.log(Math.max(1e-12, rng()))) * Math.cos(2 * Math.PI * rng());
+  }
+  function sampleIG(mu, sigma, rng) {
+    const mean = 1 / mu;
+    const shape = 1 / (sigma * sigma);
+    const y = sampleNormal(rng) ** 2;
+    const x =
+      mean +
+      (mean * mean * y) / (2 * shape) -
+      (mean / (2 * shape)) * Math.sqrt(4 * mean * shape * y + mean * mean * y * y);
+    return rng() <= mean / (mean + x) ? x : (mean * mean) / x;
+  }
+
+  const rng = mulberry32(20261220);
+  const trueDrift = 0.025;
+  const trueSigma = 0.06;
+  const trueHazard = 0.014;
+  const N = 16000;
+  let successes = 0;
+  let failedByDeath = 0;
+  let failedByTimeout = 0;
+  let totalSpent = 0;
+  let winSpent = 0;
+  let minT = 120;
+  let maxT = 0;
+  const durs = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const hit = sampleIG(trueDrift, trueSigma, rng);
+    const death = -Math.log(Math.max(1e-12, rng())) / trueHazard;
+    let t;
+    if (hit <= 120 && hit < death) {
+      t = hit;
+      successes += 1;
+      winSpent += t;
+    } else if (death <= 120) {
+      t = death;
+      failedByDeath += 1;
+    } else {
+      t = 120;
+      failedByTimeout += 1;
+    }
+    durs[i] = t;
+    totalSpent += t;
+    if (t < minT) minT = t;
+    if (t > maxT) maxT = t;
+  }
+  const meanSpent = totalSpent / N;
+  let m2 = 0;
+  for (let i = 0; i < N; i++) m2 += (durs[i] - meanSpent) ** 2;
+  const deathOnlyCal = calibrateFromStats(
+    {
+      trials: N,
+      successes,
+      failedByDeath,
+      failedByTimeout,
+      totalSpentSeconds: totalSpent,
+      minElapsedSeconds: minT,
+      maxElapsedSeconds: maxT,
+      durationM2SecondsSquared: m2,
+      durationSuccessComomentSeconds: winSpent - successes * meanSpent
+    },
+    120
+  );
+  assert.ok(deathOnlyCal);
+  const p0Death = clearProbability(1, 120, deathOnlyCal.drift, deathOnlyCal.sigma, deathOnlyCal.deathHazard);
+  assert.ok(Math.abs(p0Death - successes / N) < 0.005, `p0=${p0Death} vs emp=${successes / N}`);
+  assert.ok(Math.abs(deathOnlyCal.drift - trueDrift) / trueDrift < 0.08, `drift=${deathOnlyCal.drift} vs ${trueDrift}`);
+  assert.ok(
+    Math.abs(deathOnlyCal.deathHazard - trueHazard) / trueHazard < 0.08,
+    `hazard=${deathOnlyCal.deathHazard} vs ${trueHazard}`
+  );
+
+  // 3) Near-boundary high-win timeout room utilizes durationM2SecondsSquared without volatility distortion.
+  const highWinStats = {
+    trials: 2000,
+    successes: 1960,
+    failedByDeath: 0,
+    failedByTimeout: 40,
+    totalSpentSeconds: 1960 * 92 + 40 * 120,
+    minElapsedSeconds: 65,
+    maxElapsedSeconds: 120,
+    durationM2SecondsSquared: 2000 * 144,
+    durationSuccessComomentSeconds: 1960 * (92 - (1960 * 92 + 40 * 120) / 2000)
+  };
+  const highWinCal = calibrateFromStats(highWinStats, 120);
+  assert.ok(highWinCal);
+  const highCheck = clearMoments(1, 120, highWinCal.drift, highWinCal.sigma, highWinCal.deathHazard);
+  assert.ok(Math.abs(highCheck.probability - 0.98) < 1e-4, `p=${highCheck.probability}`);
+  assert.ok(Math.abs(highCheck.meanWinSeconds - 92) < 0.2, `meanWin=${highCheck.meanWinSeconds}`);
+});
+
+test("WASM 续算更新理论决策：精确公式、解除死亡主导房/树精房限制、保留安全护栏与追踪完整度置信界", () => {
+  clearCache();
+  // Death-dominated room baseline (previously suppressed under 1D Brownian fallback).
+  const deathBaseline = {
+    trials: 400,
+    successes: 240,
+    failedByDeath: 160,
+    failedByTimeout: 0,
+    totalSpentSeconds: 240 * 50 + 160 * 35,
+    minElapsedSeconds: 20,
+    maxElapsedSeconds: 85,
+    durationM2SecondsSquared: 400 * 140,
+    durationSuccessComomentSeconds: 240 * (50 - (240 * 50 + 160 * 35) / 400)
+  };
+  const resumePoor = {
+    trials: 4000,
+    completedTrials: 4000,
+    successes: 200,
+    failedByDeath: 3800,
+    failedByTimeout: 0,
+    clearChance: 0.05,
+    deathRate: 0.95,
+    timeoutRate: 0,
+    elapsedSeconds: 25,
+    meanRemainingSpentSeconds: 22,
+    meanWinRemainingSeconds: 30,
+    remainingM2SecondsSquared: 4000 * 16
+  };
+  const resDeath = evaluateResumedCombatState(deathBaseline, resumePoor, {
+    duration: 120,
+    restart: 5,
+    retry: 1,
+    remainingHpRatio: 0.65,
+    playerHpRatio: 0.15,
+    elapsedSeconds: 25,
+    remainingSeconds: 95,
+    monsterHrid: "/monsters/shadow_archer",
+    trackingCompleteness: "full"
+  });
+  assert.equal(resDeath.engineMode, "wasm-resume");
+  assert.equal(resDeath.dominantFailure, "death");
+  assert.equal(resDeath.suppressedReason, "");
+  assert.equal(resDeath.decision, "restart");
+  // Verify exact renewal formula: commitSeconds = meanRemSpent + (1 - liveChance) * (retry + fresh).
+  const fresh = resDeath.restartSeconds - 5;
+  const expectedCommit = 22 + (1 - 0.05) * (1 + fresh);
+  assert.ok(Math.abs(resDeath.commitSeconds - expectedCommit) < 1e-9);
+  assert.ok(Math.abs(resDeath.saving - (expectedCommit - resDeath.restartSeconds)) < 1e-9);
+
+  // Dryad room is also unlocked under WASM resume (even when liveChance >= 1%).
+  const resumeDryad = {
+    ...resumePoor,
+    successes: 600,
+    failedByDeath: 0,
+    failedByTimeout: 3400,
+    clearChance: 0.15,
+    deathRate: 0,
+    timeoutRate: 0.85,
+    meanRemainingSpentSeconds: 70
+  };
+  const resDryad = evaluateResumedCombatState(deathBaseline, resumeDryad, {
+    duration: 120,
+    restart: 5,
+    retry: 1,
+    remainingHpRatio: 0.72,
+    playerHpRatio: 0.9,
+    elapsedSeconds: 30,
+    remainingSeconds: 90,
+    monsterHrid: "/monsters/dryad",
+    trackingCompleteness: "full"
+  });
+  assert.equal(resDryad.isDryad, true);
+  assert.equal(resDryad.suppressedReason, "");
+  assert.equal(resDryad.decision, "restart");
+
+  // Partial tracking uses a stricter conservative z-bound than full tracking.
+  const resPartial = evaluateResumedCombatState(deathBaseline, resumeDryad, {
+    duration: 120,
+    restart: 5,
+    retry: 1,
+    remainingHpRatio: 0.72,
+    playerHpRatio: 0.9,
+    elapsedSeconds: 30,
+    remainingSeconds: 90,
+    monsterHrid: "/monsters/dryad",
+    trackingCompleteness: "partial"
+  });
+  assert.equal(resPartial.confidenceLevel, "partial");
+  assert.ok(resPartial.pessimisticSaving < resDryad.pessimisticSaving);
+
+  // Guardrails still hold: 8s warmup, low baseline trials (<200), Wilson < 1%.
+  const warmup = evaluateResumedCombatState(deathBaseline, resumePoor, {
+    duration: 120,
+    restart: 5,
+    retry: 1,
+    remainingHpRatio: 0.9,
+    playerHpRatio: 0.2,
+    elapsedSeconds: 5,
+    remainingSeconds: 115,
+    trackingCompleteness: "full"
+  });
+  assert.equal(warmup.decision, "warmup");
+
+  const lowTrials = evaluateResumedCombatState(
+    { ...deathBaseline, trials: 100, successes: 60, failedByDeath: 40, totalSpentSeconds: 4400 },
+    resumePoor,
+    {
+      duration: 120,
+      restart: 5,
+      retry: 1,
+      remainingHpRatio: 0.65,
+      playerHpRatio: 0.15,
+      elapsedSeconds: 25,
+      remainingSeconds: 95,
+      trackingCompleteness: "full"
+    }
+  );
+  assert.equal(lowTrials.lowConfidence, true);
+  assert.equal(lowTrials.suppressedReason, "low_confidence");
+  assert.equal(lowTrials.decision, "continue");
+
+  const hopeless = evaluateResumedCombatState(
+    { trials: 1000, successes: 1, failedByDeath: 999, failedByTimeout: 0, totalSpentSeconds: 50000 },
+    resumePoor,
+    {
+      duration: 120,
+      restart: 5,
+      retry: 1,
+      remainingHpRatio: 0.9,
+      playerHpRatio: 0.2,
+      elapsedSeconds: 25,
+      remainingSeconds: 95
+    }
+  );
+  assert.equal(hopeless.decision, "unavailable");
+
+  // Confirm gate works seamlessly with resumed evaluation.
+  const gate = createRestartGate();
+  const g1 = applyRestartGate(gate, resDeath, 10000, "b1|0,0");
+  assert.equal(g1.decision, "continue");
+  assert.equal(g1.confirming, true);
+  const g2 = applyRestartGate(gate, resDeath, 11000, "b1|0,0");
+  assert.equal(g2.decision, "restart");
 });

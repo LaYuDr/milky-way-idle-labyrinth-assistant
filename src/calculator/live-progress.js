@@ -127,6 +127,9 @@
     };
 
     ctx.LIVE_COMBAT_STALE_MS = 3000;
+    ctx.LIVE_COMBAT_RESUME_TRIALS = 4000;
+    ctx.LIVE_COMBAT_RESUME_DEBOUNCE_MS = 120;
+    ctx.LIVE_COMBAT_RESUME_MAX_AGE_MS = 3500;
     ctx.latestLiveRoomEstimate = null;
     ctx.lastLiveRoomProgressOverride = null;
     ctx.liveCombatProfileCache = { key: "", profile: null };
@@ -134,6 +137,17 @@
     ctx.liveCombatRefreshTimerId = 0;
     ctx.liveLabyrinthContextActive = false;
     ctx.liveServerClockOffsetMs = null;
+    ctx.liveCombatLastContext = null;
+    ctx.liveCombatTracker = root.MwiLabyrinthLiveCombatTracker?.createTracker?.() || null;
+    ctx.liveCombatResume = {
+      seq: 0,
+      inFlight: false,
+      debounceTimerId: 0,
+      pendingRequest: null,
+      lastSolvedKey: "",
+      lastSolvedAtMs: 0,
+      result: null
+    };
     ctx.liveCombatHealth = {
       battleId: "",
       roomKey: "",
@@ -155,6 +169,20 @@
       wsAnchored: false
     };
 
+    ctx.resetLiveCombatResume = function resetLiveCombatResume() {
+      const r = ctx.liveCombatResume;
+      if (!r) return;
+      r.seq += 1;
+      if (r.debounceTimerId) {
+        ctx.clearTimeout(r.debounceTimerId);
+        r.debounceTimerId = 0;
+      }
+      r.pendingRequest = null;
+      r.lastSolvedKey = "";
+      r.lastSolvedAtMs = 0;
+      r.result = null;
+    };
+
     ctx.resetLiveCombatGate = function resetLiveCombatGate(key = "") {
       if (ctx.liveCombatHealth.gate && root.MwiLabyrinthLiveCombat?.resetRestartGate) {
         root.MwiLabyrinthLiveCombat.resetRestartGate(ctx.liveCombatHealth.gate, key);
@@ -164,6 +192,9 @@
     ctx.resetLiveRoomHealth = function resetLiveRoomHealth() {
       ctx.liveLabyrinthContextActive = false;
       ctx.liveServerClockOffsetMs = null;
+      ctx.liveCombatLastContext = null;
+      ctx.liveCombatTracker?.reset?.();
+      ctx.resetLiveCombatResume();
       ctx.liveCombatHealth.battleId = "";
       ctx.liveCombatHealth.roomKey = "";
       ctx.liveCombatHealth.roomMonsterHrid = "";
@@ -268,6 +299,13 @@
       const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
       const packetBattleId = msg.battleId !== null && msg.battleId !== undefined ? String(msg.battleId) : "";
       const health = ctx.liveCombatHealth;
+      const trackerCtx = {
+        initClientData: ctx.getInitClientData?.() || null,
+        roomKey: ctx.liveCombatLastContext?.roomKey || health.roomKey || "",
+        roomLevel: ctx.liveCombatLastContext?.roomLevel || 0,
+        playerDto: ctx.liveCombatLastContext?.playerDto || null,
+        characterId: ctx.liveCombatLastContext?.characterId ?? null
+      };
       if (msg.type === "new_battle") {
         const serverStartMs = Date.parse(msg.combatStartTime);
         if (packetBattleId) health.lastWsBattleId = packetBattleId;
@@ -283,6 +321,8 @@
           ctx.liveServerClockOffsetMs = now - serverStartMs;
         }
         ctx.resetLiveCombatGate("");
+        ctx.resetLiveCombatResume();
+        ctx.liveCombatTracker?.observePacket?.(msg, now, trackerCtx);
         return;
       }
       if (msg.type === "battle_updated" || msg.type === "battle_consumable_ability_updated") {
@@ -295,6 +335,7 @@
         } else {
           health.lastPacketLocalMs = now;
         }
+        ctx.liveCombatTracker?.observePacket?.(msg, now, trackerCtx);
       }
     };
 
@@ -307,6 +348,7 @@
       ctx.latestLiveRoomEstimate = null;
       ctx.lastLiveRoomProgressOverride = null;
       ctx.resetLiveCombatGate("");
+      ctx.resetLiveCombatResume();
       ctx.resetLiveSkillingRestartLatch?.();
       ctx.clearLiveSkillingPrecomputed?.();
       ctx.syncLiveRoomPanelCard?.(null);
@@ -494,10 +536,16 @@
         null;
       const playerCur = Number(player?.currentHitpoints ?? player?.combatDetails?.currentHitpoints);
       const playerMax = Number(player?.maxHitpoints ?? player?.combatDetails?.maxHitpoints);
+      const playerCurMp = Number(player?.currentManapoints ?? player?.combatDetails?.currentManapoints);
+      const playerMaxMp = Number(player?.maxManapoints ?? player?.combatDetails?.maxManapoints);
       const playerHpRatio =
         Number.isFinite(playerCur) && Number.isFinite(playerMax) && playerMax > 0
           ? ctx.clamp01(playerCur / playerMax)
           : 1;
+      const playerMpRatio =
+        Number.isFinite(playerCurMp) && Number.isFinite(playerMaxMp) && playerMaxMp > 0
+          ? ctx.clamp01(playerCurMp / playerMaxMp)
+          : null;
       return {
         monsterHrid: monsterHrids[0] || "",
         monsterHrids,
@@ -506,7 +554,10 @@
         remainingHpRatio: ctx.clamp01(monsterCur / monsterMax),
         playerCurrentHp: Number.isFinite(playerCur) ? Math.max(0, playerCur) : null,
         playerMaxHp: Number.isFinite(playerMax) ? Math.max(0, playerMax) : null,
-        playerHpRatio
+        playerHpRatio,
+        playerCurrentMp: Number.isFinite(playerCurMp) ? Math.max(0, playerCurMp) : null,
+        playerMaxMp: Number.isFinite(playerMaxMp) ? Math.max(0, playerMaxMp) : null,
+        playerMpRatio
       };
     };
 
@@ -526,7 +577,7 @@
       );
     }
 
-    let cachedLiveUserTrials = { owner: "", rev: -1, value: 250, at: 0 };
+    let cachedLiveUserTrials = { owner: "", rev: -1, value: 400, at: 0 };
     function getCachedLiveCombatTrials() {
       const owner = ctx.storageIdentity?.() || "";
       const rev = ctx.combatSimTrialsRevision || 0;
@@ -538,14 +589,15 @@
       ) {
         return cachedLiveUserTrials.value;
       }
-      const value = Math.max(1, Math.floor(ctx.finiteNumber(ctx.loadCombatSimTrialsSetting?.(), 250)));
+      const defaultTrials = Math.max(400, Math.floor(ctx.finiteNumber(ctx.DEFAULT_COMBAT_SIM_TRIALS, 400)));
+      const value = Math.max(1, Math.floor(ctx.finiteNumber(ctx.loadCombatSimTrialsSetting?.(), defaultTrials)));
       cachedLiveUserTrials = { owner, rev, value, at: now };
       return value;
     }
 
     ctx.resolveLiveCombatBaseline = function resolveLiveCombatBaseline(state, room, roomKey) {
       if (!state || !room || room.roomType !== ctx.LABYRINTH_COMBAT_ROOM_TYPE || !room.monsterHrid) {
-        return { stats: null, loading: false };
+        return { stats: null, loading: false, profile: null };
       }
       const roomLevel = Math.max(1, Math.floor(ctx.finiteNumber(room.recommendedLevel, 0)));
       const minPriorTrials = root.MwiLabyrinthLiveCombat?.MIN_PRIOR_TRIALS || 200;
@@ -569,7 +621,7 @@
         if (profile && typeof ctx.lookupCombatLevelSync === "function") {
           const curveStats = ctx.lookupCombatLevelSync(profile, roomLevel, lookupMinTrials);
           if (isValidLiveCombatBaselineStats(curveStats)) {
-            return { stats: curveStats, loading: false, source: "curve" };
+            return { stats: curveStats, loading: false, source: "curve", profile };
           }
         }
       }
@@ -578,7 +630,7 @@
       const savedBaseline = saved?.combatPreview?.liveCombatBaseline;
       const savedMonster = String(saved?.combatPreview?.monsterHrid || "");
       if (isValidLiveCombatBaselineStats(savedBaseline) && (!savedMonster || savedMonster === room.monsterHrid)) {
-        return { stats: savedBaseline, loading: false, source: "saved" };
+        return { stats: savedBaseline, loading: false, source: "saved", profile };
       }
 
       // Never fabricate trials, spent time, or variance from summary/estimate fallbacks.
@@ -586,7 +638,8 @@
         const pendingKey = `${profile.profileHash}|${roomLevel}`;
         if (!ctx.liveCombatPendingEnsureKeys.has(pendingKey)) {
           ctx.liveCombatPendingEnsureKeys.add(pendingKey);
-          const targetTrials = Math.max(minPriorTrials, Math.min(250, userTrials));
+          const defaultTarget = Math.max(400, Math.floor(ctx.finiteNumber(ctx.DEFAULT_COMBAT_SIM_TRIALS, 400)));
+          const targetTrials = Math.max(minPriorTrials, defaultTarget, userTrials);
           void ctx
             .ensureCombatLevelStats(profile, roomLevel, { targetTrials, priority: 1 })
             .then(() => {
@@ -601,10 +654,125 @@
               ctx.liveCombatPendingEnsureKeys.delete(pendingKey);
             });
         }
-        return { stats: null, loading: true };
+        return { stats: null, loading: true, profile };
       }
 
-      return { stats: null, loading: false };
+      return { stats: null, loading: false, profile };
+    };
+
+    function buildLiveResumeRequestKey(req) {
+      const s = req.resumeState || {};
+      const p = s.player || {};
+      const m = s.monster || {};
+      return JSON.stringify([
+        req.battleId,
+        req.roomKey,
+        req.monsterHrid,
+        req.roomLevel,
+        req.profileHash,
+        Math.floor((s.elapsedSeconds || 0) * 2),
+        Math.round(m.currentHp ?? -1),
+        Math.round(p.currentHp ?? -1),
+        Math.round(p.currentMp ?? -1),
+        p.action?.kind || "",
+        p.action?.abilityHrid || "",
+        m.action?.kind || "",
+        m.action?.abilityHrid || "",
+        p.stunRemainingSeconds > 0 ? 1 : 0,
+        p.blindRemainingSeconds > 0 ? 1 : 0,
+        p.silenceRemainingSeconds > 0 ? 1 : 0,
+        m.stunRemainingSeconds > 0 ? 1 : 0,
+        (p.buffs || []).length,
+        (m.buffs || []).length,
+        (s.dots || []).length
+      ]);
+    }
+
+    function executeLiveCombatResumeRequest(req) {
+      const state = ctx.liveCombatResume;
+      if (!state || ctx.destroyed || typeof ctx.simulateLiveCombatResumeWithWorker !== "function") return;
+      const runSeq = ++state.seq;
+      state.inFlight = true;
+      state.lastSolvedKey = req.key;
+      state.lastSolvedAtMs = Date.now();
+      void ctx
+        .simulateLiveCombatResumeWithWorker({
+          playerDto: req.playerDto,
+          monsterHrid: req.monsterHrid,
+          mazeDifficulty: req.roomLevel,
+          mazeCrateItemHrids: req.mazeCrateItemHrids,
+          trials: ctx.LIVE_COMBAT_RESUME_TRIALS || 4000,
+          seed: ctx.DEFAULT_COMBAT_SIM_SEED ?? 88421001,
+          priority: 0,
+          resumeState: req.resumeState
+        })
+        .then((stats) => {
+          if (ctx.destroyed || state.seq !== runSeq) return;
+          state.result = {
+            seq: runSeq,
+            battleId: req.battleId,
+            roomKey: req.roomKey,
+            monsterHrid: req.monsterHrid,
+            roomLevel: req.roomLevel,
+            profileHash: req.profileHash,
+            solvedAtMs: Date.now(),
+            trackingCompleteness: req.resumeState?.trackingCompleteness || "partial",
+            stats
+          };
+          ctx.lastLiveActionRateToken = "";
+          ctx.refreshLiveActionRateDisplay(ctx.getGameState?.());
+        })
+        .catch(() => {
+          // Keep live combat UI resilient on worker cancellation or transient error.
+        })
+        .finally(() => {
+          state.inFlight = false;
+          if (!ctx.destroyed && state.pendingRequest) {
+            const next = state.pendingRequest;
+            state.pendingRequest = null;
+            if (next.key !== state.lastSolvedKey || Date.now() - state.lastSolvedAtMs >= 900) {
+              executeLiveCombatResumeRequest(next);
+            }
+          }
+        });
+    }
+
+    ctx.scheduleLiveCombatResumeSolve = function scheduleLiveCombatResumeSolve(req, nowMs = Date.now()) {
+      const state = ctx.liveCombatResume;
+      if (!state || ctx.destroyed || typeof ctx.simulateLiveCombatResumeWithWorker !== "function") return;
+      const key = buildLiveResumeRequestKey(req);
+      const fullReq = { ...req, key };
+      if (state.inFlight) {
+        state.pendingRequest = fullReq;
+        return;
+      }
+      if (key === state.lastSolvedKey && nowMs - state.lastSolvedAtMs < 900) {
+        return;
+      }
+      const hasExistingForBattle = Boolean(
+        state.result &&
+        state.result.battleId === req.battleId &&
+        state.result.roomKey === req.roomKey &&
+        state.result.monsterHrid === req.monsterHrid
+      );
+      if (!hasExistingForBattle) {
+        if (state.debounceTimerId) {
+          ctx.clearTimeout(state.debounceTimerId);
+          state.debounceTimerId = 0;
+        }
+        executeLiveCombatResumeRequest(fullReq);
+        return;
+      }
+      state.pendingRequest = fullReq;
+      if (state.debounceTimerId) return;
+      const delay = Math.max(0, Math.floor(ctx.finiteNumber(ctx.LIVE_COMBAT_RESUME_DEBOUNCE_MS, 120)));
+      state.debounceTimerId = ctx.setTimeout(() => {
+        state.debounceTimerId = 0;
+        if (ctx.destroyed || state.inFlight || !state.pendingRequest) return;
+        const next = state.pendingRequest;
+        state.pendingRequest = null;
+        executeLiveCombatResumeRequest(next);
+      }, delay);
     };
 
     ctx.computeLabyrinthLiveCombatEstimate = function computeLabyrinthLiveCombatEstimate(state) {
@@ -658,6 +826,7 @@
         health.lastPacketLocalMs = nowMs;
         health.lastHpKey = hpKey;
         ctx.resetLiveCombatGate(gateKey);
+        ctx.resetLiveCombatResume();
       } else {
         if (stateBattleId && !health.battleId) {
           health.battleId = stateBattleId;
@@ -705,6 +874,7 @@
         isDryad,
         remainingHpRatio: hp.remainingHpRatio,
         playerHpRatio: hp.playerHpRatio,
+        playerMpRatio: hp.playerMpRatio,
         monsterCurrentHp: hp.monsterCurrentHp,
         monsterMaxHp: hp.monsterMaxHp,
         elapsedSeconds,
@@ -748,6 +918,26 @@
       }
 
       const baseline = ctx.resolveLiveCombatBaseline(state, room, roomKey);
+      const initClientData = ctx.getInitClientData?.() || null;
+      const profile = baseline.profile || null;
+      if (profile?.playerDto) {
+        ctx.liveCombatLastContext = {
+          roomKey,
+          roomLevel,
+          playerDto: profile.playerDto,
+          characterId: state?.character?.id ?? null
+        };
+      }
+      if (ctx.liveCombatTracker) {
+        ctx.liveCombatTracker.syncFromGameState(state, nowMs, {
+          initClientData,
+          roomKey,
+          roomLevel,
+          monsterHrid: roomMonsterHrid,
+          playerDto: profile?.playerDto || null
+        });
+      }
+
       if (!baseline.stats || !liveCombatMod) {
         return {
           ...commonFields,
@@ -782,7 +972,113 @@
         };
       }
 
+      const resumeSnapshot = ctx.liveCombatTracker?.buildResumeSnapshot?.(nowMs, { elapsedSeconds }) || null;
+      if (
+        !isStale &&
+        profile?.playerDto &&
+        resumeSnapshot &&
+        hp.remainingHpRatio > 0 &&
+        hp.playerHpRatio > 0 &&
+        typeof ctx.simulateLiveCombatResumeWithWorker === "function"
+      ) {
+        ctx.scheduleLiveCombatResumeSolve(
+          {
+            battleId: effectiveBattleId,
+            roomKey,
+            monsterHrid: roomMonsterHrid,
+            roomLevel: Math.max(1, roomLevel || 1),
+            profileHash: profile.profileHash || "",
+            playerDto: profile.playerDto,
+            mazeCrateItemHrids: profile.mazeCrateItemHrids || [],
+            resumeState: resumeSnapshot
+          },
+          nowMs
+        );
+      }
+
+      const cachedResume = ctx.liveCombatResume?.result || null;
+      const resumeValid = Boolean(
+        cachedResume &&
+        cachedResume.battleId === effectiveBattleId &&
+        cachedResume.roomKey === roomKey &&
+        cachedResume.monsterHrid === roomMonsterHrid &&
+        cachedResume.roomLevel === Math.max(1, roomLevel || 1) &&
+        (!profile?.profileHash || !cachedResume.profileHash || cachedResume.profileHash === profile.profileHash) &&
+        nowMs - cachedResume.solvedAtMs <= (ctx.LIVE_COMBAT_RESUME_MAX_AGE_MS || 3500)
+      );
+
       const effectiveTiming = ctx.getEffectiveRestartTiming?.();
+      if (resumeValid && typeof liveCombatMod.evaluateResumedCombatState === "function") {
+        const rawResumed = liveCombatMod.evaluateResumedCombatState(baseline.stats, cachedResume.stats, {
+          duration: ctx.ROOM_DURATION_SECONDS,
+          restart: effectiveTiming?.restart,
+          retry: effectiveTiming?.retry,
+          remainingHpRatio: hp.remainingHpRatio,
+          remainingSeconds,
+          elapsedSeconds,
+          playerHpRatio: hp.playerHpRatio,
+          monsterHrid: roomMonsterHrid,
+          trackingCompleteness: cachedResume.trackingCompleteness
+        });
+        if (rawResumed) {
+          if (isStale || !ctx.restartAdviceEnabled || !effectiveTiming) {
+            if (isStale || !ctx.restartAdviceEnabled) ctx.resetLiveCombatGate(gateKey);
+            return {
+              ...commonFields,
+              loading: false,
+              engineMode: "wasm-resume",
+              resumeTrials: rawResumed.resumeTrials,
+              trackingCompleteness: rawResumed.trackingCompleteness,
+              deathRate: rawResumed.deathRate,
+              timeoutRate: rawResumed.timeoutRate,
+              dataHealth: isStale ? "stale" : "fresh",
+              confidenceLevel: rawResumed.confidenceLevel,
+              trials: rawResumed.trials,
+              lowConfidence: rawResumed.lowConfidence,
+              dominantFailure: rawResumed.dominantFailure,
+              clearChance: rawResumed.liveChance,
+              freshChance: rawResumed.freshChance,
+              baselineSource: baseline.source,
+              restart: null,
+              restartUnavailable: isStale
+                ? `战斗数据已停更 ${Math.floor(staleSeconds)} 秒（>3 秒），已撤下建议`
+                : !ctx.restartAdviceEnabled
+                  ? "已关闭实时重开建议，仅显示实时胜率"
+                  : "正在等待游戏移动耗时，暂不建议撤离重开"
+            };
+          }
+
+          const evaluation = liveCombatMod.applyRestartGate(health.gate, rawResumed, nowMs, gateKey);
+          let restartUnavailable = "";
+          if (evaluation.decision === "unavailable") {
+            restartUnavailable = "开局胜率过低（Wilson 上限 <1%），撤离重开无益";
+          } else if (evaluation.decision === "ended") {
+            restartUnavailable = "角色已阵亡，等待本场结算";
+          } else if (evaluation.suppressedReason === "low_confidence") {
+            restartUnavailable = `先验样本仅 ${evaluation.trials} 场（<${liveCombatMod.MIN_PRIOR_TRIALS} 场），低置信，仅显示胜率`;
+          }
+          return {
+            ...commonFields,
+            loading: false,
+            engineMode: "wasm-resume",
+            resumeTrials: evaluation.resumeTrials,
+            trackingCompleteness: evaluation.trackingCompleteness,
+            deathRate: evaluation.deathRate,
+            timeoutRate: evaluation.timeoutRate,
+            dataHealth: "fresh",
+            confidenceLevel: evaluation.confidenceLevel,
+            trials: evaluation.trials,
+            lowConfidence: evaluation.lowConfidence,
+            dominantFailure: evaluation.dominantFailure,
+            clearChance: evaluation.liveChance,
+            freshChance: evaluation.freshChance,
+            baselineSource: baseline.source,
+            restart: evaluation,
+            restartUnavailable
+          };
+        }
+      }
+
       if (isStale || !ctx.restartAdviceEnabled || !effectiveTiming) {
         if (isStale || !ctx.restartAdviceEnabled) ctx.resetLiveCombatGate(gateKey);
         const calibrated = liveCombatMod.calibrateFromStats(baseline.stats, ctx.ROOM_DURATION_SECONDS);
@@ -803,6 +1099,7 @@
         return {
           ...commonFields,
           loading: false,
+          engineMode: "analytic-fallback",
           dataHealth: isStale ? "stale" : "fresh",
           confidenceLevel: calibrated.lowConfidence || isDeathDominated || isDryad ? "low" : "normal",
           trials: calibrated.stats.trials,
@@ -852,6 +1149,7 @@
       return {
         ...commonFields,
         loading: false,
+        engineMode: "analytic-fallback",
         dataHealth: "fresh",
         confidenceLevel: evaluation.confidenceLevel,
         trials: evaluation.trials,
@@ -885,6 +1183,8 @@
         Math.round(hp.monsterCurrentHp),
         Math.round(hp.monsterMaxHp),
         hp.playerCurrentHp !== null ? Math.round(hp.playerCurrentHp) : Math.round(hp.playerHpRatio * 100),
+        hp.playerCurrentMp !== null ? Math.round(hp.playerCurrentMp) : -1,
+        ctx.liveCombatResume?.result?.seq || 0,
         Math.floor(nowMs / 1000),
         Math.floor(staleMs / 1000),
         staleMs > ctx.LIVE_COMBAT_STALE_MS ? 1 : 0,

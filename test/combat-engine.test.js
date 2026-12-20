@@ -1019,3 +1019,550 @@ test("前缀分片(250+150)与单次400场在统一基准种子88421001下逐项
     ctx.resetCombatSimulatorWorker();
   }
 });
+
+test("t=0 中途续算入口与原 WASM 20 组黄金用例逐场逐项 0 差异", async () => {
+  const { ctx } = fixture();
+  try {
+    for (const row of reference.cases) {
+      const base = await ctx.simulateCombatRoomWithWorker(row.params);
+      const resumed = await ctx.simulateLiveCombatResumeWithWorker({
+        ...row.params,
+        resumeState: { elapsedSeconds: 0, player: {}, monster: {}, dots: [] }
+      });
+      assert.equal(resumed.completedTrials, row.params.trials, row.params.monsterHrid);
+      assert.equal(resumed.successes, row.expected.successes, `${row.params.monsterHrid}: successes`);
+      assert.equal(resumed.failedByDeath, row.expected.failedByDeath, `${row.params.monsterHrid}: death`);
+      assert.equal(resumed.failedByTimeout, row.expected.failedByTimeout, `${row.params.monsterHrid}: timeout`);
+      assert.equal(resumed.totalSpentSeconds, row.expected.totalSpentSeconds, `${row.params.monsterHrid}: spent`);
+      assert.equal(resumed.minElapsedSeconds, base.minElapsedSeconds, `${row.params.monsterHrid}: min`);
+      assert.equal(resumed.maxElapsedSeconds, base.maxElapsedSeconds, `${row.params.monsterHrid}: max`);
+      assert.equal(resumed.durationM2SecondsSquared, base.durationM2SecondsSquared, `${row.params.monsterHrid}: m2`);
+      assert.equal(
+        resumed.durationSuccessComomentSeconds,
+        base.durationSuccessComomentSeconds,
+        `${row.params.monsterHrid}: comoment`
+      );
+    }
+  } finally {
+    ctx.resetCombatSimulatorWorker();
+  }
+});
+
+test("真实 WASM 中局续算覆盖低血濒死、死亡主导房、空蓝 OOM、树精回血、Buff/光环重施、技能冷却、DoT、CC、读条进度与 CRN 稳定性", async () => {
+  const { ctx } = fixture();
+  const basePlayer = structuredClone(reference.cases[0].params.playerDto);
+  basePlayer.rangedLevel = 120;
+  basePlayer.attackLevel = 120;
+  basePlayer.defenseLevel = 120;
+  basePlayer.equipment["/equipment_types/two_hand"] = { hrid: "/items/redwood_bow", enhancementLevel: 10 };
+  basePlayer.equipment["/equipment_types/legs"] = { hrid: "/items/umbral_chaps", enhancementLevel: 10 };
+  const runResume = (monsterHrid, mazeDifficulty, playerDto, resumeState, trials = 400, seed = 88421001) =>
+    ctx.simulateLiveCombatResumeWithWorker({
+      playerDto,
+      monsterHrid,
+      mazeDifficulty,
+      mazeCrateItemHrids: [],
+      trials,
+      seed,
+      resumeState
+    });
+
+  try {
+    // 1) 低血量 / 濒死 vs 满血（死亡主导房玩家血量敏感度）
+    const nearDead = await runResume("/monsters/shadow_archer", 40, basePlayer, {
+      elapsedSeconds: 30,
+      player: { currentHp: 30 },
+      monster: { currentHp: 220 }
+    });
+    const healthy = await runResume("/monsters/shadow_archer", 40, basePlayer, {
+      elapsedSeconds: 30,
+      player: { currentHp: 1100 },
+      monster: { currentHp: 220 }
+    });
+    assert.ok(
+      nearDead.deathRate > healthy.deathRate + 0.3,
+      `nearDead=${nearDead.deathRate}, healthy=${healthy.deathRate}`
+    );
+    assert.ok(
+      nearDead.clearChance < healthy.clearChance - 0.3,
+      `nearDead=${nearDead.clearChance}, healthy=${healthy.clearChance}`
+    );
+
+    // 2) 空蓝 OOM vs 满蓝（耗蓝技能输出掉速）
+    const casterPlayer = structuredClone(basePlayer);
+    casterPlayer.abilities = [
+      { hrid: "/abilities/quick_shot", level: 60, triggers: [] },
+      { hrid: "/abilities/penetrating_shot", level: 60, triggers: [] },
+      { hrid: "/abilities/rain_of_arrows", level: 60, triggers: [] },
+      null,
+      null
+    ];
+    const oomRes = await runResume("/monsters/shadow_archer", 15, casterPlayer, {
+      elapsedSeconds: 60,
+      player: { currentHp: 1100, currentMp: 0 },
+      monster: { currentHp: 2200 }
+    });
+    const fullMpRes = await runResume("/monsters/shadow_archer", 15, casterPlayer, {
+      elapsedSeconds: 60,
+      player: { currentHp: 1100, currentMp: 1100 },
+      monster: { currentHp: 2200 }
+    });
+    assert.ok(
+      oomRes.clearChance < fullMpRes.clearChance ||
+        oomRes.meanRemainingSpentSeconds > fullMpRes.meanRemainingSpentSeconds + 0.5,
+      `oom=(${oomRes.clearChance},${oomRes.meanRemainingSpentSeconds}) vs fullMp=(${fullMpRes.clearChance},${fullMpRes.meanRemainingSpentSeconds})`
+    );
+
+    // 3) 树精 life_drain 读条/冷却就绪回血 vs 冷却锁定（纯回血拖入超时，玩家不阵亡）
+    const dryadOtherCds = [
+      { abilityHrid: "/abilities/guardian_aura", remainingSeconds: 120 },
+      { abilityHrid: "/abilities/toxic_pollen", remainingSeconds: 120 },
+      { abilityHrid: "/abilities/natures_veil", remainingSeconds: 120 },
+      { abilityHrid: "/abilities/entangle", remainingSeconds: 120 }
+    ];
+    const dryadTarget = structuredClone(casterPlayer);
+    dryadTarget.defenseLevel = 10;
+    delete dryadTarget.equipment["/equipment_types/legs"];
+    const dryadReady = await runResume("/monsters/dryad", 120, dryadTarget, {
+      elapsedSeconds: 115,
+      player: { currentHp: 1100, currentMp: 800, action: { kind: "autoAttack", remainingSeconds: 2.0 } },
+      monster: {
+        currentHp: 50,
+        currentMp: 1000,
+        action: { kind: "abilityCast", abilityHrid: "/abilities/life_drain", remainingSeconds: 0.2 },
+        abilityCooldowns: [...dryadOtherCds, { abilityHrid: "/abilities/life_drain", remainingSeconds: 0 }]
+      }
+    });
+    const dryadLocked = await runResume("/monsters/dryad", 120, dryadTarget, {
+      elapsedSeconds: 115,
+      player: { currentHp: 1100, currentMp: 800, action: { kind: "autoAttack", remainingSeconds: 2.0 } },
+      monster: {
+        currentHp: 50,
+        currentMp: 1000,
+        action: { kind: "autoAttack", remainingSeconds: 10.0 },
+        abilityCooldowns: [...dryadOtherCds, { abilityHrid: "/abilities/life_drain", remainingSeconds: 120 }]
+      }
+    });
+    assert.ok(
+      dryadReady.clearChance < dryadLocked.clearChance - 0.05,
+      `dryadReady=(${dryadReady.clearChance},${dryadReady.deathRate},${dryadReady.timeoutRate}) vs locked=(${dryadLocked.clearChance},${dryadLocked.deathRate},${dryadLocked.timeoutRate})`
+    );
+
+    // 4) 独眼巨人 Toughness + 光环 Guardian Aura 注入重施不报 policy 错误；影弓 Elusiveness 降胜率
+    const cyclopsTough = await runResume("/monsters/cyclops", 10, casterPlayer, {
+      elapsedSeconds: 50,
+      player: { currentHp: 1100, currentMp: 1000 },
+      monster: {
+        currentHp: 2500,
+        abilityCooldowns: [
+          { abilityHrid: "/abilities/toughness", remainingSeconds: 30 },
+          { abilityHrid: "/abilities/guardian_aura", remainingSeconds: 1 }
+        ],
+        buffs: [
+          {
+            uniqueHrid: "/buff_uniques/toughness_armor",
+            typeHrid: "/buff_types/armor",
+            ratioBoost: 0.4,
+            flatBoost: 150,
+            remainingSeconds: 20
+          },
+          {
+            uniqueHrid: "/buff_uniques/guardian_aura_armor",
+            typeHrid: "/buff_types/armor",
+            ratioBoost: 0,
+            flatBoost: 15,
+            remainingSeconds: 5
+          }
+        ]
+      }
+    });
+    const cyclopsPlain = await runResume("/monsters/cyclops", 10, casterPlayer, {
+      elapsedSeconds: 50,
+      player: { currentHp: 1100, currentMp: 1000 },
+      monster: {
+        currentHp: 2500,
+        abilityCooldowns: [
+          { abilityHrid: "/abilities/toughness", remainingSeconds: 30 },
+          { abilityHrid: "/abilities/guardian_aura", remainingSeconds: 1 }
+        ],
+        buffs: []
+      }
+    });
+    assert.ok(
+      cyclopsTough.meanRemainingSpentSeconds > cyclopsPlain.meanRemainingSpentSeconds + 0.5 ||
+        cyclopsTough.clearChance < cyclopsPlain.clearChance,
+      `tough=(${cyclopsTough.clearChance},${cyclopsTough.meanRemainingSpentSeconds}) vs plain=(${cyclopsPlain.clearChance},${cyclopsPlain.meanRemainingSpentSeconds})`
+    );
+
+    const archerElusive = await runResume("/monsters/shadow_archer", 10, basePlayer, {
+      elapsedSeconds: 60,
+      player: { currentHp: 1100 },
+      monster: {
+        currentHp: 1800,
+        abilityCooldowns: [{ abilityHrid: "/abilities/elusiveness", remainingSeconds: 30 }],
+        buffs: [
+          {
+            uniqueHrid: "/buff_uniques/elusiveness",
+            typeHrid: "/buff_types/evasion",
+            ratioBoost: 0.8,
+            flatBoost: 0,
+            remainingSeconds: 20
+          }
+        ]
+      }
+    });
+    const archerPlain = await runResume("/monsters/shadow_archer", 10, basePlayer, {
+      elapsedSeconds: 60,
+      player: { currentHp: 1100 },
+      monster: {
+        currentHp: 1800,
+        abilityCooldowns: [{ abilityHrid: "/abilities/elusiveness", remainingSeconds: 30 }],
+        buffs: []
+      }
+    });
+    assert.ok(
+      archerElusive.clearChance < archerPlain.clearChance ||
+        archerElusive.meanRemainingSpentSeconds > archerPlain.meanRemainingSpentSeconds + 0.5
+    );
+
+    // 5) 玩家爆发技能冷却就绪 vs 长冷却
+    const cdReady = await runResume("/monsters/shadow_archer", 10, casterPlayer, {
+      elapsedSeconds: 85,
+      player: {
+        currentHp: 1100,
+        currentMp: 1000,
+        abilityCooldowns: [
+          { abilityHrid: "/abilities/quick_shot", remainingSeconds: 0 },
+          { abilityHrid: "/abilities/penetrating_shot", remainingSeconds: 0 },
+          { abilityHrid: "/abilities/rain_of_arrows", remainingSeconds: 0 }
+        ]
+      },
+      monster: { currentHp: 1500 }
+    });
+    const cdLocked = await runResume("/monsters/shadow_archer", 10, casterPlayer, {
+      elapsedSeconds: 85,
+      player: {
+        currentHp: 1100,
+        currentMp: 1000,
+        abilityCooldowns: [
+          { abilityHrid: "/abilities/quick_shot", remainingSeconds: 120 },
+          { abilityHrid: "/abilities/penetrating_shot", remainingSeconds: 120 },
+          { abilityHrid: "/abilities/rain_of_arrows", remainingSeconds: 120 }
+        ]
+      },
+      monster: { currentHp: 1500 }
+    });
+    assert.ok(
+      cdReady.clearChance > cdLocked.clearChance ||
+        cdReady.meanRemainingSpentSeconds < cdLocked.meanRemainingSpentSeconds - 0.5
+    );
+
+    // 6) 激活 DoT 斩杀低血怪物（玩家被眩晕 60s 无法出手，仅靠 DoT 完成击杀）
+    const withDot = await runResume(
+      "/monsters/shadow_archer",
+      1,
+      basePlayer,
+      {
+        elapsedSeconds: 90,
+        player: { currentHp: 1100, stunRemainingSeconds: 60 },
+        monster: { currentHp: 100 },
+        dots: [
+          {
+            sourceIsPlayer: true,
+            targetIsPlayer: false,
+            nextTickRemainingSeconds: 0.5,
+            totalDamage: 1200,
+            totalTicks: 3,
+            currentTick: 1,
+            combatStyleHrid: "/combat_styles/ranged"
+          }
+        ]
+      },
+      20
+    );
+    const noDot = await runResume(
+      "/monsters/shadow_archer",
+      1,
+      basePlayer,
+      {
+        elapsedSeconds: 90,
+        player: { currentHp: 1100, stunRemainingSeconds: 60 },
+        monster: { currentHp: 100 },
+        dots: []
+      },
+      20
+    );
+    assert.equal(withDot.clearChance, 1);
+    assert.equal(noDot.clearChance, 0);
+
+    // 7) 眩晕 / 致盲 / 沉默均降低输出
+    const ccBase = await runResume("/monsters/shadow_archer", 10, casterPlayer, {
+      elapsedSeconds: 80,
+      player: { currentHp: 1100, currentMp: 1000 },
+      monster: { currentHp: 1600 }
+    });
+    const ccStun = await runResume("/monsters/shadow_archer", 10, casterPlayer, {
+      elapsedSeconds: 80,
+      player: { currentHp: 1100, currentMp: 1000, stunRemainingSeconds: 20 },
+      monster: { currentHp: 1600 }
+    });
+    const ccSilence = await runResume("/monsters/shadow_archer", 10, casterPlayer, {
+      elapsedSeconds: 80,
+      player: { currentHp: 1100, currentMp: 1000, silenceRemainingSeconds: 30 },
+      monster: { currentHp: 1600 }
+    });
+    const ccBlindPlain = await runResume("/monsters/shadow_archer", 1, basePlayer, {
+      elapsedSeconds: 90,
+      player: { currentHp: 1100 },
+      monster: { currentHp: 1000 }
+    });
+    const ccBlinded = await runResume("/monsters/shadow_archer", 1, basePlayer, {
+      elapsedSeconds: 90,
+      player: { currentHp: 1100, blindRemainingSeconds: 25 },
+      monster: { currentHp: 1000 }
+    });
+    assert.ok(
+      ccStun.clearChance < ccBase.clearChance - 0.1 ||
+        ccStun.meanRemainingSpentSeconds > ccBase.meanRemainingSpentSeconds + 3
+    );
+    assert.ok(
+      ccSilence.clearChance < ccBase.clearChance ||
+        ccSilence.meanRemainingSpentSeconds > ccBase.meanRemainingSpentSeconds + 0.5
+    );
+    assert.ok(
+      ccBlinded.clearChance < ccBlindPlain.clearChance - 0.1 ||
+        ccBlinded.meanRemainingSpentSeconds > ccBlindPlain.meanRemainingSpentSeconds + 3
+    );
+
+    // 8) 当前读条 / 普攻进度（剩 2s 时，0.2s 立即完成出手 vs 5s 来不及出手）
+    const fastAuto = await runResume(
+      "/monsters/shadow_archer",
+      1,
+      basePlayer,
+      {
+        elapsedSeconds: 118,
+        player: { currentHp: 1100, action: { kind: "autoAttack", remainingSeconds: 0.2 } },
+        monster: { currentHp: 20 }
+      },
+      200
+    );
+    const slowAuto = await runResume(
+      "/monsters/shadow_archer",
+      1,
+      basePlayer,
+      {
+        elapsedSeconds: 118,
+        player: { currentHp: 1100, action: { kind: "autoAttack", remainingSeconds: 5.0 } },
+        monster: { currentHp: 20 }
+      },
+      200
+    );
+    assert.ok(
+      fastAuto.clearChance > 0.3 && slowAuto.clearChance === 0,
+      `fastAuto=${fastAuto.clearChance}, slowAuto=${slowAuto.clearChance}`
+    );
+
+    const fastCast = await runResume(
+      "/monsters/shadow_archer",
+      1,
+      casterPlayer,
+      {
+        elapsedSeconds: 118,
+        player: {
+          currentHp: 1100,
+          currentMp: 1000,
+          action: { kind: "abilityCast", abilityHrid: "/abilities/penetrating_shot", remainingSeconds: 0.2 }
+        },
+        monster: { currentHp: 50 }
+      },
+      200
+    );
+    assert.ok(fastCast.clearChance > 0.5, `fastCast=${fastCast.clearChance}`);
+
+    // 9) CRN 固定前缀种子重复运行完全确定
+    const crnA = await runResume(
+      "/monsters/shadow_archer",
+      10,
+      casterPlayer,
+      {
+        elapsedSeconds: 45,
+        player: { currentHp: 900, currentMp: 450 },
+        monster: { currentHp: 2400 }
+      },
+      1000,
+      88421001
+    );
+    const crnB = await runResume(
+      "/monsters/shadow_archer",
+      10,
+      casterPlayer,
+      {
+        elapsedSeconds: 45,
+        player: { currentHp: 900, currentMp: 450 },
+        monster: { currentHp: 2400 }
+      },
+      1000,
+      88421001
+    );
+    assert.deepEqual(crnA, crnB);
+  } finally {
+    ctx.resetCombatSimulatorWorker();
+  }
+});
+
+test("真实 WASM 中局续算严格执行 120.000s 临界截止与同归于尽判定", async () => {
+  const { packed } = fixture();
+  const wasmBytes = zlib.gunzipSync(packed("MWISIM_WASM_GZ_BASE64"));
+  const workerSrc = zlib.gunzipSync(packed("MWISIM_WORKER_GZ_BASE64")).toString();
+  const embedded = JSON.parse(zlib.gunzipSync(packed("MWISIM_DATA_GZ_BASE64")));
+
+  let resolveMsg;
+  const self = {
+    postMessage(m) {
+      if (m.type === "ready" || m.type === "resumeResult" || m.type === "error") resolveMsg?.(m);
+    }
+  };
+  vm.runInNewContext(workerSrc, {
+    self,
+    WebAssembly,
+    TextEncoder,
+    TextDecoder,
+    structuredClone,
+    crypto: webcrypto,
+    performance
+  });
+  const call = (msg) =>
+    new Promise((resolve) => {
+      resolveMsg = resolve;
+      self.onmessage({ data: msg });
+    });
+
+  const dummyMonster = {
+    hrid: "/monsters/cyclops",
+    enrageTime: 600e9,
+    abilities: [],
+    combatDetails: {
+      staminaLevel: 0,
+      intelligenceLevel: 0,
+      attackLevel: 0,
+      meleeLevel: 0,
+      defenseLevel: 0,
+      rangedLevel: 0,
+      magicLevel: 0,
+      attackInterval: 500e9,
+      combatStats: {
+        combatStyleHrids: ["/combat_styles/stab"],
+        damageType: "/damage_types/physical",
+        attackInterval: 500e9,
+        autoAttackDamage: -1,
+        stabAccuracy: 1e12,
+        armor: 0,
+        waterResistance: 0,
+        natureResistance: 0,
+        fireResistance: 0
+      }
+    }
+  };
+  const dummyWeapon = {
+    hrid: "/items/_test_resume_deadline_weapon",
+    equipmentDetail: {
+      type: "/equipment_types/two_hand",
+      combatStats: {
+        combatStyleHrids: ["/combat_styles/stab"],
+        damageType: "/damage_types/physical",
+        primaryTraining: "/skills/melee",
+        attackInterval: 10e9,
+        autoAttackDamage: 1e8,
+        stabAccuracy: 1e12
+      },
+      combatEnhancementBonuses: {}
+    }
+  };
+  const initRes = await call({
+    type: "init",
+    id: 1,
+    wasm: wasmBytes.buffer.slice(wasmBytes.byteOffset, wasmBytes.byteOffset + wasmBytes.byteLength),
+    gameData: {
+      itemDetailMap: { [dummyWeapon.hrid]: dummyWeapon },
+      combatMonsterDetailMap: { "/monsters/cyclops": dummyMonster }
+    },
+    originalMaps: embedded.originalMaps
+  });
+  assert.equal(initRes.type, "ready");
+  assert.equal(initRes.capabilities.resume, true);
+
+  const baseReq = {
+    monsterHrid: "/monsters/cyclops",
+    mazeDifficulty: 100,
+    trials: 3,
+    seed: 7,
+    mazeCrateItemHrids: [],
+    playerDto: {
+      hrid: "player1",
+      staminaLevel: 0,
+      intelligenceLevel: 0,
+      attackLevel: 0,
+      meleeLevel: 0,
+      defenseLevel: 0,
+      rangedLevel: 0,
+      magicLevel: 0,
+      equipment: { "/equipment_types/two_hand": { hrid: dummyWeapon.hrid, enhancementLevel: 0 } },
+      abilities: [],
+      houseRooms: {},
+      guildBuffs: {},
+      achievements: {},
+      labyrinthUpgrades: {}
+    }
+  };
+
+  // Exactly at 120.000s (119.5 + 0.5) -> inclusive deadline win!
+  const atDeadline = await call({
+    type: "runResume",
+    id: 2,
+    params: {
+      ...baseReq,
+      resumeState: {
+        elapsedSeconds: 119.5,
+        player: { action: { kind: "autoAttack", remainingSeconds: 0.5 } },
+        monster: { action: { kind: "autoAttack", remainingSeconds: 50 } }
+      }
+    }
+  });
+  assert.equal(atDeadline.type, "resumeResult");
+  assert.equal(atDeadline.result.successes, 3);
+  assert.equal(atDeadline.result.failedByTimeout, 0);
+
+  // Past 120.000s (119.5 + 0.500001) -> timeout!
+  const pastDeadline = await call({
+    type: "runResume",
+    id: 3,
+    params: {
+      ...baseReq,
+      resumeState: {
+        elapsedSeconds: 119.5,
+        player: { action: { kind: "autoAttack", remainingSeconds: 0.500001 } },
+        monster: { action: { kind: "autoAttack", remainingSeconds: 50 } }
+      }
+    }
+  });
+  assert.equal(pastDeadline.type, "resumeResult");
+  assert.equal(pastDeadline.result.successes, 0);
+  assert.equal(pastDeadline.result.failedByTimeout, 3);
+
+  // Mutual kill (playerHp = 0 && monsterHp = 0) -> counted as win!
+  const mutualKill = await call({
+    type: "runResume",
+    id: 4,
+    params: {
+      ...baseReq,
+      resumeState: {
+        elapsedSeconds: 60,
+        player: { currentHp: 0 },
+        monster: { currentHp: 0 }
+      }
+    }
+  });
+  assert.equal(mutualKill.type, "resumeResult");
+  assert.equal(mutualKill.result.successes, 3);
+  assert.equal(mutualKill.result.failedByDeath, 0);
+});

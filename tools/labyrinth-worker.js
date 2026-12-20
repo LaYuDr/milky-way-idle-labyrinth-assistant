@@ -4,6 +4,7 @@
 // per-trial Mulberry32 seeding as 规划助手 (#labyrinth & #simulator).
 (function () {
   const REQ_MAGIC = 0x4d574942; // "MWIB"
+  const REQ_RESUME_MAGIC = 0x4d57494c; // "MWIL"
   const RES_MAGIC = 0x4d574952; // "MWIR"
   const PROTOCOL_VERSION = 1;
 
@@ -732,6 +733,29 @@
     }
   }
 
+  function wasmEvaluateResume(hash, reqBytes) {
+    if (typeof wasmExports.evaluate_resume !== "function") {
+      throw new Error("WASM engine missing evaluate_resume export");
+    }
+    const [hPtr, hLen] = allocCopyUtf8(hash);
+    const bLen = reqBytes.byteLength;
+    const bPtr = wasmExports.alloc(bLen || 1);
+    if (bLen > 0) {
+      new Uint8Array(wasmExports.memory.buffer, bPtr, bLen).set(reqBytes);
+    }
+    try {
+      if (wasmExports.evaluate_resume(hPtr, hLen, bPtr, bLen) !== 0) {
+        throw new Error(readLastError());
+      }
+      const rPtr = wasmExports.result_ptr();
+      const rLen = wasmExports.result_len();
+      return new Uint8Array(wasmExports.memory.buffer, rPtr, rLen).slice();
+    } finally {
+      wasmExports.dealloc(hPtr, hLen || 1);
+      wasmExports.dealloc(bPtr, bLen || 1);
+    }
+  }
+
   function sanitizeTriggers(rawList) {
     if (!Array.isArray(rawList)) return [];
     const meta = labMeta.TRIGGER_META;
@@ -1291,7 +1315,7 @@
     return { baseUnit, skillRates };
   }
 
-  function encodeBatch(cand, seeds) {
+  function encodeBatch(cand, seeds, resumeState = null) {
     const strList = [];
     const strMap = new Map();
     const intern = (s) => {
@@ -1304,7 +1328,7 @@
       }
       return idx;
     };
-    const optIntern = (s) => (s === undefined || s === null ? -1 : intern(s));
+    const optIntern = (s) => (s === undefined || s === null || s === "" ? -1 : intern(s));
 
     const abilityList = [];
     const abilityMap = new Map();
@@ -1349,8 +1373,29 @@
       cand
     };
 
+    const internResumeUnit = (u) => {
+      if (!u) return;
+      if (u.action?.kind === "abilityCast" && u.action.abilityHrid) intern(u.action.abilityHrid);
+      for (const cd of u.abilityCooldowns || []) {
+        if (cd?.abilityHrid) intern(cd.abilityHrid);
+      }
+      for (const b of u.buffs || []) {
+        if (b?.uniqueHrid && b?.typeHrid) {
+          intern(b.uniqueHrid);
+          intern(b.typeHrid);
+        }
+      }
+    };
+    if (resumeState) {
+      internResumeUnit(resumeState.player);
+      internResumeUnit(resumeState.monster);
+      for (const d of resumeState.dots || []) {
+        if (d?.combatStyleHrid) intern(d.combatStyleHrid);
+      }
+    }
+
     const w = new ByteWriter(1024 + seeds.length * 4 + strList.length * 32 + abilityList.length * 256);
-    w.u32(REQ_MAGIC);
+    w.u32(resumeState ? REQ_RESUME_MAGIC : REQ_MAGIC);
     w.u16(PROTOCOL_VERSION);
     w.u16(0);
     w.u32(1);
@@ -1438,6 +1483,87 @@
     w.u8(ref.cand.optMask);
     const st = ref.cand.stats;
     for (let s = 0; s < st.length; s++) w.f64(st[s]);
+
+    if (resumeState) {
+      const writeResumeUnit = (u) => {
+        const curHp =
+          u?.currentHp !== null && u?.currentHp !== undefined && Number.isFinite(Number(u.currentHp))
+            ? Number(u.currentHp)
+            : null;
+        const curMp =
+          u?.currentMp !== null && u?.currentMp !== undefined && Number.isFinite(Number(u.currentMp))
+            ? Number(u.currentMp)
+            : null;
+        w.optF64(curHp);
+        w.optF64(curMp);
+        w.f64(Math.max(0, Number(u?.stunRemainingSeconds || 0)) * 1e9);
+        w.f64(Math.max(0, Number(u?.blindRemainingSeconds || 0)) * 1e9);
+        w.f64(Math.max(0, Number(u?.silenceRemainingSeconds || 0)) * 1e9);
+        w.f64(Math.max(0, Number(u?.furyStacks || 0)));
+        w.f64(Math.max(0, Number(u?.furyRemainingSeconds || 0)) * 1e9);
+        w.f64(Math.max(0, Number(u?.curseStacks || 0)));
+        w.f64(Math.max(0, Number(u?.curseRemainingSeconds || 0)) * 1e9);
+        w.f64(Math.max(0, Number(u?.weakenStacks || 0)));
+        w.f64(Math.max(0, Number(u?.weakenRemainingSeconds || 0)) * 1e9);
+        const act = u?.action;
+        if (act?.kind === "autoAttack" && Number.isFinite(Number(act.remainingSeconds))) {
+          w.u8(1);
+          w.f64(Math.max(0, Number(act.remainingSeconds)) * 1e9);
+        } else if (act?.kind === "abilityCast" && act.abilityHrid && Number.isFinite(Number(act.remainingSeconds))) {
+          w.u8(2);
+          w.u32(intern(act.abilityHrid));
+          w.f64(Math.max(0, Number(act.remainingSeconds)) * 1e9);
+        } else {
+          w.u8(0);
+        }
+        const cds = (u?.abilityCooldowns || []).filter(
+          (c) => c?.abilityHrid && Number.isFinite(Number(c.remainingSeconds))
+        );
+        w.u16(cds.length);
+        for (const c of cds) {
+          w.u32(intern(c.abilityHrid));
+          w.f64(Math.max(0, Number(c.remainingSeconds)) * 1e9);
+        }
+        const buffs = (u?.buffs || []).filter(
+          (b) =>
+            b?.uniqueHrid &&
+            b?.typeHrid &&
+            Number.isFinite(Number(b.remainingSeconds)) &&
+            Number(b.remainingSeconds) > 0
+        );
+        w.u16(buffs.length);
+        for (const b of buffs) {
+          w.u32(intern(b.uniqueHrid));
+          w.u32(intern(b.typeHrid));
+          w.f64(Number(b.ratioBoost || 0));
+          w.f64(Number(b.flatBoost || 0));
+          w.f64(Number(b.remainingSeconds) * 1e9);
+        }
+      };
+
+      w.f64(Math.max(0, Number(resumeState.elapsedSeconds || 0)) * 1e9);
+      const nextRegenSec =
+        resumeState.nextRegenSeconds !== null &&
+        resumeState.nextRegenSeconds !== undefined &&
+        Number.isFinite(Number(resumeState.nextRegenSeconds))
+          ? Number(resumeState.nextRegenSeconds) * 1e9
+          : null;
+      w.optF64(nextRegenSec);
+      writeResumeUnit(resumeState.player);
+      writeResumeUnit(resumeState.monster);
+      const dots = (resumeState.dots || []).filter(
+        (d) => d && Number(d.totalDamage) > 0 && Number(d.totalTicks) >= Number(d.currentTick || 1)
+      );
+      w.u16(dots.length);
+      for (const d of dots) {
+        w.u8((d.sourceIsPlayer ? 1 : 0) | (d.targetIsPlayer ? 2 : 0));
+        w.f64(Math.max(0, Number(d.nextTickRemainingSeconds || 0)) * 1e9);
+        w.f64(Number(d.totalDamage));
+        w.f64(Number(d.totalTicks));
+        w.f64(Number(d.currentTick || 1));
+        w.i32(optIntern(d.combatStyleHrid));
+      }
+    }
     return w.finish();
   }
 
@@ -1575,6 +1701,113 @@
     };
   }
 
+  function runResumeSimulation(params) {
+    const playerDto = params.playerDto || {};
+    const monsterHrid = String(params.monsterHrid || "");
+    const roomLevel = Math.max(1, Math.floor(Number(params.mazeDifficulty ?? params.roomLevel) || 1));
+    const trials = Math.max(1, Math.min(10000, Math.floor(Number(params.trials) || 4000)));
+    const baseSeed = Number.isSafeInteger(params.seed) ? params.seed : DEFAULT_BASE_SEED;
+    const startIndex = Math.max(0, Math.floor(Number(params.startIndex) || 0));
+    const crates = params.mazeCrateItemHrids ?? params.crates ?? [];
+    const shopUpgrades = params.shopUpgrades ?? playerDto.labyrinthUpgrades ?? {};
+    const resumeState = params.resumeState && typeof params.resumeState === "object" ? params.resumeState : {};
+    const elapsedSeconds = Math.max(0, Math.min(120, Number(resumeState.elapsedSeconds || 0)));
+
+    const trialSeeds =
+      Array.isArray(params.seeds) && params.seeds.length === trials
+        ? Uint32Array.from(params.seeds, (x) => Number(x) >>> 0)
+        : deriveLabyrinthSeeds(baseSeed, Math.max(2, startIndex + trials)).subarray(startIndex, startIndex + trials);
+
+    const { sceneHash, baseIntel } = ensureScene(monsterHrid, roomLevel, playerDto, crates, shopUpgrades);
+    const cand = prepareCandidate(playerDto, baseIntel);
+    const reqBytes = encodeBatch(cand, trialSeeds, resumeState);
+    const resBytes = wasmEvaluateResume(sceneHash, reqBytes);
+
+    const view = new DataView(resBytes.buffer, resBytes.byteOffset, resBytes.byteLength);
+    const magic = view.getUint32(0, true);
+    if (magic !== RES_MAGIC) throw new Error(`Invalid WASM response magic: 0x${magic.toString(16)}`);
+    const completedTrials = view.getUint32(12, true);
+    if (completedTrials !== trials) throw new Error("战斗引擎未完成续算场数");
+
+    let off = 24;
+    const outcomes = new Uint8Array(resBytes.buffer, resBytes.byteOffset + off, completedTrials);
+    off += completedTrials;
+    if (off & 1) off += 1;
+    const flags = new Uint16Array(completedTrials);
+    for (let i = 0; i < completedTrials; i++, off += 2) flags[i] = view.getUint16(off, true);
+    if (off & 7) off += 8 - (off & 7);
+    const durationsSec = new Float64Array(completedTrials);
+    for (let i = 0; i < completedTrials; i++, off += 8) durationsSec[i] = view.getFloat64(off, true) / 1e9;
+
+    let successes = 0;
+    let failedByDeath = 0;
+    let failedByTimeout = 0;
+    let totalSpentSeconds = 0;
+    let totalRemainingSpentSeconds = 0;
+    let totalWinRemainingSeconds = 0;
+    let minElapsedSeconds = Infinity;
+    let maxElapsedSeconds = 0;
+    const isWinArr = new Uint8Array(completedTrials);
+    const remArr = new Float64Array(completedTrials);
+
+    for (let i = 0; i < completedTrials; i++) {
+      const o = outcomes[i];
+      const f = flags[i];
+      const isWin = o === OUTCOME_WIN || (f & FLAG_MUTUAL_KILL) !== 0;
+      const dur = durationsSec[i];
+      const rem = Math.max(0, dur - elapsedSeconds);
+      remArr[i] = rem;
+      totalSpentSeconds += dur;
+      totalRemainingSpentSeconds += rem;
+      if (dur < minElapsedSeconds) minElapsedSeconds = dur;
+      if (dur > maxElapsedSeconds) maxElapsedSeconds = dur;
+      if (isWin) {
+        isWinArr[i] = 1;
+        successes += 1;
+        totalWinRemainingSeconds += rem;
+      } else if (o === OUTCOME_DEFEAT) {
+        failedByDeath += 1;
+      } else {
+        failedByTimeout += 1;
+      }
+    }
+
+    const meanT = totalSpentSeconds / completedTrials;
+    const meanRem = totalRemainingSpentSeconds / completedTrials;
+    const meanY = successes / completedTrials;
+    let durationM2SecondsSquared = 0;
+    let durationSuccessComomentSeconds = 0;
+    let remainingM2SecondsSquared = 0;
+    for (let i = 0; i < completedTrials; i++) {
+      const dt = durationsSec[i] - meanT;
+      durationM2SecondsSquared += dt * dt;
+      durationSuccessComomentSeconds += dt * (isWinArr[i] - meanY);
+      const dr = remArr[i] - meanRem;
+      remainingM2SecondsSquared += dr * dr;
+    }
+
+    return {
+      trials: completedTrials,
+      completedTrials,
+      successes,
+      failedByDeath,
+      failedByTimeout,
+      clearChance: completedTrials > 0 ? successes / completedTrials : 0,
+      deathRate: completedTrials > 0 ? failedByDeath / completedTrials : 0,
+      timeoutRate: completedTrials > 0 ? failedByTimeout / completedTrials : 0,
+      elapsedSeconds,
+      totalSpentSeconds,
+      totalRemainingSpentSeconds,
+      meanRemainingSpentSeconds: meanRem,
+      meanWinRemainingSeconds: successes > 0 ? totalWinRemainingSeconds / successes : Math.max(0, 120 - elapsedSeconds),
+      remainingM2SecondsSquared,
+      minElapsedSeconds: completedTrials > 0 ? minElapsedSeconds : 0,
+      maxElapsedSeconds: completedTrials > 0 ? maxElapsedSeconds : 0,
+      durationM2SecondsSquared,
+      durationSuccessComomentSeconds
+    };
+  }
+
   function mergeFallbackMaps(gameData, originalMaps) {
     const base = originalMaps || {};
     const live = gameData || {};
@@ -1616,7 +1849,15 @@
         }
         wasmExports = instance.exports;
         mergeFallbackMaps(msg.gameData, msg.originalMaps);
-        self.postMessage({ id: msg.id, type: "ready", capabilities: { batch: true, throttledProgress: true } });
+        self.postMessage({
+          id: msg.id,
+          type: "ready",
+          capabilities: {
+            batch: true,
+            throttledProgress: true,
+            resume: typeof wasmExports.evaluate_resume === "function"
+          }
+        });
         return;
       }
       if (!wasmExports) throw new Error("战斗引擎尚未初始化");
@@ -1625,6 +1866,12 @@
         const result = runSingleSimulation(msg.params || {});
         self.postMessage({ id: msg.id, type: "progress", completed: result.trials, target: result.trials });
         self.postMessage({ id: msg.id, type: "result", result });
+        return;
+      }
+
+      if (msg.type === "runResume") {
+        const result = runResumeSimulation(msg.params || {});
+        self.postMessage({ id: msg.id, type: "resumeResult", result });
         return;
       }
 

@@ -45,7 +45,7 @@ function runWorkerCases(workerSource, wasmBytes, dataObj, cases) {
   const self = {
     postMessage(msg) {
       if (!pendingResolve) return;
-      if (msg.type === "ready" || msg.type === "result") {
+      if (msg.type === "ready" || msg.type === "result" || msg.type === "resumeResult") {
         const res = pendingResolve;
         pendingResolve = pendingReject = null;
         res(msg);
@@ -82,8 +82,13 @@ function runWorkerCases(workerSource, wasmBytes, dataObj, cases) {
     });
     const out = [];
     for (let i = 0; i < cases.length; i++) {
-      const resp = await call({ type: "run", id: i + 2, params: cases[i].params });
-      out.push(resp.result);
+      const resp = await call({ type: "run", id: i * 2 + 2, params: cases[i].params });
+      const resumeResp = await call({
+        type: "runResume",
+        id: i * 2 + 3,
+        params: { ...cases[i].params, resumeState: { elapsedSeconds: 0 } }
+      });
+      out.push({ run: resp.result, resume: resumeResp.result });
     }
     return out;
   })();
@@ -100,6 +105,7 @@ async function main() {
     "has_scene",
     "prepare_scene",
     "evaluate_batch",
+    "evaluate_resume",
     "result_ptr",
     "result_len",
     "error_ptr",
@@ -159,7 +165,7 @@ async function main() {
         dataSha256: dataHash,
         authors: ["AmVoidGuy", "shykai", "dakonglong", "wow121", "Yinhr", "柆雨"],
         workerExtension:
-          "Unified mwi-labyrinth-engine WASM + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
+          "Unified mwi-labyrinth-engine WASM + mid-fight evaluate_resume + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
       },
       null,
       2
@@ -177,7 +183,31 @@ async function main() {
   });
   for (let i = 0; i < fixture.cases.length; i++) {
     const p = fixture.cases[i].params;
-    const wRes = workerResults[i];
+    const wRes = workerResults[i].run;
+    const wResume = workerResults[i].resume;
+    if (
+      wResume.trials !== wRes.trials ||
+      wResume.successes !== wRes.successes ||
+      wResume.failedByDeath !== wRes.failedByDeath ||
+      wResume.failedByTimeout !== wRes.failedByTimeout ||
+      wResume.totalSpentSeconds !== wRes.totalSpentSeconds ||
+      wResume.durationM2SecondsSquared !== wRes.durationM2SecondsSquared ||
+      wResume.durationSuccessComomentSeconds !== wRes.durationSuccessComomentSeconds
+    ) {
+      throw new Error(
+        `t=0 resume parity mismatch on case ${i} (${p.monsterHrid}@${p.mazeDifficulty}): run=${JSON.stringify({
+          w: wRes.successes,
+          d: wRes.failedByDeath,
+          t: wRes.failedByTimeout,
+          s: wRes.totalSpentSeconds
+        })} resume=${JSON.stringify({
+          w: wResume.successes,
+          d: wResume.failedByDeath,
+          t: wResume.failedByTimeout,
+          s: wResume.totalSpentSeconds
+        })}`
+      );
+    }
     const dto = p.playerDto;
     const eq = {};
     for (const [k, v] of Object.entries(dto.equipment || {})) {
@@ -279,7 +309,7 @@ async function main() {
     `Synced unified labyrinth engine! wasm=${wasmHash.slice(0, 12)} (b64=${wasmGzB64.length}) worker=${workerHash.slice(0, 12)} (b64=${workerGzB64.length}) data=${dataHash.slice(0, 12)} (b64=${dataGzB64.length}) totalB64=${wasmGzB64.length + workerGzB64.length + dataGzB64.length}`
   );
   console.log(
-    `All ${fixture.cases.length}/${fixture.cases.length} reference cases verified 0-diff against Planner native engine!`
+    `All ${fixture.cases.length}/${fixture.cases.length} reference cases verified 0-diff (evaluate_batch & t=0 evaluate_resume) against Planner native engine!`
   );
 }
 

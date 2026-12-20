@@ -495,6 +495,14 @@
       if (!estimate?.isCombat) return "置信：精确计算";
       if (estimate.dataHealth === "mismatch" || !Number.isFinite(estimate.clearChance)) return "置信：不可用";
       const trials = Math.floor(Number(estimate.trials ?? estimate.restart?.trials) || 0);
+      if (estimate.engineMode === "wasm-resume") {
+        const resumeTrials = Math.floor(Number(estimate.resumeTrials ?? estimate.restart?.resumeTrials) || 0);
+        const trackTag = estimate.trackingCompleteness === "full" ? "开局全程追踪" : "中途接管";
+        if (estimate.lowConfidence || estimate.restart?.lowConfidence) {
+          return `WASM 续算 ${resumeTrials} 场（${trackTag}｜开局基线仅 ${trials} 场）`;
+        }
+        return `WASM 续算 ${resumeTrials} 场（${trackTag}｜开局 ${trials} 场）`;
+      }
       if (estimate.lowConfidence || estimate.restart?.lowConfidence) {
         return trials > 0 ? `置信：低置信（${trials} 场）` : "置信：低置信";
       }
@@ -543,7 +551,8 @@
             ? `本场剩余 ${remSec} 秒`
             : "";
       if (adviceState === "restart") {
-        const dryadTag = r.isDryad ? "超时必败（怪物会回血，估算偏差较大）；" : "";
+        const dryadTag =
+          r.isDryad && estimate.engineMode !== "wasm-resume" ? "超时必败（怪物会回血，估算偏差较大）；" : "";
         const saveSec = Math.max(0, Math.floor(r.saving || 0));
         return `${dryadTag}${pacePrefix ? `${pacePrefix}；` : ""}建议撤离后重新开始，省约 ${saveSec} 秒`;
       }
@@ -559,7 +568,8 @@
         if (estimate.loading) return " 战斗实时胜率计算中...";
         if (estimate.dataHealth === "mismatch") return " 怪物/战斗状态不一致，已撤下建议";
         if (!Number.isFinite(estimate.clearChance)) return "";
-        const curText = `实时约 ${formatCombatPct(estimate.clearChance)}`;
+        const isWasmResume = estimate.engineMode === "wasm-resume";
+        const curText = `${isWasmResume ? "实时" : "实时约"} ${formatCombatPct(estimate.clearChance)}`;
         const freshPart = Number.isFinite(estimate.freshChance)
           ? `｜开局 ${formatCombatPct(estimate.freshChance)}`
           : "";
@@ -596,18 +606,30 @@
       const timing = ctx.getEffectiveRestartTiming();
       if (estimate?.isCombat) {
         if (estimate.loading) return estimate.restartUnavailable || "正在补算本房开局模拟数据...";
+        const isWasmResume = estimate.engineMode === "wasm-resume";
         const lines = [];
         if (Number.isFinite(estimate.clearChance)) {
           const cur = formatCombatPct(estimate.clearChance);
           const fresh = Number.isFinite(estimate.freshChance)
             ? ` | 开局模拟 ${formatCombatPct(estimate.freshChance)}`
             : "";
-          lines.push(`实时估算胜率 ${cur}${fresh}`);
+          const modeTag = isWasmResume
+            ? `（WASM 续算 ${Math.floor(Number(estimate.resumeTrials) || 0)} 场）`
+            : "（首帧近似兜底）";
+          lines.push(`实时估算胜率 ${cur}${modeTag}${fresh}`);
         }
         const hpPct = `${Math.round(ctx.clamp01(estimate.remainingHpRatio) * 100)}%`;
         const playerPct = `${Math.round(ctx.clamp01(estimate.playerHpRatio) * 100)}%`;
+        const mpPart = Number.isFinite(estimate.playerMpRatio)
+          ? ` | 角色蓝量 ${Math.round(ctx.clamp01(estimate.playerMpRatio) * 100)}%`
+          : "";
         const rem = Number.isFinite(estimate.remainingSeconds) ? `${Math.ceil(estimate.remainingSeconds)} 秒` : "--";
-        lines.push(`怪物剩余血量 ${hpPct} | 角色血量 ${playerPct} | 剩余 ${rem}`);
+        lines.push(`怪物剩余血量 ${hpPct} | 角色血量 ${playerPct}${mpPart} | 剩余 ${rem}`);
+        if (isWasmResume && Number.isFinite(estimate.deathRate) && Number.isFinite(estimate.timeoutRate)) {
+          lines.push(
+            `续算结果分布：通关 ${formatCombatPct(estimate.clearChance)} / 阵亡 ${formatCombatPct(estimate.deathRate)} / 超时 ${formatCombatPct(estimate.timeoutRate)}`
+          );
+        }
         const adviceState = ctx.getRestartAdviceState(estimate);
         lines.push(buildCombatReasonText(estimate, adviceState));
         const r = estimate.restart;
@@ -620,10 +642,16 @@
           Number.isFinite(r.continueSeconds) &&
           Number.isFinite(r.restartSeconds)
         ) {
-          const commitPart = Number.isFinite(r.commitSeconds) ? `；打完本场约 ${Math.round(r.commitSeconds)} 秒` : "";
-          lines.push(
-            `继续一步约 ${Math.round(r.continueSeconds)} 秒${commitPart}；撤离后重新开始约 ${Math.round(r.restartSeconds)} 秒。`
-          );
+          if (isWasmResume) {
+            lines.push(
+              `打完本场约 ${Math.round(r.commitSeconds)} 秒；撤离后重新开始约 ${Math.round(r.restartSeconds)} 秒。`
+            );
+          } else {
+            const commitPart = Number.isFinite(r.commitSeconds) ? `；打完本场约 ${Math.round(r.commitSeconds)} 秒` : "";
+            lines.push(
+              `继续一步约 ${Math.round(r.continueSeconds)} 秒${commitPart}；撤离后重新开始约 ${Math.round(r.restartSeconds)} 秒。`
+            );
+          }
         }
         lines.push(`${formatConfidenceLabel(estimate)} | ${formatFreshnessLabel(estimate)}`);
         if (timing) {
@@ -631,7 +659,11 @@
             `重开耗时 ${timing.restart} 秒（首次移动 ${timing.initialTravel} 秒 + 操作延迟 ${timing.operationDelay} 秒），自然重试 ${timing.retry} 秒。`
           );
         }
-        lines.push("按本房完整模拟分布与当前血量/倒计时估算（不含隐藏冷却、增益到期与 DoT 剩余跳数）。");
+        lines.push(
+          isWasmResume
+            ? "注：基于被动观测的血蓝/冷却/读条/增益/DoT/控制运行 WASM 中局续算；游戏 battle_updated 不推送被动叠层（狂暴/诅咒/虚弱）与完整增益表，相关叠层为被动推算，且未来随机判定仍有波动。"
+            : "按本房完整模拟分布与当前血量/倒计时估算（首帧近似兜底，待 WASM 中局续算接管）。"
+        );
         lines.push("仅以最短通关时间为目标，不会自动撤离或重新开始。");
         return lines.join("\n");
       }
@@ -839,7 +871,7 @@
 
       let noteText = "";
       if (adviceState === "restart") {
-        if (estimate.isCombat && r?.isDryad) noteText = "超时必败（怪物回血）";
+        if (estimate.isCombat && r?.isDryad && estimate.engineMode !== "wasm-resume") noteText = "超时必败（怪物回血）";
       } else if (adviceState === "low-confidence") {
         const trials = Math.floor(Number(estimate.trials ?? r?.trials) || 0);
         noteText = trials > 0 ? `样本 ${trials} 场 (<200)` : "样本不足 200 场";
@@ -850,6 +882,12 @@
         noteText = "房间状态不一致";
       } else if (adviceState === "unavailable" && estimate.loading) {
         noteText = "补算开局数据中…";
+      } else if (
+        estimate.isCombat &&
+        estimate.engineMode === "wasm-resume" &&
+        estimate.trackingCompleteness === "partial"
+      ) {
+        noteText = "中途接管 · 部分状态估算";
       }
 
       const renderKey = `${roomTitle}|${badgeLabel}|${livePct}|${freshText}|${etaText}|${noteText}|${adviceState}`;
@@ -871,7 +909,7 @@
         metrics.className = "mwi-labyrinth-calc-live-card__metrics";
         const chanceEl = document.createElement("span");
         chanceEl.className = "mwi-labyrinth-calc-live-card__chance";
-        chanceEl.textContent = `${estimate.isCombat ? "实时约 " : "实时 "}${livePct}`;
+        chanceEl.textContent = `${estimate.isCombat && estimate.engineMode !== "wasm-resume" ? "实时约 " : "实时 "}${livePct}`;
         const freshEl = document.createElement("span");
         freshEl.className = "mwi-labyrinth-calc-live-card__fresh";
         freshEl.textContent = freshText;

@@ -3,9 +3,9 @@
   "upstreamSimulator": "MWI Combat Simulator",
   "upstreamVersion": "3.2.2",
   "upstreamCommit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "fbde7b8d0c1767312a416e5c3c064cf6153fac2ccf477af5b44d98c9c088e5cb",
-  "workerSha256": "d41269e7ef9f4847190adedcba417380993df662a413682457431849a8eaf7e6",
-  "experienceWorkerSha256": "d41269e7ef9f4847190adedcba417380993df662a413682457431849a8eaf7e6",
+  "wasmSha256": "c2d502a6983670006d5f36526c35f73b0de31ce93f6766ca5e37e533ba84465f",
+  "workerSha256": "734d8c3a06413cb208c93397834c15dd6333ff263271f0a1276530d3cf64f497",
+  "experienceWorkerSha256": "734d8c3a06413cb208c93397834c15dd6333ff263271f0a1276530d3cf64f497",
   "dataSha256": "bdb2410268ef419f28504dc9cbd0c4a1a1454b3d4d451ddffeb342b82ef652e7",
   "authors": [
     "AmVoidGuy",
@@ -15,5 +15,5 @@
     "Yinhr",
     "柆雨"
   ],
-  "workerExtension": "Unified mwi-labyrinth-engine WASM + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
+  "workerExtension": "Unified mwi-labyrinth-engine WASM + mid-fight evaluate_resume + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
 }
