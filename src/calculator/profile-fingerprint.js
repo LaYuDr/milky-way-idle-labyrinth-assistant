@@ -136,15 +136,39 @@
       const skillLevelBonus = combinedMetrics.skillLevelBonus;
       const efficiencyBonus = combinedMetrics.efficiencyBonus;
       const actionSpeedBonus = combinedMetrics.actionSpeedBonus;
-      const successBonus = combinedMetrics.successBonus;
+      const challengeSuccess = ctx.finiteNumber(roomLoadout.challengeSuccess, 0);
+      const challengeDouble = ctx.finiteNumber(roomLoadout.challengeDouble, 0);
+      const epiphany = ctx.finiteNumber(roomLoadout.epiphany, 0);
+      const successBonus = combinedMetrics.successBonus + challengeSuccess;
       const crateDoubleProgressBonus = combinedMetrics.crateDoubleProgressBonus;
       const gatheringBonus = combinedMetrics.gatheringBonus;
       const effectiveSkillLevel = baseSkillLevel + skillLevelBonus;
-      const doubleChance = ctx.clamp01(crateDoubleProgressBonus + gatheringBonus);
+      const doubleChance = ctx.clamp01(crateDoubleProgressBonus + gatheringBonus + challengeDouble);
+      const baseSuccessRate =
+        typeof ctx.getLabyrinthSkillingBaseSuccessRate === "function"
+          ? ctx.getLabyrinthSkillingBaseSuccessRate(initClientData, state)
+          : 0.8;
 
-      const baseActionSeconds = isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS;
-      const actionSeconds = baseActionSeconds / Math.max(0.05, 1 + actionSpeedBonus);
-      const attempts = Math.max(1, Math.floor(ctx.ROOM_DURATION_SECONDS / actionSeconds));
+      const baseTiming =
+        typeof ctx.computeSkillingRoomTiming === "function"
+          ? ctx.computeSkillingRoomTiming(isEnhancing, actionSpeedBonus, 0)
+          : {
+              baseActionSeconds: isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS,
+              actionSeconds:
+                (isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) /
+                Math.max(0.05, 1 + actionSpeedBonus),
+              attempts: Math.max(
+                1,
+                Math.floor(
+                  ctx.ROOM_DURATION_SECONDS /
+                    ((isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) /
+                      Math.max(0.05, 1 + actionSpeedBonus))
+                )
+              )
+            };
+      const baseActionSeconds = baseTiming.baseActionSeconds;
+      const actionSeconds = baseTiming.actionSeconds;
+      const attempts = baseTiming.attempts;
 
       const workPower = isEnhancing ? null : Math.max(0, effectiveSkillLevel * (1 + efficiencyBonus));
       const progressPerSuccess = isEnhancing ? null : ctx.getEffectiveSkillingProgressPerSuccess(workPower);
@@ -156,7 +180,8 @@
         roomLoadout.metrics,
         crateMetrics,
         includePersonalBuffs,
-        labyrinthExperienceBonus
+        labyrinthExperienceBonus,
+        epiphany
       );
       const experienceBonus = ctx.finiteNumber(experienceBonusDetail?.totalBonus, 0);
       const experienceMultiplier = Math.max(0, ctx.finiteNumber(experienceBonusDetail?.multiplier, 1));
@@ -165,17 +190,21 @@
       const coreProfileKey = [
         skillId,
         isEnhancing ? 1 : 0,
+        quantize(baseSuccessRate, 1e6),
         quantize(effectiveSkillLevel, 1e6),
         isEnhancing ? 0 : quantize(progressPerSuccess, 1e6),
         quantize(successBonus, 1e9),
         quantize(doubleChance, 1e9),
-        attempts
+        isEnhancing ? quantize(actionSpeedBonus, 1e9) : attempts
       ].join("|");
 
       const fullProfileKey = [
         coreProfileKey,
         quantize(actionSpeedBonus, 1e9),
         quantize(efficiencyBonus, 1e9),
+        quantize(challengeSuccess, 1e9),
+        quantize(challengeDouble, 1e9),
+        quantize(epiphany, 1e9),
         quantize(experienceMultiplier, 1e9),
         quantize(baseSkillLevel, 1e6),
         ctx.getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, ctx.LABYRINTH_UPGRADE_KEY_SKILLING_SUCCESS),
@@ -187,11 +216,15 @@
         skillHrid,
         actionTypeHrid,
         isEnhancing,
+        baseSuccessRate,
         baseSkillLevel,
         skillLevelBonus,
         effectiveSkillLevel,
         efficiencyBonus,
         actionSpeedBonus,
+        challengeSuccess,
+        challengeDouble,
+        epiphany,
         successBonus,
         doubleChance,
         crateDoubleProgressBonus,
@@ -251,6 +284,17 @@
         Boolean(rawComm?.mooPass),
         Math.min(20, Math.max(0, Math.round(Number(rawComm?.comExp) || 0)))
       ];
+      const slottedTalismans = (Array.isArray(playerDto.slottedTalismans) ? playerDto.slottedTalismans : [])
+        .filter((t) => t && Number.isInteger(Number(t.slotIndex)))
+        .sort((a, b) => Number(a.slotIndex) - Number(b.slotIndex))
+        .map((t) => [
+          Number(t.slotIndex),
+          String(t.talismanTypeHrid || ""),
+          (Array.isArray(t.modifiers) ? t.modifiers : []).map((m) => [
+            String(m?.hrid || ""),
+            Math.max(1, Math.floor(Number(m?.grade) || 1))
+          ])
+        ]);
 
       return {
         levels: [
@@ -269,6 +313,7 @@
         labyrinthUpgrades: sortNonZeroMap(playerDto.labyrinthUpgrades),
         guildBuffs: sortNonZeroMap(playerDto.guildBuffs),
         communityBuffs,
+        slottedTalismans,
         crates,
         debuffOnLevelGap: Number(playerDto.debuffOnLevelGap) || 0
       };

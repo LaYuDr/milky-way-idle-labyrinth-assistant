@@ -3,6 +3,135 @@
   "use strict";
   root.MwiLabyrinthCalculatorModules ||= {};
   root.MwiLabyrinthCalculatorModules["game-data"] = function (ctx) {
+    ctx.SPECIAL_TALISMAN_MODIFIER_GROUP_HRID = "/talisman_modifier_groups/special";
+
+    ctx.isLabyrinthTestRulesActive = function isLabyrinthTestRulesActive(initClientData, state = null) {
+      if (initClientData && typeof initClientData.testRules === "boolean") {
+        return initClientData.testRules;
+      }
+      if (initClientData?.testServer === true) {
+        return true;
+      }
+      if (initClientData?.talismanInfo && typeof initClientData.talismanInfo === "object") {
+        return true;
+      }
+      const modMap = initClientData?.talismanModifierDetailMap;
+      if (modMap && typeof modMap === "object" && Object.keys(modMap).length > 0) {
+        return true;
+      }
+      if (state && state.characterTalismanMap !== undefined && state.characterTalismanMap !== null) {
+        return true;
+      }
+      return /^test\./i.test(String(ctx.window?.location?.hostname || ""));
+    };
+
+    ctx.getLabyrinthSkillingBaseSuccessRate = function getLabyrinthSkillingBaseSuccessRate(
+      initClientData,
+      state = null
+    ) {
+      return ctx.isLabyrinthTestRulesActive(initClientData, state) ? 0.7 : 0.8;
+    };
+
+    ctx.getTalismanModifierDetailMap = function getTalismanModifierDetailMap(state, initClientData) {
+      const fromState = state?.talismanModifierDetailDict;
+      if (fromState && typeof fromState === "object") {
+        return fromState;
+      }
+      const fromClient = initClientData?.talismanModifierDetailMap;
+      return fromClient && typeof fromClient === "object" ? fromClient : {};
+    };
+
+    ctx.getTalismanMaxSlotCount = function getTalismanMaxSlotCount(initClientData) {
+      return Math.max(1, Math.min(6, Math.floor(ctx.finiteNumber(initClientData?.talismanInfo?.maxSlotCount, 3))));
+    };
+
+    ctx.computeTalismanStats = function computeTalismanStats(
+      slottedTalismans,
+      talismanSlots = 0,
+      talismanPower = 0,
+      modifierMap = {},
+      options = {}
+    ) {
+      const talismanTypeHrid = options.talismanTypeHrid || "/talisman_types/combat";
+      const targetHrid = options.targetHrid || "/talisman_modifier_targets/combat_stat";
+      const slotCap = Math.max(0, Math.floor(ctx.finiteNumber(talismanSlots, 0)));
+      const power = ctx.finiteNumber(talismanPower, 0);
+      if (slotCap <= 0 || !Array.isArray(slottedTalismans) || !slottedTalismans.length) {
+        return { stats: {}, activeCount: 0 };
+      }
+
+      const activeTalismans = slottedTalismans.filter(
+        (talisman) =>
+          talisman &&
+          Number(talisman.slotIndex) >= 1 &&
+          Number(talisman.slotIndex) <= slotCap &&
+          (talisman.talismanTypeHrid || talismanTypeHrid) === talismanTypeHrid
+      );
+
+      const activePositions = new Set();
+      const bestSpecialPositions = new Map();
+
+      activeTalismans.forEach((talisman, listIndex) => {
+        const seenHrids = new Set();
+        (Array.isArray(talisman.modifiers) ? talisman.modifiers : []).forEach((modifier, modifierIndex) => {
+          if (!modifier?.hrid || seenHrids.has(modifier.hrid)) return;
+          seenHrids.add(modifier.hrid);
+          const positionKey = `${listIndex}:${modifierIndex}`;
+          const detail = modifierMap?.[modifier.hrid];
+          if (!detail || detail.groupHrid !== ctx.SPECIAL_TALISMAN_MODIFIER_GROUP_HRID) {
+            activePositions.add(positionKey);
+            return;
+          }
+          const grade = ctx.finiteNumber(modifier.grade, 1);
+          const best = bestSpecialPositions.get(modifier.hrid);
+          if (!best || grade > best.grade) {
+            bestSpecialPositions.set(modifier.hrid, { positionKey, grade });
+          }
+        });
+      });
+
+      for (const best of bestSpecialPositions.values()) {
+        activePositions.add(best.positionKey);
+      }
+
+      const stats = {};
+      let activeCount = 0;
+      activeTalismans.forEach((talisman, listIndex) => {
+        const tType = talisman.talismanTypeHrid || talismanTypeHrid;
+        (Array.isArray(talisman.modifiers) ? talisman.modifiers : []).forEach((modifier, modifierIndex) => {
+          if (!activePositions.has(`${listIndex}:${modifierIndex}`)) return;
+          const detail = modifierMap?.[modifier.hrid];
+          if (!detail || detail.talismanTypeHrid !== tType || detail.targetHrid !== targetHrid) return;
+          const gradeValues = Array.isArray(detail.gradeValues) ? detail.gradeValues : [];
+          if (!gradeValues.length) return;
+          const grade = Math.min(Math.max(Math.floor(ctx.finiteNumber(modifier.grade, 1)), 1), gradeValues.length);
+          const value = ctx.finiteNumber(gradeValues[grade - 1], 0) * (1 + power);
+          activeCount += 1;
+          for (const key of Array.isArray(detail.keys) ? detail.keys : []) {
+            if (!key) continue;
+            const stat = key.charAt(0).toLowerCase() + key.slice(1);
+            stats[stat] = ctx.finiteNumber(stats[stat], 0) + value;
+          }
+        });
+      });
+
+      return { stats, activeCount };
+    };
+
+    ctx.computeSkillingRoomTiming = function computeSkillingRoomTiming(
+      isEnhancing,
+      actionSpeedBonus = 0,
+      levelDelta = 0
+    ) {
+      const baseActionSeconds = isEnhancing ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS;
+      const roomSpeed =
+        ctx.finiteNumber(actionSpeedBonus, 0) + (isEnhancing ? Math.max(0, ctx.finiteNumber(levelDelta, 0)) * 0.01 : 0);
+      const actionMs = Math.max(1, Math.floor((1000 * baseActionSeconds) / Math.max(0.05, 1 + roomSpeed) + 1e-9));
+      const actionSeconds = actionMs / 1000;
+      const attempts = Math.max(1, Math.floor((ctx.ROOM_DURATION_SECONDS * 1000) / actionMs));
+      return { baseActionSeconds, roomSpeed, actionMs, actionSeconds, attempts };
+    };
+
     ctx.clamp01 = function clamp01(value) {
       if (!Number.isFinite(value)) {
         return 0;

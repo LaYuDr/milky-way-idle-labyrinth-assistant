@@ -602,62 +602,216 @@
       };
     }
 
-    // Reconstruct optimal Steiner tree vertices and chosen modes (clear vs shroud).
-    const chosenModeByVertex = new Map();
-    const visitedStates = new Set();
+    // Reconstruct optimal Steiner tree vertices and chosen modes (clear vs shroud) for any (mask, k).
+    function reconstructSolution(targetMask, targetK, costVal) {
+      const chosenModeByVertex = new Map();
+      const visitedStates = new Set();
 
-    function traceIn(mask, v, k) {
-      const stateKey = mask * strideMask + v * strideV + k;
-      if (visitedStates.has(stateKey)) return;
-      visitedStates.add(stateKey);
-      const p = parentIn[stateKey];
-      if (p === 0) return; // singleton terminal base
-      if (p < 0) {
-        const u = -p - 1;
-        traceOut(mask, u, k);
-      } else {
-        const sub = p >> 5;
-        const k1 = p & 31;
-        const comp = mask ^ sub;
-        const k2 = k - k1;
-        traceIn(sub, v, k1);
-        traceIn(comp, v, k2);
+      function traceIn(mask, v, k) {
+        const stateKey = mask * strideMask + v * strideV + k;
+        if (visitedStates.has(stateKey)) return;
+        visitedStates.add(stateKey);
+        const p = parentIn[stateKey];
+        if (p === 0) return; // singleton terminal base
+        if (p < 0) {
+          const u = -p - 1;
+          traceOut(mask, u, k);
+        } else {
+          const sub = p >> 5;
+          const k1 = p & 31;
+          const comp = mask ^ sub;
+          const k2 = k - k1;
+          traceIn(sub, v, k1);
+          traceIn(comp, v, k2);
+        }
       }
-    }
 
-    function traceOut(mask, v, k) {
-      const stateKey = mask * strideMask + v * strideV + k;
-      const mi = modeOut[stateKey];
-      if (mi < 0) return;
-      const md = modes[v][mi];
-      if (v !== 0 && md.mode !== "cleared") {
-        // Keep shroud mode if any branch required shrouding this vertex.
-        const prev = chosenModeByVertex.get(v);
-        if (!prev || md.mode === "shroud") chosenModeByVertex.set(v, md.mode);
+      function traceOut(mask, v, k) {
+        const stateKey = mask * strideMask + v * strideV + k;
+        const mi = modeOut[stateKey];
+        if (mi < 0) return;
+        const md = modes[v][mi];
+        if (v !== 0 && md.mode !== "cleared") {
+          // Keep shroud mode if any branch required shrouding this vertex.
+          const prev = chosenModeByVertex.get(v);
+          if (!prev || md.mode === "shroud") chosenModeByVertex.set(v, md.mode);
+        }
+        traceIn(mask, v, k - md.shrouds);
       }
-      traceIn(mask, v, k - md.shrouds);
+
+      if (targetMask > 0) {
+        traceIn(targetMask, 0, targetK);
+      }
+
+      const treeCells = [];
+      const shroudCells = [];
+      const clearCells = [];
+      for (const [v, mode] of chosenModeByVertex.entries()) {
+        const cellId = vertexCells[v][0];
+        treeCells.push(cellId);
+        if (mode === "shroud") shroudCells.push(cellId);
+        else clearCells.push(cellId);
+      }
+      treeCells.sort((a, b) => a - b);
+      shroudCells.sort((a, b) => a - b);
+      clearCells.sort((a, b) => a - b);
+
+      const selectedTerminals = [];
+      for (let i = 0; i < m; i++) {
+        if ((targetMask & (1 << i)) !== 0) selectedTerminals.push(terminals[i]);
+      }
+
+      return {
+        reachable: targetMask >= 0 && costVal < INF * 0.5,
+        selectedMask: Math.max(0, targetMask),
+        netValue: freePrize + (targetMask > 0 ? subsetPrize[targetMask] : 0) - costVal,
+        totalPrize: freePrize + (targetMask > 0 ? subsetPrize[targetMask] : 0),
+        totalCost: costVal,
+        shroudsUsed: targetK,
+        selectedTerminals,
+        treeCells,
+        shroudCells,
+        clearCells
+      };
     }
 
-    if (bestMask !== 0) {
-      traceIn(bestMask, 0, bestK);
-    }
+    const mainSol = reconstructSolution(bestMask, bestK, bestCost);
+    const { treeCells, shroudCells, clearCells, selectedTerminals } = mainSol;
 
-    const treeCells = [];
-    const shroudCells = [];
-    const clearCells = [];
-    for (const [v, mode] of chosenModeByVertex.entries()) {
-      const cellId = vertexCells[v][0];
-      treeCells.push(cellId);
-      if (mode === "shroud") shroudCells.push(cellId);
-      else clearCells.push(cellId);
-    }
-    treeCells.sort((a, b) => a - b);
-    shroudCells.sort((a, b) => a - b);
-    clearCells.sort((a, b) => a - b);
+    let presets = null;
+    if (problem.extractPresets) {
+      const exitIdx = terminals.findIndex((t) => t.kind === "exit");
+      const exitBit = exitIdx >= 0 ? 1 << exitIdx : 0;
+      const treasureBits = [];
+      let allTreasureBits = 0;
+      for (let i = 0; i < m; i++) {
+        if (terminals[i].kind === "treasure") {
+          treasureBits.push(1 << i);
+          allTreasureBits |= 1 << i;
+        }
+      }
+      const countTreasuresInMask = (mask) => {
+        let cnt = 0;
+        for (let i = 0; i < treasureBits.length; i++) {
+          if ((mask & treasureBits[i]) !== 0) cnt++;
+        }
+        return cnt;
+      };
 
-    const selectedTerminals = [];
-    for (let i = 0; i < m; i++) {
-      if ((bestMask & (1 << i)) !== 0) selectedTerminals.push(terminals[i]);
+      const baseRequired = requiredMask | exitBit;
+
+      // 1. Minimum-shroud solution reaching exit (picking max netValue / free-along-the-way treasures at that minimum k).
+      let minShroudCand = null;
+      if (exitBit > 0) {
+        for (let mask = 1; mask < numMasks; mask++) {
+          if ((mask & baseRequired) !== baseRequired) continue;
+          const off = mask * K;
+          for (let k = 0; k <= maxShrouds; k++) {
+            const c = rootDpIn[off + k];
+            if (c >= INF * 0.5) continue;
+            const net = freePrize + subsetPrize[mask] - c;
+            const tCnt = countTreasuresInMask(mask);
+            if (
+              !minShroudCand ||
+              k < minShroudCand.k ||
+              (k === minShroudCand.k &&
+                (tCnt > minShroudCand.tCnt || (tCnt === minShroudCand.tCnt && net > minShroudCand.net + 1e-9)))
+            ) {
+              minShroudCand = { mask, k, cost: c, net, tCnt };
+            }
+            break; // smallest reachable k for this mask is enough for min-shroud comparison
+          }
+        }
+      }
+
+      // 2. Best solution per shroud tier k (reaching exit when exitBit > 0, or best overall otherwise) to surface Pareto upgrade options.
+      const bestByK = new Map();
+      for (let mask = 1; mask < numMasks; mask++) {
+        if ((mask & baseRequired) !== baseRequired) continue;
+        const off = mask * K;
+        const tCnt = countTreasuresInMask(mask);
+        for (let k = 0; k <= maxShrouds; k++) {
+          const c = rootDpIn[off + k];
+          if (c >= INF * 0.5) continue;
+          const net = freePrize + subsetPrize[mask] - c;
+          const prev = bestByK.get(k);
+          if (!prev || tCnt > prev.tCnt || (tCnt === prev.tCnt && net > prev.net + 1e-9)) {
+            bestByK.set(k, { mask, k, cost: c, net, tCnt });
+          }
+        }
+      }
+
+      // Build Pareto frontier over shroud budget k (strictly more treasures or strictly higher netValue than lower k).
+      const paretoByShrouds = [];
+      let bestTreasuresSoFar = -1;
+      let bestNetSoFar = -Infinity;
+      const sortedKs = [...bestByK.keys()].sort((a, b) => a - b);
+      for (const k of sortedKs) {
+        const cand = bestByK.get(k);
+        if (cand.tCnt > bestTreasuresSoFar || cand.net > bestNetSoFar + 1e-6) {
+          bestTreasuresSoFar = Math.max(bestTreasuresSoFar, cand.tCnt);
+          bestNetSoFar = Math.max(bestNetSoFar, cand.net);
+          paretoByShrouds.push({
+            ...reconstructSolution(cand.mask, cand.k, cand.cost),
+            treasureCount: cand.tCnt
+          });
+        }
+      }
+
+      // 3. Max-treasure solution within shroud budget (reaching exit if exit terminal exists and is reachable).
+      let maxTreasureCand = null;
+      for (const cand of bestByK.values()) {
+        if (
+          !maxTreasureCand ||
+          cand.tCnt > maxTreasureCand.tCnt ||
+          (cand.tCnt === maxTreasureCand.tCnt &&
+            (cand.net > maxTreasureCand.net + 1e-9 ||
+              (Math.abs(cand.net - maxTreasureCand.net) <= 1e-9 && cand.k < maxTreasureCand.k)))
+        ) {
+          maxTreasureCand = cand;
+        }
+      }
+
+      // 4. All-known-treasures + exit query (even if unreachable within maxShrouds).
+      const allTreasMask = baseRequired | allTreasureBits;
+      const allTreasQuery = allTreasMask > 0 ? querySubset(allTreasMask, maxShrouds) : null;
+      const allKnownTreasures =
+        allTreasQuery && allTreasQuery.reachable
+          ? {
+              ...reconstructSolution(allTreasMask, allTreasQuery.shroudsUsed, allTreasQuery.cost),
+              treasureCount: treasureBits.length
+            }
+          : {
+              reachable: false,
+              selectedMask: allTreasMask,
+              netValue: -Infinity,
+              totalPrize: freePrize + (allTreasMask > 0 ? subsetPrize[allTreasMask] : 0),
+              totalCost: Infinity,
+              shroudsUsed: 0,
+              treasureCount: treasureBits.length,
+              selectedTerminals: [],
+              treeCells: [],
+              shroudCells: [],
+              clearCells: []
+            };
+
+      presets = {
+        recommended: mainSol,
+        minShroudExit: minShroudCand
+          ? {
+              ...reconstructSolution(minShroudCand.mask, minShroudCand.k, minShroudCand.cost),
+              treasureCount: minShroudCand.tCnt
+            }
+          : null,
+        maxTreasureWithinBudget: maxTreasureCand
+          ? {
+              ...reconstructSolution(maxTreasureCand.mask, maxTreasureCand.k, maxTreasureCand.cost),
+              treasureCount: maxTreasureCand.tCnt
+            }
+          : null,
+        allKnownTreasures,
+        paretoByShrouds
+      };
     }
 
     // Marginal cost/value for each terminal (used for treasure detour display: dp[S∪{t}] - dp[S]).
@@ -684,6 +838,7 @@
     }
 
     return {
+      reachable: true,
       netValue: bestNet,
       totalPrize: freePrize + subsetPrize[bestMask],
       totalCost: bestCost,
@@ -695,6 +850,7 @@
       shroudCells,
       clearCells,
       terminalMarginals,
+      presets,
       querySubset
     };
   }

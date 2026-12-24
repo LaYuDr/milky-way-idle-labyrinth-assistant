@@ -171,6 +171,7 @@
 
   // Design §5.3: derive numbered execution order from Steiner tree and segment by queue cap (3..7).
   // Priority: 1. adjacent positive-net treasure (dominance) -> 2. non-shroud toward exit -> 3. shroud -> 4. treasure branch.
+  // When prioritizeExitForTorch is true (tight torch budget), exit spine takes precedence over side treasures to lock descent first.
   function deriveGainExecutionOrder({
     size,
     rootIds = [0],
@@ -180,7 +181,8 @@
     terminals = [],
     selectedTerminals = [],
     exitId = size * size - 1,
-    queueCap = DEFAULT_QUEUE_CAP
+    queueCap = DEFAULT_QUEUE_CAP,
+    prioritizeExitForTorch = false
   } = {}) {
     const cap = Math.max(3, Math.min(7, Math.floor(Number(queueCap) || DEFAULT_QUEUE_CAP)));
     const rootSet = new Set(rootIds && rootIds.length ? rootIds : [0]);
@@ -282,8 +284,11 @@
         if (!isShroud && !adj) continue;
         let tier;
         let phase;
-        if (!isShroud && positiveTreasureSet.has(id)) {
-          tier = 1;
+        if (prioritizeExitForTorch && exitPathSet.has(id)) {
+          tier = isShroud ? 2.5 : 1;
+          phase = isShroud ? "shroud" : "exit";
+        } else if (!isShroud && positiveTreasureSet.has(id)) {
+          tier = prioritizeExitForTorch ? 2 : 1;
           phase = "dominance";
         } else if (!isShroud && exitPathSet.has(id)) {
           tier = 2;
@@ -523,6 +528,13 @@
       stage: workerResult.stage === "refined" ? "refined" : "coarse",
       steps,
       treasures,
+      treasureLedger: workerResult.treasureLedger || [],
+      plans: workerResult.plans || [],
+      defaultPlanId: workerResult.defaultPlanId || "recommended",
+      unknownStats: workerResult.unknownStats || null,
+      torchSafety: workerResult.torchSafety || null,
+      exitDiagnostic: workerResult.exitDiagnostic || null,
+      lowWinWhiteRooms: workerResult.lowWinWhiteRooms || [],
       beacon,
       next,
       comparison: workerResult.comparisonRows || [],

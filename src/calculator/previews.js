@@ -445,7 +445,13 @@
           `+${Math.max(0, Math.floor(ctx.finiteNumber(preview.targetLevel, 0)))}`
         );
         ctx.appendPreviewRow(tooltip, ctx.t("successRate"), ctx.formatPreviewPercent(preview.successChance));
+        if (ctx.finiteNumber(preview.challengeSuccess, 0) > 0) {
+          ctx.appendPreviewRow(tooltip, ctx.t("challengeSuccess"), ctx.formatPreviewPercent(preview.challengeSuccess));
+        }
         ctx.appendPreviewRow(tooltip, ctx.t("doubleProgress"), ctx.formatPreviewPercent(preview.doubleChance));
+        if (ctx.finiteNumber(preview.challengeDouble, 0) > 0) {
+          ctx.appendPreviewRow(tooltip, ctx.t("challengeDouble"), ctx.formatPreviewPercent(preview.challengeDouble));
+        }
         ctx.appendPreviewRow(
           tooltip,
           ctx.t("twoMinuteActions"),
@@ -502,7 +508,13 @@
           ctx.formatSkillingWorkPowerWithEffectiveProgress(preview.workPower, preview.effectiveProgressPerSuccess)
         );
         ctx.appendPreviewRow(tooltip, ctx.t("successRate"), ctx.formatPreviewPercent(preview.successChance));
+        if (ctx.finiteNumber(preview.challengeSuccess, 0) > 0) {
+          ctx.appendPreviewRow(tooltip, ctx.t("challengeSuccess"), ctx.formatPreviewPercent(preview.challengeSuccess));
+        }
         ctx.appendPreviewRow(tooltip, ctx.t("doubleProgress"), ctx.formatPreviewPercent(preview.doubleChance));
+        if (ctx.finiteNumber(preview.challengeDouble, 0) > 0) {
+          ctx.appendPreviewRow(tooltip, ctx.t("challengeDouble"), ctx.formatPreviewPercent(preview.challengeDouble));
+        }
         ctx.appendPreviewRow(
           tooltip,
           ctx.t("twoMinuteActions"),

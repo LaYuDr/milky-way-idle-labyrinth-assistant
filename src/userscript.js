@@ -54,6 +54,8 @@
         map.beaconAdvice?.remaining ?? null,
         map.beaconAdvice?.item ?? "",
         map.beaconAdvice?.count ?? null,
+        state?.characterLabyrinth?.torchCount ?? null,
+        state?.characterLabyrinth?.torchItemHrid ?? "",
         calculator?.context?.latestRoomEstimateByRoomKey?.size ?? 0
       ]);
       if (
@@ -62,7 +64,7 @@
         map.nodes.every((node, index) => node === lastNodes[index])
       ) {
         if (map.grid !== lastGrid || revealSignature !== lastRevealSignature) {
-          view?.updateReveal(map);
+          view?.updateReveal(map, { state, calculator });
           lastGrid = map.grid;
           lastRevealSignature = revealSignature;
         }
@@ -160,6 +162,7 @@
       observerMode = "";
       view?.destroy();
       calculator?.destroy();
+      if (typeof document !== "undefined") globalThis.MwiLabyrinthTooltip?.destroy?.(document);
       globalThis.MwiLabyrinthSidebar.destroy();
       if (globalThis[key] === instance) delete globalThis[key];
     }

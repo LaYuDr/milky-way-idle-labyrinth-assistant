@@ -529,6 +529,13 @@
         typeof ctx.getActiveCombatCommunityBuffs === "function"
           ? ctx.getActiveCombatCommunityBuffs(state)
           : { mooPass: false, comExp: 0 };
+      const combatTalismans = ctx.resolveRoomTalismans(
+        state,
+        initClientData,
+        useCurrentSetup ? null : loadout,
+        maxEnhancementByItem,
+        "combat"
+      );
 
       const playerDto = {
         hrid: "player1",
@@ -548,6 +555,7 @@
         labyrinthUpgrades: ctx.buildSimulatorLabyrinthUpgrades(ctx.resolveLabyrinthUpgradeLevels(options)),
         guildBuffs: ctx.getActiveGuildCombatShrineLevels(state),
         communityBuffs,
+        ...(combatTalismans.slots.length ? { slottedTalismans: combatTalismans.slots } : {}),
         debuffOnLevelGap: 0
       };
 
@@ -613,6 +621,7 @@
         },
         equipment,
         abilitySlots,
+        talismanSlotsCount: Array.isArray(playerDto.slottedTalismans) ? playerDto.slottedTalismans.length : 0,
         houseRoomCount: Object.keys(playerDto.houseRooms || {}).length,
         achievementCount: Object.keys(playerDto.achievements || {}).length
       };
@@ -1016,6 +1025,140 @@
       }
     };
 
+    // A loadout stores belt references separately from talisman IDs. Only committed
+    // rolls in unlocked slots contribute; never read pending/uncommitted reroll fields.
+    ctx.resolveRoomTalismans = function resolveRoomTalismans(
+      state,
+      initClientData,
+      loadout,
+      maxEnhancementByItem,
+      kind
+    ) {
+      const beltSlot = "/item_locations/belt";
+      let beltEntry = null;
+      if (loadout) {
+        beltEntry = ctx.resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem).get(beltSlot) || null;
+      } else {
+        beltEntry = ctx.getCurrentEquippedItemForLocation(state, beltSlot);
+      }
+      if (!beltEntry?.itemHrid) {
+        return { belt: null, talismanSlots: 0, talismanPower: 0, slots: [] };
+      }
+
+      const enhancementLevel = Math.min(
+        20,
+        Math.max(
+          0,
+          Math.floor(
+            ctx.resolveWearableEnhancement({ ...beltEntry, fromCurrentEquipment: true }, loadout, maxEnhancementByItem)
+          )
+        )
+      );
+      const belt = { hrid: String(beltEntry.itemHrid), enhancementLevel };
+      const detail = ctx.getItemDetailByHrid(state, initClientData, belt.hrid)?.equipmentDetail;
+      const maxSlotCount =
+        typeof ctx.getTalismanMaxSlotCount === "function" ? ctx.getTalismanMaxSlotCount(initClientData) : 3;
+      const talismanSlots = Math.min(
+        maxSlotCount,
+        Math.max(0, Math.floor(ctx.finiteNumber(detail?.combatStats?.talismanSlots, 0)))
+      );
+      const enhMult = ctx.getEnhancementBonusMultiplier(initClientData, belt.enhancementLevel);
+      const talismanPower =
+        ctx.finiteNumber(detail?.combatStats?.talismanPower, 0) +
+        ctx.finiteNumber(detail?.combatEnhancementBonuses?.talismanPower, 0) * enhMult;
+      if (talismanSlots <= 0) {
+        return { belt, talismanSlots: 0, talismanPower, slots: [] };
+      }
+
+      const expectedType = `/talisman_types/${kind}`;
+      const stones = state?.characterTalismanMap;
+      const lookupStone = (rawId) => {
+        const id = Number(rawId);
+        if (!Number.isFinite(id) || id <= 0 || !stones) return null;
+        if (ctx.isMapObject(stones)) return stones.get(id) || stones.get(String(id)) || null;
+        return stones[id] || stones[String(id)] || null;
+      };
+      const normalizeStone = (slotIndex, stone) => {
+        if (!stone || stone.talismanTypeHrid !== expectedType) return null;
+        const modifiers = (Array.isArray(stone.modifiers) ? stone.modifiers : [])
+          .filter((m) => m && m.hrid)
+          .map((m) => ({ hrid: String(m.hrid), grade: Math.max(1, Math.floor(ctx.finiteNumber(m.grade, 1))) }));
+        return { slotIndex, talismanTypeHrid: expectedType, modifiers };
+      };
+
+      const slots = [];
+      if (loadout) {
+        const idMap = loadout.talismanIdMap;
+        if (idMap && typeof idMap === "object") {
+          for (let slotIndex = 1; slotIndex <= talismanSlots; slotIndex += 1) {
+            const rawId = ctx.isMapObject(idMap)
+              ? (idMap.get(slotIndex) ?? idMap.get(String(slotIndex)))
+              : (idMap[slotIndex] ?? idMap[String(slotIndex)]);
+            const entry = normalizeStone(slotIndex, lookupStone(rawId));
+            if (entry) slots.push(entry);
+          }
+        }
+      } else if (stones) {
+        const currentBySlot = new Map();
+        const explicitIdMap =
+          state?.characterSlottedTalismanIdMap ||
+          state?.slottedTalismanIdMap ||
+          state?.characterTalismanIdMapByType?.[expectedType] ||
+          null;
+        if (explicitIdMap && typeof explicitIdMap === "object") {
+          for (let slotIndex = 1; slotIndex <= talismanSlots; slotIndex += 1) {
+            const rawId = ctx.isMapObject(explicitIdMap)
+              ? (explicitIdMap.get(slotIndex) ?? explicitIdMap.get(String(slotIndex)))
+              : (explicitIdMap[slotIndex] ?? explicitIdMap[String(slotIndex)]);
+            const entry = normalizeStone(slotIndex, lookupStone(rawId));
+            if (entry) currentBySlot.set(slotIndex, entry);
+          }
+        }
+        if (currentBySlot.size === 0) {
+          for (const [, stone] of ctx.getContainerEntries(stones)) {
+            if (!stone || stone.talismanTypeHrid !== expectedType) continue;
+            const slotIndex = Number(stone.slotIndex ?? stone.slotNumber ?? stone.talismanSlot ?? 0);
+            if (!Number.isInteger(slotIndex) || slotIndex < 1 || slotIndex > talismanSlots) continue;
+            if (currentBySlot.has(slotIndex)) continue;
+            const entry = normalizeStone(slotIndex, stone);
+            if (entry) currentBySlot.set(slotIndex, entry);
+          }
+        }
+        for (let slotIndex = 1; slotIndex <= talismanSlots; slotIndex += 1) {
+          if (currentBySlot.has(slotIndex)) slots.push(currentBySlot.get(slotIndex));
+        }
+      }
+
+      return { belt, talismanSlots, talismanPower, slots };
+    };
+
+    ctx.addSkillingTalismans = function addSkillingTalismans(
+      totals,
+      state,
+      initClientData,
+      loadout,
+      maxEnhancementByItem
+    ) {
+      if (!totals) return;
+      const { belt, talismanSlots, talismanPower, slots } = ctx.resolveRoomTalismans(
+        state,
+        initClientData,
+        loadout,
+        maxEnhancementByItem,
+        "skilling"
+      );
+      if (!belt || !slots.length || talismanSlots <= 0) return;
+      const modifierMap = ctx.getTalismanModifierDetailMap(state, initClientData);
+      const { stats } = ctx.computeTalismanStats(slots, talismanSlots, talismanPower, modifierMap, {
+        talismanTypeHrid: "/talisman_types/skilling",
+        targetHrid: "/talisman_modifier_targets/noncombat_stat"
+      });
+      for (const [key, value] of Object.entries(stats)) {
+        if (!Number.isFinite(Number(value))) continue;
+        totals[key] = ctx.finiteNumber(totals[key], 0) + Number(value);
+      }
+    };
+
     ctx.buildLoadoutNoncombatStatTotals = function buildLoadoutNoncombatStatTotals(
       state,
       initClientData,
@@ -1057,6 +1200,7 @@
         }
       }
 
+      ctx.addSkillingTalismans(totals, state, initClientData, loadout, maxEnhancementByItem);
       return totals;
     };
 
@@ -1098,10 +1242,18 @@
     ) {
       const loadoutInfo = ctx.getLabyrinthRoomLoadout(state, room);
       const fallback = ctx.cloneSkillingMetrics(fallbackMetrics);
+      const extractChallenge = (stats) => ({
+        challengeSuccess:
+          ctx.finiteNumber(stats?.skillingChallengeSuccess, 0) +
+          ctx.finiteNumber(stats?.[`${skillId}ChallengeSuccess`], 0),
+        challengeDouble: ctx.finiteNumber(stats?.skillingChallengeDoubleProgress, 0),
+        epiphany: ctx.finiteNumber(stats?.epiphany, 0)
+      });
       const loadout = loadoutInfo.loadout;
       if (!loadout) {
         return {
           metrics: fallback,
+          ...extractChallenge(state?.noncombatStats),
           loadoutInfo,
           mode: "current"
         };
@@ -1122,6 +1274,7 @@
 
       return {
         metrics,
+        ...extractChallenge(noncombatTotals),
         loadoutInfo,
         mode
       };
@@ -1134,7 +1287,8 @@
       roomLoadoutMetrics,
       crateMetrics,
       includePersonalBuffs,
-      labyrinthExperienceBonus = 0
+      labyrinthExperienceBonus = 0,
+      epiphanyBonus = 0
     ) {
       const { globalMetrics: globalWithoutPersonal } = ctx.getSkillingGlobalMetrics(state, skillId, actionTypeHrid, {
         includePersonalBuffs: false
@@ -1167,12 +1321,14 @@
       const genericMultiplier = Math.max(0, 1 + genericBonus);
       const skillingMultiplier = Math.max(0, 1 + skillingBonus);
       const skillMultiplier = Math.max(0, 1 + skillBonus);
-      const multiplier = genericMultiplier * skillingMultiplier * skillMultiplier;
+      const epiphanyMultiplier = Math.max(0, 1 + ctx.finiteNumber(epiphanyBonus, 0));
+      const multiplier = genericMultiplier * skillingMultiplier * skillMultiplier * epiphanyMultiplier;
 
       return {
         genericBonus,
         skillingBonus,
         skillBonus,
+        epiphanyBonus: ctx.finiteNumber(epiphanyBonus, 0),
         multiplier,
         totalBonus: multiplier - 1
       };

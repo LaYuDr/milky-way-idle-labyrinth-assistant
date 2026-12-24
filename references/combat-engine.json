@@ -3,10 +3,11 @@
   "upstreamSimulator": "MWI Combat Simulator",
   "upstreamVersion": "3.2.2",
   "upstreamCommit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "65e7c062451fa8f6b2029832861e90434f54da713f95fffe2bad4c2c57b469d1",
-  "workerSha256": "e08fa94df29537a908799dedc09d847ad6371d59ddab21259a9583eafcbd246b",
-  "experienceWorkerSha256": "e08fa94df29537a908799dedc09d847ad6371d59ddab21259a9583eafcbd246b",
-  "dataSha256": "f1a3637d993404d3579559a2d3f48e88745b1aac045c475898bee49a1b131c1f",
+  "dataProfile": "test-server",
+  "wasmSha256": "522ccaadae601eaedc1921b65bb4343999c6208fde6f0988c9781e6f2d03cce7",
+  "workerSha256": "ace50cd3d77b28a9985bca57ead9805257b8d06f7ae25e8d208ead362f9bf431",
+  "experienceWorkerSha256": "ace50cd3d77b28a9985bca57ead9805257b8d06f7ae25e8d208ead362f9bf431",
+  "dataSha256": "250a3783490bc6950b193418b86bf0d612f555d9be0199fa93253bff2cbb4ae6",
   "authors": [
     "AmVoidGuy",
     "shykai",
@@ -15,5 +16,5 @@
     "Yinhr",
     "柆雨"
   ],
-  "workerExtension": "Unified mwi-labyrinth-engine WASM + mid-fight evaluate_resume + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
+  "workerExtension": "Unified mwi-labyrinth-engine WASM + test-server rules (belt, combat talismans, overallResistance, shield_bash/provoke, updated monsters/items) + live-server fallback + mid-fight evaluate_resume + prefix-aligned Mulberry32 seeding (baseSeed=88421001) + exact 7-skill XP."
 }

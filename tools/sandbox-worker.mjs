@@ -90,7 +90,7 @@ function makeDeepPolicy(profile, options = {}) {
     if (obs.beaconCount > 0 && belief.unknownIds.length > 0 && (hasBlockingUncertainty || torchScarce)) {
       const unknownOnTree = st.treeCells.filter((id) => built.problem.cells[id]?.unknown).length;
       const shouldCheckBeacon =
-        (!exitCleared && (st.shroudsUsed > 0 || unknownOnTree >= 2)) ||
+        (!exitCleared && (!built.exitReachableInKnown || st.shroudsUsed > 0 || unknownOnTree >= 2)) ||
         (exitCleared && belief.hiddenTreasures > 0 && obs.torchCount > 4);
       if (shouldCheckBeacon) {
         const screened = rollout.screenBeaconCandidates(obs, belief, {

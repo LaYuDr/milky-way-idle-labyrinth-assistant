@@ -238,7 +238,10 @@
         houseRooms: ctx.buildHouseRoomLevelMap(state),
         achievements: ctx.buildAchievementCompletionMap(state),
         labyrinth: ctx.buildSimulatorLabyrinthImportLevels(playerDto?.labyrinthUpgrades),
-        guildBuffs: playerDto?.guildBuffs || ctx.getActiveGuildCombatShrineLevels(state)
+        guildBuffs: playerDto?.guildBuffs || ctx.getActiveGuildCombatShrineLevels(state),
+        ...(Array.isArray(playerDto?.slottedTalismans) && playerDto.slottedTalismans.length
+          ? { slottedTalismans: ctx.deepCloneJson(playerDto.slottedTalismans) }
+          : {})
       };
     };
 
@@ -353,7 +356,10 @@
           houseRooms: setup.houseRooms,
           guildBuffs: setup.guildBuffs,
           achievements: setup.achievements,
-          labyrinth: setup.labyrinth
+          labyrinth: setup.labyrinth,
+          ...(Array.isArray(setup.slottedTalismans) && setup.slottedTalismans.length
+            ? { slottedTalismans: setup.slottedTalismans }
+            : {})
         }
       };
     };
@@ -530,7 +536,8 @@
           "/item_locations/neck",
           "/item_locations/earrings",
           "/item_locations/ring",
-          "/item_locations/charm"
+          "/item_locations/charm",
+          "/item_locations/belt"
         ].filter(Boolean);
         for (const slotKey of candidateSlots) {
           const cur = ctx.getCurrentEquippedItemForLocation(state, slotKey);
@@ -573,6 +580,17 @@
       );
       const houseRooms = ctx.buildHouseRoomLevelMap(state);
       const equipment = ctx.buildSkillingRoomEquipmentList(state, room, actionTypeHrid, maxEnhancementByItem);
+      const loadoutInfo = ctx.getLabyrinthRoomLoadout(state, room);
+      const skillingTalismans =
+        typeof ctx.resolveRoomTalismans === "function"
+          ? ctx.resolveRoomTalismans(
+              state,
+              initClientData,
+              loadoutInfo?.loadout || null,
+              maxEnhancementByItem,
+              "skilling"
+            )
+          : { slots: [] };
 
       return {
         source: ctx.SIMULATOR_BRIDGE_SOURCE,
@@ -587,7 +605,8 @@
         teaCrateItemHrid,
         labyrinthUpgrades,
         houseRooms,
-        equipment
+        equipment,
+        ...(skillingTalismans.slots.length ? { slottedTalismans: skillingTalismans.slots } : {})
       };
     };
 

@@ -31,7 +31,7 @@
     collapse.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>';
     launcher.append(collapse);
     launcher.tabIndex = 0;
-    launcher.title = "拖动移动面板，双击恢复原位；也可用方向键移动、Home 恢复原位";
+    launcher.title = "拖动移动 · 双击复原";
     launcher.setAttribute("aria-label", "移动迷宫助手面板：方向键移动，Home 恢复原位");
     function save() {
       try {

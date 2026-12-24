@@ -199,7 +199,6 @@ try {
     assert.equal(await btnSpeed.getAttribute("aria-checked"), "true");
     assert.equal(await deepPanel.isHidden(), true);
     assert.equal(await page.locator(".mwi-lab-deep-marker").count(), 0);
-    assert.match(await page.locator(".mwi-lab-next-action").textContent(), /下一步：下一格/);
     const migratedV2 = await page.evaluate(() =>
       JSON.parse(window.localStorage.getItem("mwi-labyrinth:route-display:v2"))
     );
@@ -245,10 +244,24 @@ try {
     assert.equal(await page.locator(".mwi-lab-deep-caliber").count(), 0);
 
     const rowTexts = await page.locator("#mwi-labyrinth-deep-panel tbody tr td:first-child").allTextContents();
-    assert.ok(rowTexts.some((t) => t.includes("直奔出口")));
-    assert.ok(rowTexts.some((t) => t.includes("全宝箱")));
-    assert.ok(rowTexts.some((t) => t.includes("收益推荐")));
-    assert.ok(rowTexts.some((t) => t.includes("开忽略跳过")));
+    assert.ok(rowTexts.some((t) => t.includes("收益推荐") || t.includes("止损推荐")));
+    assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-pref-btn").count(), 3);
+    assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-unknown").isHidden(), false);
+    // Verify zero fog cells are marked as route steps in gain mode!
+    const fogSteps = await page.evaluate(() => {
+      const nodes = [...document.querySelectorAll("[data-room-x][data-room-y]")];
+      return nodes.filter((el) => {
+        if (!el.querySelector(".mwi-lab-route")) return false;
+        const x = Number(el.dataset.roomX);
+        const y = Number(el.dataset.roomY);
+        const isExit = x === 7 && y === 7;
+        const hasLevel = Boolean(el.querySelector('[class*="LabyrinthPanel_roomLevel"]')?.textContent?.trim());
+        const hasIcon = Boolean(el.querySelector('[class*="LabyrinthPanel_roomIcon"]'));
+        const cleared = el.className.includes("LabyrinthPanel_clearedRoom");
+        return !isExit && !hasLevel && !hasIcon && !cleared;
+      }).length;
+    });
+    assert.equal(fogSteps, 0, "gain strategy must never route through unrevealed fog cells");
 
     // Check beacon quantity cap = 0 disables gain beacon recommendation
     await page.locator("#mwi-lab-beacon-quantity").fill("0");
@@ -289,7 +302,7 @@ try {
 
     await btnOff.click();
     await waitMarkers(false);
-    assert.equal(await page.locator(".mwi-lab-next-action").isHidden(), true);
+    assert.equal(await deepPanel.isHidden(), true);
 
     // 5. Switch to gain, then change floor -> resets per-floor override to off (floor 12 >= 6), zero leftover markers!
     await btnGain.click();

@@ -1,6 +1,6 @@
 {
   "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "65e7c062451fa8f6b2029832861e90434f54da713f95fffe2bad4c2c57b469d1",
+  "wasmSha256": "522ccaadae601eaedc1921b65bb4343999c6208fde6f0988c9781e6f2d03cce7",
   "cases": [
     {
       "params": {
@@ -36,10 +36,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 7,
+        "successes": 9,
         "failedByDeath": 0,
-        "failedByTimeout": 10,
-        "totalSpentSeconds": 1836.9523809523814
+        "failedByTimeout": 8,
+        "totalSpentSeconds": 1677.1428571428573
       }
     },
     {
@@ -79,7 +79,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1111.0243902439033
+        "totalSpentSeconds": 1098.4390243902449
       }
     },
     {
@@ -119,7 +119,7 @@
         "successes": 10,
         "failedByDeath": 0,
         "failedByTimeout": 7,
-        "totalSpentSeconds": 1638.4761904761906
+        "totalSpentSeconds": 1711.4285714285713
       }
     },
     {
@@ -159,7 +159,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1013.1707317073174
+        "totalSpentSeconds": 993.4634146341466
       }
     },
     {
@@ -196,10 +196,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 9,
+        "successes": 10,
         "failedByDeath": 0,
-        "failedByTimeout": 8,
-        "totalSpentSeconds": 1676.1904761904766
+        "failedByTimeout": 7,
+        "totalSpentSeconds": 1705.7142857142858
       }
     },
     {
@@ -239,7 +239,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1165.5609756097563
+        "totalSpentSeconds": 1132.8780487804877
       }
     },
     {
@@ -279,7 +279,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 353.52380952380963
+        "totalSpentSeconds": 320
       }
     },
     {
@@ -319,7 +319,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1383.024390243903
+        "totalSpentSeconds": 1182.8292682926833
       }
     },
     {
@@ -359,7 +359,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 338.28571428571433
+        "totalSpentSeconds": 320
       }
     },
     {
@@ -397,9 +397,9 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 16,
-        "failedByTimeout": 1,
-        "totalSpentSeconds": 1110.804878048781
+        "failedByDeath": 17,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1039.7317073170734
       }
     },
     {
@@ -439,7 +439,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 335.23809523809524
+        "totalSpentSeconds": 331.42857142857144
       }
     },
     {
@@ -479,7 +479,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1321.7560975609758
+        "totalSpentSeconds": 1174.0487804878053
       }
     },
     {
@@ -516,10 +516,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 15,
+        "successes": 17,
         "failedByDeath": 0,
-        "failedByTimeout": 2,
-        "totalSpentSeconds": 1328.0000000000002
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1228.5714285714287
       }
     },
     {
@@ -559,7 +559,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1180.6829268292688
+        "totalSpentSeconds": 1033.8536585365857
       }
     },
     {
@@ -596,10 +596,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 15,
+        "successes": 14,
         "failedByDeath": 0,
-        "failedByTimeout": 2,
-        "totalSpentSeconds": 1309.7142857142862
+        "failedByTimeout": 3,
+        "totalSpentSeconds": 1262.8571428571431
       }
     },
     {
@@ -639,7 +639,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1165.7804878048787
+        "totalSpentSeconds": 1085.1463414634152
       }
     },
     {
@@ -679,7 +679,7 @@
         "successes": 13,
         "failedByDeath": 0,
         "failedByTimeout": 4,
-        "totalSpentSeconds": 1441.2111801242238
+        "totalSpentSeconds": 1462.857142857143
       }
     },
     {
@@ -717,9 +717,9 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 14,
-        "failedByTimeout": 3,
-        "totalSpentSeconds": 1522.9268292682934
+        "failedByDeath": 16,
+        "failedByTimeout": 1,
+        "totalSpentSeconds": 1550.8292682926835
       }
     },
     {
@@ -759,7 +759,7 @@
         "successes": 15,
         "failedByDeath": 0,
         "failedByTimeout": 2,
-        "totalSpentSeconds": 1538.2857142857147
+        "totalSpentSeconds": 1702.8571428571424
       }
     },
     {
@@ -799,7 +799,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1612.016446486926
+        "totalSpentSeconds": 1392.139793451992
       }
     },
     {
@@ -851,9 +851,10 @@
         "successes": 0,
         "failedByDeath": 40,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1151.4285714285716
+        "totalSpentSeconds": 1008.0952380952381
       }
     }
   ],
-  "engine": "mwi-labyrinth-engine"
+  "engine": "mwi-labyrinth-engine",
+  "dataProfile": "test-server"
 }

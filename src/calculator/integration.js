@@ -16,6 +16,8 @@
     };
     const SIGNATURE_DICT_KEYS = [
       "characterLoadoutDict",
+      "characterTalismanMap",
+      "noncombatStats",
       "abilityCombatTriggersDict",
       "characterAbilityMap",
       "characterHouseRoomDict",
@@ -565,26 +567,26 @@
       liveTitle = ctx.formatLabyrinthLiveEstimateTitle;
     ctx.formatLabyrinthLiveEstimateText = (estimate) => {
       if (estimate?.isCombat) {
-        if (estimate.loading) return " 战斗实时胜率计算中...";
-        if (estimate.dataHealth === "mismatch") return " 怪物/战斗状态不一致，已撤下建议";
+        if (estimate.loading) return " 胜率计算中…";
+        if (estimate.dataHealth === "mismatch") return " 状态不一致";
         if (!Number.isFinite(estimate.clearChance)) return "";
         const isWasmResume = estimate.engineMode === "wasm-resume";
         const curText = `${isWasmResume ? "实时" : "实时约"} ${formatCombatPct(estimate.clearChance)}`;
         const freshPart = Number.isFinite(estimate.freshChance)
-          ? `｜开局 ${formatCombatPct(estimate.freshChance)}`
+          ? ` · 开局 ${formatCombatPct(estimate.freshChance)}`
           : "";
         if (!ctx.restartAdviceEnabled) return ` ${curText}${freshPart}`;
         const state = ctx.getRestartAdviceState(estimate);
         const suffix = {
-          restart: `｜建议撤离后重新开始，省约 ${Math.max(0, Math.floor(estimate?.restart?.saving || 0))} 秒`,
-          continue: "｜继续本场",
-          warmup: "｜观察中",
-          "low-confidence": "｜低置信",
-          "death-dominated": "｜未计己方血量",
-          dryad: "｜怪物会回血",
-          stale: "｜数据已停更",
-          mismatch: "｜状态不一致",
-          done: "｜已击败目标",
+          restart: ` · 重开省 ${Math.max(0, Math.floor(estimate?.restart?.saving || 0))}s`,
+          continue: " · 继续本场",
+          warmup: " · 观察中",
+          "low-confidence": " · 低置信",
+          "death-dominated": " · 未计己血",
+          dryad: " · 怪物回血",
+          stale: " · 数据停更",
+          mismatch: " · 状态不一致",
+          done: " · 已击败",
           unavailable: ""
         }[state];
         return ` ${curText}${freshPart}${suffix || ""}`;
@@ -594,7 +596,7 @@
         ? estimate.restart.commitSaving
         : estimate?.restart?.saving || 0;
       const suffix = {
-        restart: ` · 建议撤离后重新开始，省约 ${Math.max(0, Math.floor(skillingSaving))} 秒`,
+        restart: ` · 重开省 ${Math.max(0, Math.floor(skillingSaving))}s`,
         continue: estimate?.attemptsLeft === 0 ? " · 等待本场结束" : " · 继续本场",
         done: " · 已达目标",
         mismatch: " · 房间不一致",
@@ -821,7 +823,7 @@
           : estimate?.restart?.saving || 0;
       const r = estimate.restart;
       const badgeLabelMap = {
-        restart: `建议撤离重开 · 省 ${Math.max(0, Math.floor(displaySaving))}s`,
+        restart: `建议重开 · 省 ${Math.max(0, Math.floor(displaySaving))}s`,
         continue:
           estimate?.isCombat && r?.confirming
             ? "重开确认中"
@@ -981,22 +983,22 @@
 #mwi-labyrinth-calc-dock button,#mwi-labyrinth-calc-dock input[type="number"]{min-height:28px;font-size:12px;}
 #mwi-labyrinth-calc-dock .${ctx.CONTROL_DISTRIBUTION_TOGGLE_CLASS}{font-size:11px;line-height:1.4;}
 .${ctx.CONTROL_CLASS}{flex-wrap:wrap;max-width:100%;background:transparent;border:0;padding:8px 0;}
-.${ctx.LIVE_ACTION_RATE_CLASS}{white-space:normal;max-width:calc(100% - 6px);line-height:1.5;vertical-align:top;}
+.${ctx.LIVE_ACTION_RATE_CLASS}{white-space:nowrap;max-width:calc(100% - 6px);overflow:hidden;text-overflow:ellipsis;line-height:1.2;vertical-align:bottom;}
 .${ctx.LIVE_ACTION_RATE_CLASS}[data-restart-advice="restart"]{font-weight:650;}
 #${ctx.LIVE_ROOM_CARD_ID}{margin:0 0 8px;padding:8px;border-radius:8px;border:1px solid #30344d;background:#171928;color:#edf0fa;font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;box-sizing:border-box;max-width:100%;}
 #${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"]{border-color:rgba(233,196,135,.55);background:linear-gradient(180deg,rgba(233,196,135,.09),rgba(233,196,135,.03)),#171928;}
 #${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"],#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"]{border-color:#3f4565;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 6px;margin-bottom:4px;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__title{font-size:12px;font-weight:650;color:#edf0fa;min-width:0;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 1 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(145,223,203,.14);color:#91dfcb;white-space:normal;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__head{display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__title{font-size:12px;font-weight:650;color:#edf0fa;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__pill{flex:0 0 auto;max-width:100%;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600;background:rgba(145,223,203,.14);color:#91dfcb;white-space:nowrap;}
 #${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__pill{background:rgba(233,196,135,.2);color:#e9c487;}
 #${ctx.LIVE_ROOM_CARD_ID}[data-advice="warmup"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="unavailable"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="low-confidence"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="death-dominated"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="dryad"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="stale"] .mwi-labyrinth-calc-live-card__pill,#${ctx.LIVE_ROOM_CARD_ID}[data-advice="mismatch"] .mwi-labyrinth-calc-live-card__pill{background:#24283f;color:#b7bfd4;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__metrics{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 6px;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:15px;font-weight:700;color:#91dfcb;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__metrics{display:flex;flex-wrap:nowrap;align-items:baseline;justify-content:space-between;gap:6px;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__chance{font-size:15px;font-weight:700;color:#91dfcb;white-space:nowrap;}
 #${ctx.LIVE_ROOM_CARD_ID}[data-advice="restart"] .mwi-labyrinth-calc-live-card__chance{color:#e9c487;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__fresh{font-size:11px;color:#9da6be;white-space:nowrap;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#9da6be;margin-top:2px;overflow-wrap:anywhere;}
-#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#b7bfd4;margin-top:2px;overflow-wrap:anywhere;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__eta{font-size:11px;color:#9da6be;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+#${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__reason{font-size:11px;color:#b7bfd4;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions{margin:0 0 7px;padding:0 0 7px;border-bottom:1px solid #262a40;display:flex;flex-direction:column;gap:5px;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__actions[hidden]{display:none;}
 #${ctx.LIVE_ROOM_CARD_ID} .mwi-labyrinth-calc-live-card__action-row{display:flex;align-items:center;}

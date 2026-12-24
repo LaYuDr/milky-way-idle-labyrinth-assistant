@@ -13,6 +13,18 @@
     TOKEN_EQUIVALENT: "token_equivalent"
   });
 
+  // 3-tier shroud preference presets (avoids requiring an offline value table for routine play).
+  const SHROUD_PREFERENCES = Object.freeze({
+    save: Object.freeze({ id: "save", label: "省篷冲层", shroudScale: 1.65 }),
+    balanced: Object.freeze({ id: "balanced", label: "均衡", shroudScale: 1.0 }),
+    greedy: Object.freeze({ id: "greedy", label: "贪箱", shroudScale: 0.55 })
+  });
+
+  function normalizeShroudPreference(pref) {
+    if (typeof pref === "string" && Object.hasOwn(SHROUD_PREFERENCES, pref)) return pref;
+    return "balanced";
+  }
+
   // Token-equivalent weights (budget-constrained pure reward in token equivalents).
   const DEFAULT_TOKEN_WEIGHTS = Object.freeze({
     token: 1,
@@ -275,8 +287,10 @@
   function buildPlannerValueParams(obs, options = {}) {
     const floor = Math.max(1, Math.floor(Number(obs?.currentFloor) || 1));
     const cfg = normalizePricingConfig(options.pricing || options);
+    const shroudPreference = normalizeShroudPreference(options.shroudPreference ?? options.pricing?.shroudPreference);
+    const shroudScale = SHROUD_PREFERENCES[shroudPreference].shroudScale;
     const direct = directSupplyCosts(cfg);
-    const shadow = getShadowPrices(
+    const rawShadow = getShadowPrices(
       options.valueTable || null,
       floor,
       obs?.shroudCount ?? 0,
@@ -284,6 +298,13 @@
       obs?.torchCount ?? 0,
       cfg
     );
+    const scaledShroudShadow = rawShadow.shroud * shroudScale;
+    const shroudDelta = scaledShroudShadow - rawShadow.shroud;
+    const shadow = {
+      ...rawShadow,
+      shroud: scaledShroudShadow,
+      continuationValue: (ns, nb, nt) => Math.max(0, rawShadow.continuationValue(ns, nb, nt) + ns * shroudDelta)
+    };
     const torchConsume = expectedTorchConsumption(obs?.torchItemHrid || "/items/expert_torch");
 
     const challengeVec = expectedRoomRewards(ROOM_TYPE.SKILLING, floor);
@@ -292,6 +313,8 @@
 
     return {
       pricingMode: cfg.mode,
+      shroudPreference,
+      shroudScale,
       refundUnusedSupplies: cfg.refundUnusedSupplies,
       lambdaTime: cfg.lambdaTime,
       shadowSource: shadow.source,
@@ -372,6 +395,8 @@
 
   return {
     PRICING_MODE,
+    SHROUD_PREFERENCES,
+    normalizeShroudPreference,
     DEFAULT_TOKEN_WEIGHTS,
     DEFAULT_SHADOW_PRICES,
     DEFAULT_TORCH_BUCKETS,

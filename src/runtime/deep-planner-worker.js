@@ -74,7 +74,7 @@
     function makeRoomEvaluator(payload) {
       const roomEvalById = payload.roomEvalById || {};
       const roomTypePriors = payload.roomTypePriors || {};
-      const fallbackWin = Number.isFinite(payload.defaultUnknownWinRate) ? payload.defaultUnknownWinRate : 0.35;
+      const skipContext = payload.skipContext || null;
 
       return function evaluateRoom(room) {
         if (!room) return { winRate: 0, avgClearSeconds: 120, avgFailSeconds: 120, wouldSkip: true };
@@ -85,12 +85,22 @@
         if (key && roomTypePriors[key]) {
           return roomTypePriors[key];
         }
-        return {
-          winRate: room.passable === true ? Math.max(0.85, fallbackWin) : room.passable === false ? 0.05 : fallbackWin,
-          avgClearSeconds: 55,
-          avgFailSeconds: 120,
-          wouldSkip: room.passable === false
-        };
+        if (room.passable === false) {
+          return { winRate: 0, avgClearSeconds: 120, avgFailSeconds: 120, wouldSkip: true };
+        }
+        if (room.passable === true) {
+          return { winRate: 0.85, avgClearSeconds: 55, avgFailSeconds: 120, wouldSkip: false };
+        }
+        if (skipContext && key) {
+          const skipped = r.wouldRoomBeSkipped(room, skipContext);
+          return {
+            winRate: skipped ? 0 : 0.85,
+            avgClearSeconds: 55,
+            avgFailSeconds: 120,
+            wouldSkip: skipped
+          };
+        }
+        return null;
       };
     }
 
@@ -106,60 +116,218 @@
       return "等待";
     }
 
-    function buildComparisonRows(obs, built, stRes, vp, altManualRes) {
-      const exitId = obs.size * obs.size - 1;
-      const terms = stRes.terminals || [];
-      const exitIdx = terms.findIndex((t) => t.id === exitId);
-      const exitMask = exitIdx >= 0 ? 1 << exitIdx : 0;
-      let allTreasureMask = exitMask;
-      let knownTreasureCount = 0;
-      for (let i = 0; i < terms.length; i++) {
-        if (terms[i].kind === "treasure") {
-          allTreasureMask |= 1 << i;
-          knownTreasureCount++;
+    function estimatePlanSeconds(cellsList, builtCells) {
+      let sec = 0;
+      for (const id of cellsList || []) {
+        const info = builtCells[id];
+        if (!info || info.cleared) continue;
+        if (Number.isFinite(info.expectedSeconds) && info.expectedSeconds < 3600) sec += info.expectedSeconds;
+        else sec += 1;
+      }
+      return sec;
+    }
+
+    function buildTreasureLedger(obs, stRes) {
+      const size = obs.size;
+      const ledger = [];
+      for (const m of Object.values(stRes.terminalMarginals || {})) {
+        if (m.kind !== "treasure") continue;
+        const x = m.id % size;
+        const y = Math.floor(m.id / size);
+        const extraShrouds = Math.max(0, Math.round(Number(m.extraShrouds) || 0));
+        const marginalNet = Number(m.marginalNet);
+        let reason;
+        if (m.included && extraShrouds === 0) {
+          reason = "顺路 +0 篷（必拿）";
+        } else if (m.included) {
+          reason = `+${extraShrouds} 篷，净收益 ${marginalNet >= 0 ? "+" : ""}${marginalNet.toFixed(1)}`;
+        } else if (Number.isFinite(marginalNet)) {
+          reason = `+${extraShrouds} 篷，净收益 ${marginalNet >= 0 ? "+" : ""}${marginalNet.toFixed(1)}（不划算）`;
+        } else {
+          reason = "斗篷不足或未连通";
+        }
+        ledger.push({
+          id: m.id,
+          x,
+          y,
+          included: Boolean(m.included),
+          extraShrouds,
+          marginalCost: m.marginalCost,
+          marginalNet,
+          prize: m.prize,
+          reason
+        });
+      }
+      ledger.sort((a, b) => Number(b.included) - Number(a.included) || a.extraShrouds - b.extraShrouds || a.id - b.id);
+      return ledger;
+    }
+
+    function buildPlanPresets(obs, belief, built, stRes, vp, queueCap) {
+      const size = obs.size;
+      const exitId = size * size - 1;
+      const exitAlreadyCleared = r.isRoomCleared(obs, size - 1, size - 1);
+      const presets = stRes.presets || null;
+      const knownTreasureTotal = (stRes.terminals || []).filter((t) => t.kind === "treasure").length;
+
+      const makePlanEntry = (id, label, sol, extra = {}) => {
+        if (!sol || sol.reachable === false) {
+          return {
+            id,
+            label,
+            reachable: false,
+            expectedValue: 0,
+            baseNetValue: 0,
+            opportunityValue: 0,
+            knownTreasures: extra.knownTreasures ?? 0,
+            expectedFoundTreasures: 0,
+            expectedTreasures: 0,
+            expectedShrouds: extra.shroudsNeeded ?? 0,
+            shroudsUsed: extra.shroudsNeeded ?? 0,
+            revealUnknownCount: 0,
+            exitProb: 0,
+            exitIncluded: false,
+            expectedSeconds: 0,
+            torchSafety: null,
+            orderedSteps: [],
+            segments: [],
+            firstBatchEnd: 0,
+            clearCells: [],
+            shroudCells: [],
+            isRecommended: Boolean(extra.isRecommended),
+            note: extra.note || ""
+          };
+        }
+
+        const clearCells = sol.clearCells || [];
+        const shroudCells = sol.shroudCells || [];
+        const routeCells = [...new Set([...clearCells, ...shroudCells])];
+        const opp = bMod.evaluateRouteOpportunity(obs, belief, routeCells, {
+          treasureValue: vp.treasureValue,
+          torchUnitCost: vp.torchUnitCost
+        });
+        const torchSafety = bMod.evaluateTorchSafety(obs, clearCells, shroudCells, { variants: vp.variants });
+        const ordered = rpMod.deriveGainExecutionOrder({
+          size,
+          rootIds: built.rootIds,
+          clearCells,
+          shroudCells,
+          cells: built.problem.cells,
+          terminals: stRes.terminals || [],
+          selectedTerminals: sol.selectedTerminals || [],
+          queueCap,
+          prioritizeExitForTorch: torchSafety.insufficient
+        });
+        const knownTreasures = (sol.selectedTerminals || []).filter((t) => t.kind === "treasure").length;
+        const exitIncluded = exitAlreadyCleared || (sol.selectedTerminals || []).some((t) => t.id === exitId);
+
+        return {
+          id,
+          label,
+          reachable: true,
+          expectedValue: sol.netValue + opp.totalOpportunityValue,
+          baseNetValue: sol.netValue,
+          opportunityValue: opp.totalOpportunityValue,
+          knownTreasures,
+          expectedFoundTreasures: opp.expectedFoundTreasures,
+          expectedTreasures: knownTreasures + opp.expectedFoundTreasures,
+          expectedShrouds: sol.shroudsUsed || 0,
+          shroudsUsed: sol.shroudsUsed || 0,
+          revealUnknownCount: opp.revealUnknownCount,
+          exitProb: exitIncluded ? 1 : 0,
+          exitIncluded,
+          expectedSeconds: estimatePlanSeconds(clearCells, built.problem.cells),
+          torchSafety,
+          orderedSteps: ordered.steps,
+          segments: ordered.segments,
+          firstBatchEnd: ordered.firstBatchEnd,
+          clearCells,
+          shroudCells,
+          isRecommended: Boolean(extra.isRecommended),
+          note: extra.note || ""
+        };
+      };
+
+      const plans = [];
+      const seenSignature = new Set();
+      const sigOf = (sol) =>
+        sol && sol.reachable !== false
+          ? `${sol.selectedMask}|${sol.shroudsUsed}|${(sol.shroudCells || []).join(",")}`
+          : null;
+
+      const recLabel = built.exitStatus === "shroud_shortage" ? "止损推荐" : "收益推荐";
+      const recSol = presets?.recommended || stRes;
+      const recEntry = makePlanEntry("recommended", recLabel, recSol, { isRecommended: true });
+      plans.push(recEntry);
+      if (sigOf(recSol)) seenSignature.add(sigOf(recSol));
+
+      if (presets?.minShroudExit && presets.minShroudExit.reachable) {
+        const msSig = sigOf(presets.minShroudExit);
+        if (msSig && !seenSignature.has(msSig)) {
+          seenSignature.add(msSig);
+          plans.push(
+            makePlanEntry("min_shroud_exit", `最少斗篷(${presets.minShroudExit.shroudsUsed}篷)`, presets.minShroudExit)
+          );
         }
       }
 
-      const estimateSeconds = (cellsList) => {
-        let sec = 0;
-        for (const id of cellsList) {
-          const info = built.problem.cells[id];
-          if (info?.expectedSeconds && Number.isFinite(info.expectedSeconds)) sec += info.expectedSeconds;
-          else sec += 25;
-        }
-        return sec;
-      };
+      // Surface up to 2 Pareto shroud-upgrade tiers (e.g., +2 shrouds for +1 treasure on high floors).
+      let addedTiers = 0;
+      for (const tier of presets?.paretoByShrouds || []) {
+        if (addedTiers >= 2) break;
+        const tSig = sigOf(tier);
+        if (!tSig || seenSignature.has(tSig)) continue;
+        seenSignature.add(tSig);
+        plans.push(
+          makePlanEntry(`shroud_tier_${tier.shroudsUsed}`, `${tier.treasureCount}宝(${tier.shroudsUsed}篷)`, tier)
+        );
+        addedTiers++;
+      }
 
-      const directExit = exitMask
-        ? stRes.querySubset(exitMask, obs.shroudCount || 0)
-        : { reachable: true, cost: 0, shroudsUsed: 0, netValue: 0 };
-      const allTreasures = allTreasureMask ? stRes.querySubset(allTreasureMask, obs.shroudCount || 0) : directExit;
+      if (knownTreasureTotal > 0 && presets?.allKnownTreasures) {
+        const allSol = presets.allKnownTreasures;
+        const allSig = sigOf(allSol);
+        if (!allSol.reachable) {
+          plans.push(
+            makePlanEntry("all_known_treasures", `全宝箱(${knownTreasureTotal})`, allSol, {
+              knownTreasures: knownTreasureTotal,
+              note: "斗篷不足"
+            })
+          );
+        } else if (allSig && !seenSignature.has(allSig)) {
+          seenSignature.add(allSig);
+          plans.push(makePlanEntry("all_known_treasures", `全宝箱(${knownTreasureTotal})`, allSol));
+        }
+      }
+
+      return plans;
+    }
+
+    function buildComparisonRows(obs, built, stRes, vp, altManualRes, plans = null) {
+      if (Array.isArray(plans) && plans.length > 0) {
+        return plans.map((p) => ({
+          id: p.id,
+          label: p.label,
+          expectedValue: p.expectedValue,
+          baseNetValue: p.baseNetValue,
+          opportunityValue: p.opportunityValue,
+          knownTreasures: p.knownTreasures,
+          expectedTreasures: p.expectedTreasures,
+          expectedShrouds: p.expectedShrouds,
+          revealUnknownCount: p.revealUnknownCount,
+          exitProb: p.exitProb,
+          expectedSeconds: p.expectedSeconds,
+          torchSafety: p.torchSafety,
+          reachable: p.reachable,
+          isRecommended: p.isRecommended,
+          note: p.note || ""
+        }));
+      }
+      const exitId = obs.size * obs.size - 1;
       const recTreasures = (stRes.selectedTerminals || []).filter((t) => t.kind === "treasure").length;
       const recHasExit =
         r.isRoomCleared(obs, obs.size - 1, obs.size - 1) ||
         (stRes.selectedTerminals || []).some((t) => t.id === exitId);
-
-      const rows = [
-        {
-          id: "direct_exit",
-          label: "直奔出口",
-          expectedValue: directExit.reachable ? directExit.netValue : 0,
-          expectedTreasures: 0,
-          exitProb: directExit.reachable ? 1 : 0,
-          expectedShrouds: directExit.reachable ? directExit.shroudsUsed : 0,
-          expectedSeconds: directExit.reachable ? Math.max(15, (obs.size * 2 - 2) * 20) : 0,
-          reachable: directExit.reachable
-        },
-        {
-          id: "all_known_treasures",
-          label: knownTreasureCount > 0 ? `全宝箱(${knownTreasureCount})` : "全部宝箱",
-          expectedValue: allTreasures.reachable ? allTreasures.netValue : 0,
-          expectedTreasures: allTreasures.reachable ? knownTreasureCount : 0,
-          exitProb: allTreasures.reachable ? 1 : 0,
-          expectedShrouds: allTreasures.reachable ? allTreasures.shroudsUsed : 0,
-          expectedSeconds: allTreasures.reachable ? Math.max(20, (obs.size * 2 + knownTreasureCount * 2) * 20) : 0,
-          reachable: allTreasures.reachable
-        },
+      return [
         {
           id: "recommended",
           label: "收益推荐",
@@ -167,31 +335,14 @@
           expectedTreasures: recTreasures,
           exitProb: recHasExit ? 1 : 0,
           expectedShrouds: stRes.shroudsUsed,
-          expectedSeconds: estimateSeconds(stRes.clearCells || []),
-          reachable: true
+          expectedSeconds: estimatePlanSeconds(stRes.clearCells || [], built.problem.cells),
+          reachable: true,
+          isRecommended: true
         }
       ];
-
-      if (altManualRes) {
-        const altTreasures = (altManualRes.selectedTerminals || []).filter((t) => t.kind === "treasure").length;
-        rows.push({
-          id: "manual_ignore_skip_hint",
-          label: "开忽略跳过",
-          title: "需在游戏中开启「手动路径忽略跳过阈值」",
-          expectedValue: altManualRes.netValue,
-          expectedTreasures: altTreasures,
-          exitProb: (altManualRes.selectedTerminals || []).some((t) => t.id === exitId) ? 1 : 0,
-          expectedShrouds: altManualRes.shroudsUsed,
-          expectedSeconds: estimateSeconds(altManualRes.clearCells || []),
-          reachable: true,
-          requiresSetting: true
-        });
-      }
-
-      return rows;
     }
 
-    function buildBeaconAdvice(bestAction, beaconVoiList, maxBeacons, size, vp) {
+    function buildBeaconAdvice(bestAction, beaconVoiList, maxBeacons, size, vp, obs = null, belief = null) {
       if (maxBeacons <= 0) {
         return { recommended: false, centers: [], targets: [], value: 0, netValue: 0, savedShrouds: 0, maxBeacons: 0 };
       }
@@ -218,21 +369,74 @@
           maxBeacons
         };
       }
+
+      const covered = new Set(chosen.targets || []);
+      const centers = [
+        {
+          id: chosen.id,
+          x: chosen.id % size,
+          y: Math.floor(chosen.id / size),
+          added: covered.size,
+          targets: [...covered],
+          voi: val,
+          netVoi: netVal,
+          savedShrouds: saved,
+          role: "primary_voi"
+        }
+      ];
+
+      // Sequential multi-beacon guide preview when planned beacon quantity > 1 and unknowns remain.
+      if (maxBeacons > 1 && obs && belief && belief.unknownIds.length > covered.size) {
+        const exitX = size - 1;
+        const exitY = size - 1;
+        const maxDist = Math.max(1, exitX + exitY);
+        const usedCenters = new Set([chosen.id]);
+        while (centers.length < maxBeacons && covered.size < belief.unknownIds.length) {
+          let bestNext = null;
+          for (let cy = 0; cy < size; cy++) {
+            for (let cx = 0; cx < size; cx++) {
+              const cid = cy * size + cx;
+              if (usedCenters.has(cid)) continue;
+              const rawTargets = r.getBeaconRevealRooms(obs, cx, cy, { size, strict: true });
+              const fresh = [];
+              let score = 0;
+              for (const p of rawTargets) {
+                const tid = p.y * size + p.x;
+                if (covered.has(tid)) continue;
+                fresh.push(tid);
+                const progress = 1 - (Math.abs(exitX - p.x) + Math.abs(exitY - p.y)) / maxDist;
+                const tau = belief.treasureProbByCell[tid] || 0;
+                const passP = belief.passableProbByCell[tid] || 0;
+                score += 1 + tau * 4 + passP * 0.5 + progress * 0.35;
+              }
+              if (fresh.length === 0) continue;
+              if (
+                !bestNext ||
+                score > bestNext.score + 1e-9 ||
+                (Math.abs(score - bestNext.score) <= 1e-9 && fresh.length > bestNext.targets.length)
+              ) {
+                bestNext = { id: cid, x: cx, y: cy, targets: fresh, score };
+              }
+            }
+          }
+          if (!bestNext) break;
+          usedCenters.add(bestNext.id);
+          for (const t of bestNext.targets) covered.add(t);
+          centers.push({
+            id: bestNext.id,
+            x: bestNext.x,
+            y: bestNext.y,
+            added: bestNext.targets.length,
+            targets: bestNext.targets,
+            role: "followup_guide"
+          });
+        }
+      }
+
       return {
         recommended: true,
-        centers: [
-          {
-            id: chosen.id,
-            x: chosen.id % size,
-            y: Math.floor(chosen.id / size),
-            added: (chosen.targets || []).length,
-            targets: chosen.targets || [],
-            voi: val,
-            netVoi: netVal,
-            savedShrouds: saved
-          }
-        ].slice(0, maxBeacons),
-        targets: chosen.targets || [],
+        centers: centers.slice(0, maxBeacons),
+        targets: [...covered],
         value: val,
         netValue: netVal,
         savedShrouds: saved,
@@ -253,14 +457,23 @@
       } else if (payload.valueTableVersion && payload.valueTableVersion === cachedValueTableVersion) {
         valueTable = cachedValueTable;
       }
-      const vp = vMod.buildPlannerValueParams(obs, { pricing, valueTable });
-      const evalFn = makeRoomEvaluator(payload);
+      const shroudPreference = vMod.normalizeShroudPreference(payload.shroudPreference ?? pricing.shroudPreference);
+      const vp = vMod.buildPlannerValueParams(obs, { pricing, shroudPreference, valueTable });
       const variants = r.normalizeVariants(payload.variants || obs.variants);
-      const manualPathIgnoreSkip = Boolean(payload.manualPathIgnoreSkip);
+      const strictRedRule = payload.strictRedRule !== false;
+      const knownOnly = payload.knownOnly !== false;
+      const manualPathIgnoreSkip = strictRedRule ? false : Boolean(payload.manualPathIgnoreSkip);
       const maxBeacons =
         Number.isInteger(payload.maxBeacons) && payload.maxBeacons >= 0
           ? payload.maxBeacons
           : Math.max(0, Math.floor(Number(obs.beaconCount) || 0));
+
+      const rawSkipContext = payload.skipContext || null;
+      const calibrated = rawSkipContext
+        ? bMod.calibrateSkipContextFromVisibleRooms(obs, rawSkipContext)
+        : { skipContext: null, adjustments: [] };
+      const skipContext = calibrated.skipContext;
+      const evalFn = makeRoomEvaluator({ ...payload, skipContext });
 
       const mixture =
         payload.mixture ||
@@ -268,7 +481,7 @@
           floor: obs.currentFloor,
           variants,
           shroudItemHrid: obs.shroudItemHrid,
-          manualPathIgnoreSkip,
+          skipContext,
           evaluateRoom: evalFn,
           challengeRewardValue: vp.challengeValue,
           torchUnitCost: vp.torchUnitCost,
@@ -279,7 +492,11 @@
       const params = {
         ...vp,
         variants,
+        strictRedRule,
+        knownOnly,
         manualPathIgnoreSkip,
+        shroudPreference,
+        skipContext,
         maxBeacons,
         evaluateRoom: evalFn,
         mixture,
@@ -295,14 +512,14 @@
         ...params,
         floor: vp.floor,
         variants,
+        skipContext,
         mixture,
         torchUnitCost: vp.torchUnitCost,
         shroudUnitCost: vp.shroudUnitCost,
         treasureValue: vp.treasureValue,
         challengeRewardValue: vp.challengeValue,
         lambdaTime: vp.lambdaTime,
-        shroudItemHrid: obs.shroudItemHrid,
-        manualPathIgnoreSkip
+        shroudItemHrid: obs.shroudItemHrid
       });
 
       return {
@@ -310,7 +527,11 @@
         obs,
         vp,
         variants,
+        strictRedRule,
+        knownOnly,
+        shroudPreference,
         manualPathIgnoreSkip,
+        skipContext,
         maxBeacons,
         mixture,
         params,
@@ -363,80 +584,85 @@
     function runTwoStage(payload, emit) {
       const t0 = Date.now();
       const job = buildJobState(payload);
-      const { obs, vp, variants, manualPathIgnoreSkip, maxBeacons, params } = job;
+      const { obs, vp, variants, shroudPreference, maxBeacons, params } = job;
       const size = obs.size;
 
       const coarse = roMod.decideAction(obs, { ...params, coarseOnly: true });
-      const built = roMod.buildSteinerProblem(obs, coarse.belief, params);
-
-      let altManualRes = null;
-      if (!manualPathIgnoreSkip) {
-        const hasGrindableRed = built.problem.cells.some((cell) => cell?.grindableIfManualIgnoreSkip);
-        if (hasGrindableRed) {
-          const altBuilt = roMod.buildSteinerProblem(obs, coarse.belief, { ...params, manualPathIgnoreSkip: true });
-          const altSt = stMod.solveSteinerTree(altBuilt.problem);
-          if (altSt.netValue > coarse.steiner.netValue + 0.5) altManualRes = altSt;
-        }
-      }
-
-      const coarseBeaconAdvice = buildBeaconAdvice(coarse.bestAction, coarse.beaconVoi, maxBeacons, size, vp);
-      const topBeacon = coarseBeaconAdvice.recommended ? coarseBeaconAdvice.centers[0] : null;
-      const treasureCells = Object.values(coarse.steiner.terminalMarginals || {})
-        .filter((m) => m.kind === "treasure")
-        .map((m) => ({
-          id: m.id,
-          included: m.included,
-          marginalCost: m.marginalCost,
-          marginalNet: m.marginalNet,
-          prize: m.prize,
-          extraShrouds: m.extraShrouds || 0
-        }));
-
+      const built = roMod.buildSteinerProblem(obs, coarse.belief, params, { extractPresets: true });
+      const stWithPresets = stMod.solveSteinerTree(built.problem);
       const queueCap = Math.max(3, Math.min(7, Math.floor(Number(payload.queueCap) || 7)));
-      const orderedCoarse = rpMod.deriveGainExecutionOrder({
+      const plans = buildPlanPresets(obs, coarse.belief, built, stWithPresets, vp, queueCap);
+      const primaryPlan = plans[0];
+      const treasureLedger = buildTreasureLedger(obs, stWithPresets);
+      const exitDiagnostic = {
+        status: built.exitStatus,
+        reachableInKnown: built.exitReachableInKnown,
+        minShroudsToExit: built.minShroudsToExitUnbounded,
+        availableShrouds: Math.max(0, Math.floor(obs.shroudCount || 0)),
+        deficit: built.shroudDeficitForExit || 0
+      };
+
+      const coarseBeaconAdvice = buildBeaconAdvice(
+        coarse.bestAction,
+        coarse.beaconVoi,
+        maxBeacons,
         size,
-        rootIds: built.rootIds,
-        clearCells: coarse.steiner.clearCells || [],
-        shroudCells: coarse.steiner.shroudCells || [],
-        cells: built.problem.cells,
-        terminals: coarse.steiner.terminals || [],
-        selectedTerminals: coarse.steiner.selectedTerminals || [],
-        queueCap
-      });
+        vp,
+        obs,
+        coarse.belief
+      );
+      const topBeacon = coarseBeaconAdvice.recommended ? coarseBeaconAdvice.centers[0] : null;
+      const treasureCells = treasureLedger.map((m) => ({
+        id: m.id,
+        included: m.included,
+        marginalCost: m.marginalCost,
+        marginalNet: m.marginalNet,
+        prize: m.prize,
+        extraShrouds: m.extraShrouds || 0
+      }));
       const coarseBest = (coarse.candidates || [])[0];
+      const deterministicDone = coarse.belief.unknownIds.length === 0;
 
       const coarseMsg = {
         generation: payload.generation,
         size,
-        stage: "coarse",
+        stage: deterministicDone ? "refined" : "coarse",
         elapsedMs: Date.now() - t0,
         rootIds: built.rootIds,
         mandatoryQueueIds: built.mandatoryQueueIds || [],
-        orderedSteps: orderedCoarse.steps,
-        segments: orderedCoarse.segments,
-        firstBatchEnd: orderedCoarse.firstBatchEnd,
-        queueCap: orderedCoarse.queueCap,
+        orderedSteps: primaryPlan.orderedSteps,
+        segments: primaryPlan.segments,
+        firstBatchEnd: primaryPlan.firstBatchEnd,
+        queueCap,
+        plans,
+        defaultPlanId: primaryPlan.id,
+        treasureLedger,
+        unknownStats: coarse.belief.unknownStats,
+        torchSafety: primaryPlan.torchSafety,
+        exitDiagnostic,
+        lowWinWhiteRooms: built.lowWinWhiteRooms || [],
         nextAction: coarse.bestAction,
         nextActionLabel: formatActionLabel(coarse.bestAction, size),
         secondAction: coarse.secondBestAction,
         secondActionLabel: coarse.secondBestAction ? formatActionLabel(coarse.secondBestAction, size) : null,
         expectedGap: coarse.expectedGap || 0,
-        bestMean: coarseBest?.mean ?? coarse.steiner.netValue,
+        bestMean: coarseBest?.mean ?? primaryPlan.expectedValue,
         bestSe: coarseBest?.se ?? 0,
-        bestCiLow: coarseBest?.ciLow ?? coarse.steiner.netValue,
-        bestCiHigh: coarseBest?.ciHigh ?? coarse.steiner.netValue,
+        bestCiLow: coarseBest?.ciLow ?? primaryPlan.expectedValue,
+        bestCiHigh: coarseBest?.ciHigh ?? primaryPlan.expectedValue,
         beaconAdvice: coarseBeaconAdvice,
         overlay: {
-          clearCells: coarse.steiner.clearCells || [],
-          shroudCells: coarse.steiner.shroudCells || [],
+          clearCells: primaryPlan.clearCells,
+          shroudCells: primaryPlan.shroudCells,
           beaconCenter: topBeacon ? topBeacon.id : null,
           beaconTargets: topBeacon ? topBeacon.targets : [],
           treasureCells,
-          branchCells: (coarse.steiner.clearCells || []).filter((id) => built.problem.cells[id]?.unknown)
+          branchCells: []
         },
-        comparisonRows: buildComparisonRows(obs, built, coarse.steiner, vp, altManualRes),
+        comparisonRows: buildComparisonRows(obs, built, stWithPresets, vp, null, plans),
         meta: {
           pricingMode: vp.pricingMode,
+          shroudPreference,
           shadowSource: vp.shadowSource,
           shadowEstimated: vp.shadowEstimated,
           lambdaTime: vp.lambdaTime,
@@ -448,7 +674,7 @@
       };
       emit(coarseMsg);
 
-      if (payload.coarseOnly || coarse.stage === "dominance") return coarseMsg;
+      if (payload.coarseOnly || coarse.stage === "dominance" || deterministicDone) return coarseMsg;
 
       const particleBudget = Math.max(16, Math.floor(Number(payload.particles) || 64));
       const refined = roMod.decideAction(obs, {
@@ -459,16 +685,21 @@
         timeBudgetMs: Number.isFinite(payload.timeBudgetMs) ? payload.timeBudgetMs : DEFAULT_TIME_BUDGET_MS
       });
 
-      const refBeaconAdvice = buildBeaconAdvice(refined.bestAction, refined.beaconVoi, maxBeacons, size, vp);
+      const refBeaconAdvice = buildBeaconAdvice(
+        refined.bestAction,
+        refined.beaconVoi,
+        maxBeacons,
+        size,
+        vp,
+        obs,
+        coarse.belief
+      );
       const refBeacon = refBeaconAdvice.recommended ? refBeaconAdvice.centers[0] : null;
       const bestCand = (refined.candidates || [])[0];
-      const rows = buildComparisonRows(obs, built, refined.steiner, vp, altManualRes);
-      if (bestCand && rows[2]) {
-        rows[2].expectedValue = bestCand.mean;
-        rows[2].expectedTreasures = bestCand.avgTreasures ?? rows[2].expectedTreasures;
-        rows[2].exitProb = bestCand.exitRate ?? rows[2].exitProb;
-        rows[2].expectedShrouds = bestCand.avgShrouds ?? rows[2].expectedShrouds;
-        rows[2].expectedSeconds = bestCand.avgSeconds ?? rows[2].expectedSeconds;
+      const rows = buildComparisonRows(obs, built, stWithPresets, vp, null, plans);
+      const recRow = rows.find((row) => row.id === "recommended");
+      if (bestCand && recRow && refined.bestAction?.type === "beacon") {
+        recRow.note = `推荐先照灯 (${refined.bestAction.x},${refined.bestAction.y})`;
       }
 
       const refinedMsg = {
@@ -500,6 +731,8 @@
     return {
       buildJobState,
       formatActionLabel,
+      buildTreasureLedger,
+      buildPlanPresets,
       buildComparisonRows,
       buildBeaconAdvice,
       initJob,
@@ -524,7 +757,7 @@
       shroudShim,
       `const rules = (${rules.__factory.toString()})(core, beacons, shrouds);`,
       `const steiner = (${steiner.__factory.toString()})(core);`,
-      `const beliefMod = (${beliefMod.__factory.toString()})(rules);`,
+      `const beliefMod = (${beliefMod.__factory.toString()})(rules, core);`,
       `const rollout = (${rollout.__factory.toString()})(core, rules, steiner, beliefMod);`,
       `const valuesMod = (${valuesMod.__factory.toString()})(rules);`,
       `const routePlanMod = (${routePlanMod.__factory.toString()})(core);`,
@@ -877,24 +1110,23 @@
         }
         const vtVersion = req.valueTable ? valueTableVersion : 0;
         const job = localKernel.buildJobState({ ...req, valueTableVersion: vtVersion });
-        const { obs, vp, variants, manualPathIgnoreSkip, maxBeacons, params } = job;
+        const {
+          obs,
+          vp,
+          variants,
+          strictRedRule,
+          knownOnly,
+          shroudPreference,
+          manualPathIgnoreSkip,
+          maxBeacons,
+          params
+        } = job;
         const size = obs.size;
         const seed = params.seed;
         const ctx = rollout.prepareDecisionContext(obs, params);
         const { built, steiner: steinerRes, dominance, screenedBeacons, baseCoarseVal } = ctx;
 
         if (destroyed || myGen !== generation) return;
-
-        // Check grindable red room alternative when manualPathIgnoreSkip is OFF.
-        let altManualRes = null;
-        if (!manualPathIgnoreSkip) {
-          const hasGrindableRed = built.problem.cells.some((cell) => cell?.grindableIfManualIgnoreSkip);
-          if (hasGrindableRed) {
-            const altBuilt = rollout.buildSteinerProblem(obs, ctx.belief, { ...params, manualPathIgnoreSkip: true });
-            const altSt = steiner.solveSteinerTree(altBuilt.problem);
-            if (altSt.netValue > steinerRes.netValue + 0.5) altManualRes = altSt;
-          }
-        }
 
         // Stage 1: Sharded coarse beacon VOI across the pool (target p95 <= 100ms).
         let coarseBeacons = [];
@@ -903,7 +1135,10 @@
           obs: req.obs,
           roomEvalById: req.roomEvalById,
           roomTypePriors: req.roomTypePriors,
-          defaultUnknownWinRate: req.defaultUnknownWinRate,
+          skipContext: req.skipContext || null,
+          shroudPreference,
+          strictRedRule,
+          knownOnly,
           pricing: req.pricing,
           valueTable: req.valueTable || null,
           valueTableVersion: vtVersion,
@@ -960,65 +1195,80 @@
           coarseBestAction = fallbackNext?.action || ctx.baseCandidates[0]?.action || { type: "stop" };
         }
 
-        const coarseBeaconAdvice = localKernel.buildBeaconAdvice(coarseBestAction, coarseBeacons, maxBeacons, size, vp);
-        const topBeacon = coarseBeaconAdvice.recommended ? coarseBeaconAdvice.centers[0] : null;
-        const treasureCells = Object.values(steinerRes.terminalMarginals || {})
-          .filter((m) => m.kind === "treasure")
-          .map((m) => ({
-            id: m.id,
-            included: m.included,
-            marginalCost: m.marginalCost,
-            marginalNet: m.marginalNet,
-            prize: m.prize,
-            extraShrouds: m.extraShrouds || 0
-          }));
-
         const queueCap = Math.max(3, Math.min(7, Math.floor(Number(req.queueCap) || 7)));
-        const orderedCoarse = routePlanMod.deriveGainExecutionOrder({
-          size,
-          rootIds: built.rootIds,
-          clearCells: steinerRes.clearCells || [],
-          shroudCells: steinerRes.shroudCells || [],
-          cells: built.problem.cells,
-          terminals: steinerRes.terminals || [],
-          selectedTerminals: steinerRes.selectedTerminals || [],
-          queueCap
-        });
+        const plans = localKernel.buildPlanPresets(obs, ctx.belief, built, steinerRes, vp, queueCap);
+        const primaryPlan = plans[0];
+        const treasureLedger = localKernel.buildTreasureLedger(obs, steinerRes);
+        const exitDiagnostic = {
+          status: built.exitStatus,
+          reachableInKnown: built.exitReachableInKnown,
+          minShroudsToExit: built.minShroudsToExitUnbounded,
+          availableShrouds: Math.max(0, Math.floor(obs.shroudCount || 0)),
+          deficit: built.shroudDeficitForExit || 0
+        };
+        const deterministicDone = ctx.belief.unknownIds.length === 0;
 
-        const baseComparisonRows = localKernel.buildComparisonRows(obs, built, steinerRes, vp, altManualRes);
+        const coarseBeaconAdvice = localKernel.buildBeaconAdvice(
+          coarseBestAction,
+          coarseBeacons,
+          maxBeacons,
+          size,
+          vp,
+          obs,
+          ctx.belief
+        );
+        const topBeacon = coarseBeaconAdvice.recommended ? coarseBeaconAdvice.centers[0] : null;
+        const treasureCells = treasureLedger.map((m) => ({
+          id: m.id,
+          included: m.included,
+          marginalCost: m.marginalCost,
+          marginalNet: m.marginalNet,
+          prize: m.prize,
+          extraShrouds: m.extraShrouds || 0
+        }));
+
+        const baseComparisonRows = localKernel.buildComparisonRows(obs, built, steinerRes, vp, null, plans);
         const coarseMsg = {
           generation: myGen,
           size,
-          stage: "coarse",
+          stage: deterministicDone ? "refined" : "coarse",
           elapsedMs: Date.now() - t0,
           poolSize: getPoolTargetSize(),
           rootIds: built.rootIds,
           mandatoryQueueIds: built.mandatoryQueueIds || [],
-          orderedSteps: orderedCoarse.steps,
-          segments: orderedCoarse.segments,
-          firstBatchEnd: orderedCoarse.firstBatchEnd,
-          queueCap: orderedCoarse.queueCap,
+          orderedSteps: primaryPlan.orderedSteps,
+          segments: primaryPlan.segments,
+          firstBatchEnd: primaryPlan.firstBatchEnd,
+          queueCap,
+          plans,
+          defaultPlanId: primaryPlan.id,
+          treasureLedger,
+          unknownStats: ctx.belief.unknownStats,
+          torchSafety: primaryPlan.torchSafety,
+          exitDiagnostic,
+          lowWinWhiteRooms: built.lowWinWhiteRooms || [],
           nextAction: coarseBestAction,
           nextActionLabel: localKernel.formatActionLabel(coarseBestAction, size),
           secondAction: coarseSecondAction,
           secondActionLabel: coarseSecondAction ? localKernel.formatActionLabel(coarseSecondAction, size) : null,
           expectedGap: coarseGap,
-          bestMean: steinerRes.netValue,
+          bestMean: primaryPlan.expectedValue,
           bestSe: 0,
-          bestCiLow: steinerRes.netValue,
-          bestCiHigh: steinerRes.netValue,
+          bestCiLow: primaryPlan.expectedValue,
+          bestCiHigh: primaryPlan.expectedValue,
           beaconAdvice: coarseBeaconAdvice,
           overlay: {
-            clearCells: steinerRes.clearCells || [],
-            shroudCells: steinerRes.shroudCells || [],
+            clearCells: primaryPlan.clearCells,
+            shroudCells: primaryPlan.shroudCells,
             beaconCenter: topBeacon ? topBeacon.id : null,
             beaconTargets: topBeacon ? topBeacon.targets : [],
             treasureCells,
-            branchCells: (steinerRes.clearCells || []).filter((id) => built.problem.cells[id]?.unknown)
+            branchCells: []
           },
           comparisonRows: baseComparisonRows,
           meta: {
             pricingMode: vp.pricingMode,
+            shroudPreference,
             shadowSource: vp.shadowSource,
             shadowEstimated: vp.shadowEstimated,
             lambdaTime: vp.lambdaTime,
@@ -1032,7 +1282,7 @@
         if (destroyed || myGen !== generation) return;
         callbacks.onResult?.(coarseMsg);
 
-        if (req.coarseOnly || dominance) return;
+        if (req.coarseOnly || dominance || deterministicDone) return;
 
         // Stage 2: Sharded Rollout Refinement with fixed canonical chunks & Chan merging.
         const allCandidates = [...ctx.baseCandidates];
@@ -1196,15 +1446,20 @@
           });
 
           const bestAction = best ? best.action : { type: "stop" };
-          const refBeaconAdvice = localKernel.buildBeaconAdvice(bestAction, refinedBeaconVoi, maxBeacons, size, vp);
+          const refBeaconAdvice = localKernel.buildBeaconAdvice(
+            bestAction,
+            refinedBeaconVoi,
+            maxBeacons,
+            size,
+            vp,
+            obs,
+            ctx.belief
+          );
           const refBeacon = refBeaconAdvice.recommended ? refBeaconAdvice.centers[0] : null;
-          const rows = localKernel.buildComparisonRows(obs, built, steinerRes, vp, altManualRes);
-          if (best && rows[2]) {
-            rows[2].expectedValue = best.stats.mean;
-            rows[2].expectedTreasures = best.avgTreasures ?? rows[2].expectedTreasures;
-            rows[2].exitProb = best.exitRate ?? rows[2].exitProb;
-            rows[2].expectedShrouds = best.avgShrouds ?? rows[2].expectedShrouds;
-            rows[2].expectedSeconds = best.avgSeconds ?? rows[2].expectedSeconds;
+          const rows = localKernel.buildComparisonRows(obs, built, steinerRes, vp, null, plans);
+          const recRow = rows.find((row) => row.id === "recommended");
+          if (best && recRow && bestAction?.type === "beacon") {
+            recRow.note = `推荐先照灯 (${bestAction.x},${bestAction.y})`;
           }
 
           latestRefinedMsg = {

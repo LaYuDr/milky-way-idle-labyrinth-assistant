@@ -190,10 +190,11 @@
       "/equipment_types/neck",
       "/equipment_types/earrings",
       "/equipment_types/ring",
-      "/equipment_types/charm"
+      "/equipment_types/charm",
+      "/equipment_types/belt"
     ]);
 
-    ctx.COMBAT_MODEL_SIGNATURE = "mwi-labyrinth-unified-v1";
+    ctx.COMBAT_MODEL_SIGNATURE = "mwi-labyrinth-unified-v2";
 
     ctx.COMBAT_UPGRADE_ON_HOVER = true;
 
@@ -622,7 +623,9 @@
         failureDamage: "Insufficient Damage",
         targetEnhancement: "Target Enhancement",
         successRate: "Success Rate",
+        challengeSuccess: "Challenge Success Bonus",
         doubleProgress: "Double Progress",
+        challengeDouble: "Challenge Double Progress Bonus",
         twoMinuteActions: "Actions in 2m",
         actionDuration: "Action Duration",
         needSpeedForOneMoreAction: "Speed for +1 Action",
@@ -762,7 +765,9 @@
         failureDamage: "伤害不足",
         targetEnhancement: "目标强化",
         successRate: "成功率",
+        challengeSuccess: "挑战成功率加成",
         doubleProgress: "双倍进度",
+        challengeDouble: "挑战双倍进度加成",
         twoMinuteActions: "2分钟次数",
         actionDuration: "单次时长",
         needSpeedForOneMoreAction: "多1次行动需速度",

@@ -1,33 +1,59 @@
-// Flat Gain Strategy panel content (comparison table, queue segment, methodology line, concurrency toggle).
-// Map markers and strategy controls live exclusively in planner-view.js (single RoutePlan renderer, fix G6).
+// Flat Gain Strategy panel content (shroud preference, unknown passability & yield, clickable multi-plan comparison,
+// torch safety & stop-loss diagnostics, treasure marginal ledger, queue segment, concurrency toggle).
+// Map markers and strategy controls live exclusively in planner-view.js (single RoutePlan renderer).
 (function (root) {
   "use strict";
 
   const STORAGE_PREFIX = "mwi-labyrinth:deep-planner:";
   const CHAR_SUFFIX = ":v1:character:";
+  const SHROUD_PREF_KEY = `${STORAGE_PREFIX}shroud-pref:v1`;
+
   const css = `
-#mwi-labyrinth-planner .mwi-lab-deep-panel{display:flex;flex-direction:column;gap:6px;padding:7px 8px;border:1px solid #30344d;border-radius:8px;background:#171928;}
+#mwi-labyrinth-planner .mwi-lab-deep-panel{display:flex;flex-direction:column;gap:6px;padding:7px 8px;border:1px solid #30344d;border-radius:8px;background:#171928;box-sizing:border-box;}
 #mwi-labyrinth-planner .mwi-lab-deep-panel[hidden]{display:none;}
-#mwi-labyrinth-planner .mwi-lab-deep-warn{margin:0;padding:5px 7px;border-radius:5px;background:rgba(255,167,181,.12);border:1px solid rgba(255,167,181,.35);color:#ffa7b5;font-size:11px;line-height:1.35;}
-#mwi-labyrinth-planner .mwi-lab-deep-info{margin:0;padding:4px 7px;border-radius:5px;background:rgba(233,196,135,.1);border:1px solid rgba(233,196,135,.3);color:#e9c487;font-size:11px;line-height:1.35;}
-#mwi-labyrinth-planner .mwi-lab-deep-batch{margin:0;font-size:11px;color:#91dfcb;line-height:1.35;}
+#mwi-labyrinth-planner .mwi-lab-deep-pref{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;padding:2px;border-radius:6px;background:#24283f;}
+#mwi-labyrinth-planner button.mwi-lab-deep-pref-btn{min-width:0;min-height:22px;height:22px;padding:0 4px;border:0;border-radius:4px;background:transparent;color:#9da6be;font-size:11px;font-weight:600;line-height:22px;white-space:nowrap;cursor:pointer;}
+#mwi-labyrinth-planner button.mwi-lab-deep-pref-btn[aria-checked="true"]{background:#43c4ad;color:#10201f;}
+#mwi-labyrinth-planner .mwi-lab-deep-warn{margin:0;padding:4px 6px;border-radius:5px;background:rgba(255,167,181,.12);border:1px solid rgba(255,167,181,.35);color:#ffa7b5;font-size:11px;line-height:1.3;}
+#mwi-labyrinth-planner .mwi-lab-deep-unknown{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;border-radius:5px;background:#1e2236;border:1px solid #2e3350;font-size:11px;line-height:1.3;font-variant-numeric:tabular-nums;}
+#mwi-labyrinth-planner .mwi-lab-deep-unknown-main{font-weight:600;color:#e6ecfa;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-deep-unknown-sub{color:#9da6be;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 #mwi-labyrinth-planner .mwi-lab-deep-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:11px;font-variant-numeric:tabular-nums;}
-#mwi-labyrinth-planner .mwi-lab-deep-table th{padding:0 3px 5px;border-bottom:1px solid #282c42;color:#8c95b0;font-weight:500;text-align:right;white-space:nowrap;}
-#mwi-labyrinth-planner .mwi-lab-deep-table td{padding:5px 3px;border-bottom:1px solid rgba(40,44,66,.65);color:#d7dcec;text-align:right;white-space:nowrap;}
-#mwi-labyrinth-planner .mwi-lab-deep-table tbody tr:last-child td{border-bottom:0;padding-bottom:2px;}
-#mwi-labyrinth-planner .mwi-lab-deep-table th:first-child,#mwi-labyrinth-planner .mwi-lab-deep-table td:first-child{text-align:left;width:34%;padding-left:5px;overflow:hidden;text-overflow:ellipsis;}
-#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(2),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(2){width:21%;}
+#mwi-labyrinth-planner .mwi-lab-deep-table th{padding:0 2px 4px;border-bottom:1px solid #282c42;color:#8c95b0;font-weight:500;text-align:right;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-deep-table td{padding:5px 2px;border-bottom:1px solid rgba(40,44,66,.65);color:#d7dcec;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+#mwi-labyrinth-planner .mwi-lab-deep-table tbody tr:last-child td{border-bottom:0;padding-bottom:1px;}
+#mwi-labyrinth-planner .mwi-lab-deep-table th:first-child,#mwi-labyrinth-planner .mwi-lab-deep-table td:first-child{text-align:left;width:36%;padding-left:5px;}
+#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(2),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(2){width:18%;}
 #mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(3),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(3){width:14%;}
-#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(4),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(4){width:14%;}
-#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(5),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(5){width:17%;padding-right:4px;}
-#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-rec="true"]{background:rgba(67,196,173,.11);}
-#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-rec="true"] td:first-child{box-shadow:inset 2px 0 0 #43c4ad;color:#edf0fa;font-weight:600;}
-#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-rec="true"] td:nth-child(2){color:#91dfcb;font-weight:700;}
-#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-hint="true"]{background:rgba(233,196,135,.08);}
-#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-hint="true"] td:first-child{box-shadow:inset 2px 0 0 #e9c487;color:#e9c487;}
-#mwi-labyrinth-planner .mwi-lab-deep-foot{display:flex;align-items:center;justify-content:flex-end;gap:6px;padding-top:4px;border-top:1px solid #282c42;font-size:11px;color:#9da6be;}
-#mwi-labyrinth-planner button.mwi-lab-deep-cores{flex:0 0 auto;min-height:20px;height:20px;padding:0 6px;border:1px solid #383d5d;border-radius:4px;background:#24283f;color:#cbd5e1;font-size:10px;font-weight:600;line-height:18px;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(4),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(4){width:13%;}
+#mwi-labyrinth-planner .mwi-lab-deep-table th:nth-child(5),#mwi-labyrinth-planner .mwi-lab-deep-table td:nth-child(5){width:19%;padding-right:4px;}
+#mwi-labyrinth-planner .mwi-lab-deep-table tbody tr[data-clickable="true"]{cursor:pointer;}
+#mwi-labyrinth-planner .mwi-lab-deep-table tbody tr[data-clickable="true"]:hover{background:rgba(145,216,228,.08);}
+#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-selected="true"]{background:rgba(67,196,173,.14);}
+#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-selected="true"] td:first-child{box-shadow:inset 2px 0 0 #43c4ad;color:#edf0fa;font-weight:700;}
+#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-selected="true"] td:nth-child(2){color:#91dfcb;font-weight:700;}
+#mwi-labyrinth-planner .mwi-lab-deep-table tr[data-reachable="false"] td{color:#7c849f;}
+#mwi-labyrinth-planner .mwi-lab-deep-ledger{display:flex;flex-direction:column;gap:2px;padding-top:4px;border-top:1px solid #282c42;font-size:10.5px;line-height:1.35;}
+#mwi-labyrinth-planner .mwi-lab-deep-ledger-item{display:flex;align-items:baseline;justify-content:space-between;gap:6px;color:#8c95b0;}
+#mwi-labyrinth-planner .mwi-lab-deep-ledger-item[data-included="true"]{color:#d7efe8;}
+#mwi-labyrinth-planner .mwi-lab-deep-ledger-coord{color:#efc778;font-weight:600;white-space:nowrap;}
+#mwi-labyrinth-planner .mwi-lab-deep-ledger-reason{text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 `;
+
+  function toPascalCase(key) {
+    return String(key || "")
+      .split("_")
+      .filter(Boolean)
+      .map((part) => part[0].toUpperCase() + part.slice(1))
+      .join("");
+  }
+
+  function formatDurationShort(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+    if (seconds < 90) return `${Math.round(seconds)}s`;
+    const mins = seconds / 60;
+    return mins >= 10 ? `${Math.round(mins)}m` : `${mins.toFixed(1)}m`;
+  }
 
   function parseDomTreasureCount(document, grid) {
     const scope = grid?.closest?.('[class*="LabyrinthPanel_activeRun"]')?.parentElement || document;
@@ -43,11 +69,81 @@
     return { remaining, total };
   }
 
-  // Build strictly read-only snapshot from visible DOM + allowed S1 metadata + calculator getRoomEvaluations (fix G3).
+  // Extract read-only 20-room-type effectiveLevel and skipThreshold context from calculator/state.
+  function readSkipContext(state, calculator) {
+    const rules = root.MwiLabyrinthRules;
+    if (!rules) return null;
+    const calcCtx = calculator?.context || null;
+    const panelInstance =
+      typeof calcCtx?.getLabyrinthPanelInstance === "function" ? calcCtx.getLabyrinthPanelInstance() : null;
+    const initClientData = typeof calcCtx?.getInitClientData === "function" ? calcCtx.getInitClientData() : null;
+    const setting = state?.characterSetting || {};
+    const effectiveLevels = {};
+    const skipThresholds = {};
+    let found = 0;
+
+    const readSkillLevelFallback = (skillHrid) => {
+      const map = state?.characterSkillMap;
+      if (!map || !skillHrid) return 0;
+      const entry = map instanceof Map ? map.get(skillHrid) : map[skillHrid];
+      const lv = Number(typeof entry === "number" ? entry : (entry?.level ?? entry?.currentLevel));
+      return Number.isFinite(lv) && lv > 0 ? lv : 0;
+    };
+
+    const readCombatLevelFallback = () => {
+      if (typeof calcCtx?.getAutomationCombatBaseLevel === "function") {
+        const base = Number(calcCtx.getAutomationCombatBaseLevel(state));
+        const bonus =
+          typeof calcCtx.getAutomationCombatCrateLevelBonus === "function" && initClientData
+            ? Number(calcCtx.getAutomationCombatCrateLevelBonus(state, initClientData))
+            : 0;
+        if (Number.isFinite(base) && base > 0) return Math.floor(base + (Number.isFinite(bonus) ? bonus : 0));
+      }
+      const fromSkill = readSkillLevelFallback("/skills/combat");
+      if (fromSkill > 0) return fromSkill;
+      const fromChar = Number(state?.character?.combatLevel ?? state?.combatUnit?.combatLevel);
+      return Number.isFinite(fromChar) && fromChar > 0 ? Math.floor(fromChar) : 0;
+    };
+
+    const allEntries = [
+      ...rules.SKILL_ROOMS.map((s) => ({ key: s.key, isCombat: false, skillHrid: s.skillHrid })),
+      ...rules.COMBAT_ROOMS.map((c) => ({ key: c.key, isCombat: true, monsterHrid: c.monsterHrid }))
+    ];
+
+    for (const entry of allEntries) {
+      let eff = NaN;
+      if (typeof calcCtx?.resolveAutomationEffectiveLevel === "function" && state) {
+        eff = Number(
+          calcCtx.resolveAutomationEffectiveLevel(panelInstance, entry, state, initClientData, {
+            includePersonalBuffs: true
+          })
+        );
+      } else if (state) {
+        eff = entry.isCombat ? readCombatLevelFallback() : readSkillLevelFallback(entry.skillHrid);
+      }
+
+      let thr = NaN;
+      if (typeof calcCtx?.resolveAutomationSkipThreshold === "function" && state) {
+        thr = Number(calcCtx.resolveAutomationSkipThreshold(panelInstance, entry.key, state));
+      } else {
+        const settingKey = `labyrinthSkip${toPascalCase(entry.key)}`;
+        if (Object.hasOwn(setting, settingKey)) thr = Number(setting[settingKey]);
+      }
+
+      if (Number.isFinite(eff) && eff > 0 && Number.isFinite(thr)) {
+        effectiveLevels[entry.key] = eff;
+        skipThresholds[entry.key] = Math.floor(thr);
+        found += 1;
+      }
+    }
+
+    return found > 0 ? { effectiveLevels, skipThresholds } : null;
+  }
+
+  // Build strictly read-only snapshot from visible DOM + allowed metadata + calculator getRoomEvaluations.
   function buildSnapshot(document, map, state, calculator, options = {}) {
     const size = map.size;
     const lab = state?.characterLabyrinth;
-    const setting = state?.characterSetting || {};
     const charId = state?.character?.id ?? state?.characterId ?? null;
     const floor = Number.isInteger(map.floor) && map.floor > 0 ? map.floor : Number(lab?.currentFloor) || 1;
     const stateRows =
@@ -69,7 +165,7 @@
 
     const treasureTotal = domTreasure ? domTreasure.total : (stateTotal ?? Math.min(floor, 6));
     const treasureRemaining = domTreasure ? domTreasure.remaining : (stateRem ?? treasureTotal);
-    const manualPathIgnoreSkip = Boolean(setting.labyrinthManualPathIgnoreSkip);
+    const skipContext = readSkipContext(state, calculator);
     const roomEvaluations =
       calculator?.getRoomEvaluations?.(map.floorKey) || calculator?.context?.getRoomEvaluations?.(map.floorKey) || null;
 
@@ -132,17 +228,17 @@
             ? (roomEvaluations.get(coordKey) ?? roomEvaluations.get(id) ?? null)
             : (roomEvaluations?.[coordKey] ?? roomEvaluations?.[id] ?? null);
         if (cached && Number.isFinite(cached.p)) {
-          const wouldSkip = cell.passable === false || cached.queueable === false;
+          const wouldSkip = cell.passable === false;
           roomEvalById[id] = {
             winRate: cached.p,
             avgClearSeconds: Number.isFinite(cached.t_s) ? cached.t_s : 55,
             avgFailSeconds: Number.isFinite(cached.t_f) ? cached.t_f : 120,
             shroudRate: cached.σ,
-            queueable: manualPathIgnoreSkip || !wouldSkip,
-            wouldSkip
+            queueable: !wouldSkip,
+            wouldSkip,
+            fromCalculator: true
           };
-        } else if (!cell.visited) {
-          // Uncalculated rooms fall back to the 20-room-type floor mixture prior (design §5.4).
+        } else if (!cell.visited && cell.passable !== false) {
           missingWinRateCount += 1;
         }
 
@@ -204,7 +300,8 @@
       maxBeacons,
       obs.shroudItemHrid,
       obs.beaconItemHrid,
-      manualPathIgnoreSkip,
+      options.shroudPreference || "balanced",
+      skipContext,
       queue,
       map.cells.map((c) => [c.type, c.revealed, c.visited, c.passable, c.label])
     ]);
@@ -224,9 +321,9 @@
       obs,
       obsHash,
       factsQueueSig,
+      skipContext,
       roomEvalById,
       maxBeacons,
-      manualPathIgnoreSkip,
       treasureMismatch,
       needsRoomCalculation: missingWinRateCount > 0
     };
@@ -243,53 +340,84 @@
       window: win
     });
 
+    let shroudPreference = "balanced";
+    try {
+      const savedPref = win.localStorage?.getItem?.(SHROUD_PREF_KEY);
+      if (savedPref === "save" || savedPref === "balanced" || savedPref === "greedy") shroudPreference = savedPref;
+    } catch {
+      /* Storage may be unavailable. */
+    }
+
     const panel = document.createElement("section");
     panel.id = "mwi-labyrinth-deep-panel";
     panel.className = "mwi-lab-deep-panel";
     panel.setAttribute("aria-label", "收益规划详情");
     panel.hidden = true;
 
+    // 3-tier shroud preference switch (save / balanced / greedy).
+    const prefGroup = document.createElement("div");
+    prefGroup.className = "mwi-lab-deep-pref";
+    prefGroup.setAttribute("role", "radiogroup");
+    prefGroup.setAttribute("aria-label", "斗篷策略倾向");
+    const prefButtons = new Map();
+    for (const [id, label, title] of [
+      ["save", "省篷", "抬高斗篷价值，优先保篷进下层"],
+      ["balanced", "均衡", "默认斗篷与宝箱收益平衡"],
+      ["greedy", "贪箱", "压低斗篷价值，预算内尽量多拿宝箱"]
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mwi-lab-deep-pref-btn";
+      btn.dataset.pref = id;
+      btn.setAttribute("role", "radio");
+      btn.textContent = label;
+      btn.title = title;
+      btn.addEventListener("click", () => {
+        if (shroudPreference === id) return;
+        shroudPreference = id;
+        try {
+          win.localStorage?.setItem?.(SHROUD_PREF_KEY, shroudPreference);
+        } catch {
+          /* Ignore storage write failure. */
+        }
+        syncPrefButtons();
+        triggerPlan(true);
+      });
+      prefButtons.set(id, btn);
+      prefGroup.append(btn);
+    }
+
+    function syncPrefButtons() {
+      for (const [id, btn] of prefButtons.entries()) {
+        btn.setAttribute("aria-checked", String(id === shroudPreference));
+      }
+    }
+    syncPrefButtons();
+
     const warnBox = document.createElement("p");
     warnBox.className = "mwi-lab-deep-warn";
     warnBox.hidden = true;
 
-    const infoBox = document.createElement("p");
-    infoBox.className = "mwi-lab-deep-info";
-    infoBox.hidden = true;
-
-    const batchLine = document.createElement("p");
-    batchLine.className = "mwi-lab-deep-batch";
-    batchLine.hidden = true;
+    const unknownBox = document.createElement("div");
+    unknownBox.className = "mwi-lab-deep-unknown";
+    unknownBox.hidden = true;
+    const unknownMain = document.createElement("span");
+    unknownMain.className = "mwi-lab-deep-unknown-main";
+    const unknownSub = document.createElement("span");
+    unknownSub.className = "mwi-lab-deep-unknown-sub";
+    unknownBox.append(unknownMain, unknownSub);
 
     const table = document.createElement("table");
     table.className = "mwi-lab-deep-table";
     table.innerHTML =
-      "<thead><tr><th>方案</th><th>价值</th><th>宝箱</th><th>斗篷</th><th>出口</th></tr></thead><tbody></tbody>";
+      "<thead><tr><th>方案</th><th>价值</th><th>宝</th><th>篷</th><th>耗时</th></tr></thead><tbody></tbody>";
     const tbody = table.querySelector("tbody");
 
-    const foot = document.createElement("div");
-    foot.className = "mwi-lab-deep-foot";
-    const coresButton = document.createElement("button");
-    coresButton.type = "button";
-    coresButton.className = "mwi-lab-deep-cores";
-    foot.append(coresButton);
+    const ledgerBox = document.createElement("div");
+    ledgerBox.className = "mwi-lab-deep-ledger";
+    ledgerBox.hidden = true;
 
-    panel.append(warnBox, infoBox, batchLine, table, foot);
-
-    function syncCoresButton() {
-      const mode = workerHost.getConcurrencyMode();
-      coresButton.textContent = mode === "leave_one" ? "留一核" : "全核";
-      coresButton.title =
-        mode === "leave_one" ? "当前：留一核并行（点击切换全核）" : "当前：全核并行（点击切换留一核）";
-      coresButton.setAttribute("aria-label", `收益规划并行模式：${coresButton.textContent}`);
-    }
-    syncCoresButton();
-
-    coresButton.addEventListener("click", () => {
-      const next = workerHost.getConcurrencyMode() === "leave_one" ? "all" : "leave_one";
-      workerHost.setConcurrencyMode(next);
-      syncCoresButton();
-    });
+    panel.append(prefGroup, warnBox, unknownBox, table, ledgerBox);
 
     let active = false;
     let currentCharId = null;
@@ -299,6 +427,7 @@
     let lastObsHash = null;
     let lastFactsQueueSig = null;
     let committedPlan = null;
+    let selectedPlanId = null;
     let importedValueTable = null;
 
     const valueTableKey = (charId) => (charId ? `${STORAGE_PREFIX}value-table${CHAR_SUFFIX}${charId}` : null);
@@ -317,42 +446,182 @@
       }
     }
 
-    function renderPanel(plan) {
-      if (!active || !plan) return;
-
-      panel.dataset.stage = plan.stage || "coarse";
-      warnBox.hidden = true;
-
-      if (plan.meta?.needsRoomCalculation) {
-        infoBox.textContent = "部分房间尚未计算胜率，先计算本层更准";
-        infoBox.hidden = false;
-      } else {
-        infoBox.hidden = true;
-      }
-
-      const k = plan.segments?.firstBatchEnd || 0;
-      if (k > 0) {
-        batchLine.textContent = `本段可一次排入：1–${k}`;
-        batchLine.hidden = false;
-      } else {
-        batchLine.hidden = true;
-      }
-
-      tbody.textContent = "";
-      for (const row of plan.comparison || []) {
-        const tr = document.createElement("tr");
-        if (row.id === "recommended") tr.dataset.rec = "true";
-        if (row.requiresSetting) {
-          tr.dataset.hint = "true";
-          if (row.title) tr.title = row.title;
+    function resolveActiveViewPlan(basePlan) {
+      if (!basePlan) return null;
+      const presets = Array.isArray(basePlan.plans) ? basePlan.plans : [];
+      const chosen =
+        (selectedPlanId && presets.find((p) => p.id === selectedPlanId && p.reachable)) ||
+        presets.find((p) => p.id === basePlan.defaultPlanId && p.reachable) ||
+        presets.find((p) => p.reachable) ||
+        null;
+      if (!chosen) return basePlan;
+      selectedPlanId = chosen.id;
+      const size = currentMap?.size || 8;
+      const steps = (chosen.orderedSteps || []).map((s) => ({
+        ...s,
+        certainty: "known",
+        known: true
+      }));
+      const first = steps[0] || null;
+      const next =
+        chosen.id === basePlan.defaultPlanId && basePlan.next
+          ? basePlan.next
+          : first
+            ? {
+                type: first.action === "shroud" ? "shroud" : "enter",
+                id: first.id,
+                label:
+                  first.action === "shroud"
+                    ? `斗篷 (${first.id % size},${Math.floor(first.id / size)})`
+                    : `进入 (${first.id % size},${Math.floor(first.id / size)})`
+              }
+            : basePlan.next;
+      return {
+        ...basePlan,
+        steps,
+        next,
+        activePlanId: chosen.id,
+        torchSafety: chosen.torchSafety || basePlan.torchSafety,
+        segments: {
+          queueCap: basePlan.segments?.queueCap || 7,
+          firstBatchEnd: chosen.firstBatchEnd ?? 0,
+          ranges: chosen.segments || []
         }
-        const vals = [
-          row.label,
-          row.reachable ? row.expectedValue.toFixed(1) : "—",
-          row.reachable ? row.expectedTreasures.toFixed(1) : "—",
-          row.reachable ? row.expectedShrouds.toFixed(1) : "—",
-          row.reachable ? `${Math.round(row.exitProb * 100)}%` : "0%"
-        ];
+      };
+    }
+
+    function renderPanel(basePlan) {
+      if (!active || !basePlan) return;
+      const viewPlan = resolveActiveViewPlan(basePlan);
+
+      panel.dataset.stage = basePlan.stage || "coarse";
+      syncPrefButtons();
+
+      // Only show short actionable warnings when strictly needed (shroud shortage / tight torch / low-win white rooms).
+      const warns = [];
+      const diag = basePlan.exitDiagnostic;
+      if (diag?.status === "shroud_shortage") {
+        warns.push(`缺 ${diag.deficit} 篷（需 ${diag.minShroudsToExit}）`);
+      }
+      const torch = viewPlan?.torchSafety;
+      if (torch && torch.insufficient) {
+        warns.push(`火把紧 ${torch.expectedTorches.toFixed(1)}/${torch.torchCount}`);
+      }
+      const lowWhites = Array.isArray(basePlan.lowWinWhiteRooms) ? basePlan.lowWinWhiteRooms : [];
+      if (lowWhites.length > 0) {
+        const preview = lowWhites
+          .slice(0, 2)
+          .map((r) => `(${r.x},${r.y}) ${Math.round(r.winRate * 100)}%`)
+          .join(" ");
+        warns.push(`低胜白房 ${preview}`);
+      }
+      warnBox.textContent = warns.join(" · ");
+      warnBox.hidden = warns.length === 0;
+
+      const setTip = (node, spec) => {
+        if (root.MwiLabyrinthTooltip?.set) root.MwiLabyrinthTooltip.set(node, spec);
+        else if (typeof spec === "string") node.title = spec;
+      };
+
+      // Single-line compact unknown passability bar (detailed room-type breakdown & single-beacon yield on hover).
+      const u = basePlan.unknownStats;
+      if (u) {
+        unknownBox.hidden = false;
+        if (u.unknownCount > 0) {
+          unknownMain.textContent = `未知通过 ${Math.round(u.passableProb * 100)}%`;
+          unknownSub.textContent = `隐宝 ${u.hiddenTreasures}/${u.unknownCount}`;
+          const rows = [
+            ["新房白字", `${(u.challengePassableProb * 100).toFixed(1)}%`],
+            ["隐藏宝箱", `${u.hiddenTreasures}/${u.unknownCount}`]
+          ];
+          if (u.singleBeaconExpected?.maxRevealCount > 0) {
+            const sb = u.singleBeaconExpected;
+            rows.push([
+              `满覆单灯(+${sb.maxRevealCount})`,
+              `${sb.expectedTreasures.toFixed(1)}宝 + ${sb.expectedWhiteRooms.toFixed(1)}白`
+            ]);
+          }
+          const notes = [];
+          if (u.passableRoomTypes?.length > 0) {
+            const types = u.passableRoomTypes.map((t) => `${t.zh}${Math.round(t.passableRate * 100)}%`).join(" · ");
+            notes.push(`白字：${types}`);
+          } else if (u.skipContextKnown) {
+            notes.push("20 房型均红字（仅宝箱可过）");
+          }
+          if (Array.isArray(u.calibrations) && u.calibrations.length > 0) {
+            notes.push(`已实测校准 ${u.calibrations.length} 项`);
+          }
+          setTip(unknownBox, {
+            title: "未知格",
+            badge: `${Math.round(u.passableProb * 100)}% 可过`,
+            tone: u.passableProb >= 0.5 ? "good" : "warn",
+            rows,
+            note: notes.join("\n")
+          });
+        } else {
+          unknownMain.textContent = "全图已明";
+          unknownSub.textContent = `剩宝 ${u.visibleUnclaimedTreasures}`;
+          setTip(unknownBox, {
+            title: "全图已明",
+            rows: [["本层白字率", `${Math.round(u.challengePassableProb * 100)}%`]]
+          });
+        }
+      } else {
+        unknownBox.hidden = true;
+      }
+
+      // Clickable multi-plan comparison table (compact numbers, never truncated).
+      tbody.textContent = "";
+      for (const row of basePlan.comparison || []) {
+        const tr = document.createElement("tr");
+        const isSelected = row.id === selectedPlanId;
+        tr.dataset.planId = row.id;
+        tr.dataset.reachable = String(Boolean(row.reachable));
+        if (isSelected) tr.dataset.selected = "true";
+        if (row.id === "recommended") tr.dataset.rec = "true";
+        if (row.reachable) {
+          tr.dataset.clickable = "true";
+          tr.addEventListener("click", () => {
+            if (selectedPlanId === row.id) return;
+            selectedPlanId = row.id;
+            const nextView = resolveActiveViewPlan(committedPlan);
+            renderPanel(committedPlan);
+            options.onPlan?.(nextView);
+          });
+        }
+
+        const planRows = [];
+        if (row.reachable) {
+          if (row.revealUnknownCount > 0) {
+            planRows.push(["顺路揭格", `${row.revealUnknownCount} 格 (+${(row.opportunityValue || 0).toFixed(1)})`]);
+          }
+          if (row.torchSafety) {
+            const safeTone =
+              row.torchSafety.status === "safe" ? "good" : row.torchSafety.status === "warn" ? "warn" : "danger";
+            planRows.push([
+              "火把",
+              `${row.torchSafety.expectedTorches.toFixed(1)}/${row.torchSafety.torchCount} (${Math.round(row.torchSafety.safeProb * 100)}%)`,
+              safeTone
+            ]);
+          }
+        }
+        setTip(tr, {
+          title: row.label,
+          badge: row.reachable ? `价值 ${row.expectedValue.toFixed(1)}` : "不可达",
+          tone: row.reachable ? (row.torchSafety?.insufficient ? "warn" : "good") : "danger",
+          rows: planRows,
+          note: row.note || ""
+        });
+
+        const treasText = !row.reachable
+          ? "—"
+          : Math.abs(row.expectedTreasures - Math.round(row.expectedTreasures)) < 0.05
+            ? String(Math.round(row.expectedTreasures))
+            : row.expectedTreasures.toFixed(1);
+        const shroudText = row.reachable ? String(Math.round(row.expectedShrouds)) : row.note || "—";
+        const timeText = row.reachable ? (row.exitProb > 0 ? formatDurationShort(row.expectedSeconds) : "未达") : "—";
+
+        const vals = [row.label, row.reachable ? row.expectedValue.toFixed(1) : "—", treasText, shroudText, timeText];
         for (const text of vals) {
           const td = document.createElement("td");
           td.textContent = text;
@@ -361,24 +630,59 @@
         tbody.append(tr);
       }
 
-      syncCoresButton();
+      // Compact known treasure marginal ledger (only shown when known unclaimed treasures exist).
+      const ledger = Array.isArray(basePlan.treasureLedger) ? basePlan.treasureLedger : [];
+      if (ledger.length > 0) {
+        ledgerBox.hidden = false;
+        ledgerBox.textContent = "";
+        for (const item of ledger) {
+          const line = document.createElement("div");
+          line.className = "mwi-lab-deep-ledger-item";
+          line.dataset.included = String(Boolean(item.included));
+          const coord = document.createElement("span");
+          coord.className = "mwi-lab-deep-ledger-coord";
+          coord.textContent = `${item.included ? "✓" : "·"} (${item.x},${item.y})`;
+          const reason = document.createElement("span");
+          reason.className = "mwi-lab-deep-ledger-reason";
+          reason.textContent = item.included
+            ? item.extraShrouds === 0
+              ? "+0篷"
+              : `+${item.extraShrouds}篷 +${Math.max(0, item.marginalNet).toFixed(1)}`
+            : Number.isFinite(item.marginalNet)
+              ? `+${item.extraShrouds}篷 ${item.marginalNet.toFixed(1)}`
+              : "不可达";
+          setTip(line, {
+            title: `宝箱 (${item.x},${item.y})`,
+            badge: item.included ? "纳入" : "跳过",
+            tone: item.included ? "good" : "warn",
+            note: item.reason
+          });
+          line.append(coord, reason);
+          ledgerBox.append(line);
+        }
+      } else {
+        ledgerBox.hidden = true;
+      }
+
       options.onLayoutChange?.();
     }
 
     function triggerPlan(force = false) {
       if (!active || !currentMap) return;
       const snap = buildSnapshot(document, currentMap, currentState, currentCalculator, {
-        maxBeacons: typeof options.getMaxBeacons === "function" ? options.getMaxBeacons() : undefined
+        maxBeacons: typeof options.getMaxBeacons === "function" ? options.getMaxBeacons() : undefined,
+        shroudPreference
       });
       if (snap.charId !== currentCharId) loadCharacterStorage(snap.charId);
 
       if (snap.treasureMismatch) {
         workerHost.cancel();
         committedPlan = null;
-        warnBox.textContent = "宝箱计数不同步，已暂停推荐";
+        selectedPlanId = null;
+        warnBox.textContent = "宝箱计数不同步";
         warnBox.hidden = false;
-        infoBox.hidden = true;
-        batchLine.hidden = true;
+        unknownBox.hidden = true;
+        ledgerBox.hidden = true;
         tbody.textContent = "";
         options.onPlan?.(null, { paused: true, message: "已暂停" });
         options.onLayoutChange?.();
@@ -388,13 +692,14 @@
       const factsOrQueueChanged = snap.factsQueueSig !== lastFactsQueueSig;
       const fullHash = JSON.stringify([snap.obsHash, Boolean(importedValueTable)]);
       if (!force && !factsOrQueueChanged && fullHash === lastObsHash && committedPlan) {
-        options.onPlan?.(committedPlan);
+        options.onPlan?.(resolveActiveViewPlan(committedPlan));
         return;
       }
       lastObsHash = fullHash;
       if (factsOrQueueChanged) {
         lastFactsQueueSig = snap.factsQueueSig;
         committedPlan = null;
+        selectedPlanId = null;
       }
 
       panel.dataset.stage = "pending";
@@ -406,13 +711,17 @@
       workerHost.plan(
         {
           obs: snap.obs,
+          skipContext: snap.skipContext,
           roomEvalById: snap.roomEvalById,
+          shroudPreference,
+          strictRedRule: true,
+          knownOnly: true,
           maxBeacons: snap.maxBeacons,
           queueCap,
-          manualPathIgnoreSkip: snap.manualPathIgnoreSkip,
           needsRoomCalculation: snap.needsRoomCalculation,
           pricing: {
             mode: root.MwiLabyrinthValues.PRICING_MODE.TOKEN_EQUIVALENT,
+            shroudPreference,
             lambdaTime: 0
           },
           valueTable: importedValueTable || null
@@ -424,16 +733,15 @@
               size: currentMap?.size || result.size,
               queueCap
             });
-            // Anti-flicker (fix G7): replace established refined plan only when expected value > current CI high,
-            // unless map facts or queue changed.
             const accept = root.MwiLabyrinthRoutePlan.shouldReplaceGainPlan(committedPlan, candidatePlan, {
               factsOrQueueChanged
             });
             if (accept) {
               committedPlan = candidatePlan;
             }
+            const viewPlan = resolveActiveViewPlan(committedPlan);
             renderPanel(committedPlan);
-            options.onPlan?.(committedPlan);
+            options.onPlan?.(viewPlan);
           },
           onError(error) {
             if (!active) return;
@@ -468,12 +776,13 @@
       lastObsHash = null;
       lastFactsQueueSig = null;
       committedPlan = null;
+      selectedPlanId = null;
       delete panel.dataset.stage;
       workerHost.setPanelActive(false);
       panel.hidden = true;
       warnBox.hidden = true;
-      infoBox.hidden = true;
-      batchLine.hidden = true;
+      unknownBox.hidden = true;
+      ledgerBox.hidden = true;
     }
 
     function destroy() {
@@ -486,7 +795,8 @@
     return {
       element: panel,
       isActive: () => active,
-      getLastPlan: () => committedPlan,
+      getLastPlan: () => resolveActiveViewPlan(committedPlan),
+      getShroudPreference: () => shroudPreference,
       getWorkerHost: () => workerHost,
       activate,
       update,
@@ -495,5 +805,5 @@
     };
   }
 
-  root.MwiLabyrinthDeepPlannerView = { create, buildSnapshot, parseDomTreasureCount };
+  root.MwiLabyrinthDeepPlannerView = { create, buildSnapshot, parseDomTreasureCount, readSkipContext };
 })(globalThis);

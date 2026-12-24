@@ -374,6 +374,7 @@
         style.textContent = css;
       }
       if (document.head.lastElementChild !== style) document.head.append(style);
+      root.MwiLabyrinthTooltip?.install?.(document);
     }
   };
 })(globalThis);

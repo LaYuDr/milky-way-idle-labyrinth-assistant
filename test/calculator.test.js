@@ -1400,7 +1400,7 @@ test("实时提醒覆盖最后等待、完成及统一的两秒提示阈值", as
   assert.equal(estimate.attemptsLeft, 0);
   // C = initialTravel (3s) + operationDelay (2s) = 5s; R = 1s => saving = 10 + 1 - 5 = 6s.
   assert.equal(estimate.restart.saving, 6);
-  assert.match(ctx.formatLabyrinthLiveEstimateText(estimate), /建议撤离后重新开始，省约 6 秒/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(estimate), /重开省 6s/);
   assert.doesNotMatch(ctx.formatLabyrinthLiveEstimateTitle(estimate), /不计.*火把|尝试次数/);
   assert.match(ctx.formatLabyrinthLiveEstimateTitle(estimate), /重开耗时 5 秒/);
   for (const [remaining, state, label] of [
@@ -1437,7 +1437,7 @@ test("实时提醒覆盖最后等待、完成及统一的两秒提示阈值", as
   assert.ok(fastHopeless.restart.saving <= 2);
   assert.ok(fastHopeless.restart.commitSaving > 20);
   assert.equal(ctx.getRestartAdviceState(fastHopeless), "restart");
-  assert.match(ctx.formatLabyrinthLiveEstimateText(fastHopeless), /建议撤离后重新开始，省约 \d+ 秒/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(fastHopeless), /重开省 \d+s/);
 });
 
 test("完整战斗扫描找到六次未达标之后的回升，模式按角色保存且仍可取消", async () => {
@@ -1941,7 +1941,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
   assert.ok(Math.abs(warmup.elapsedSeconds - 5) < 0.01);
   assert.equal(ctx.getRestartAdviceState(warmup), "warmup");
   // Combat win rate is formatted as integer %.
-  assert.match(ctx.formatLabyrinthLiveEstimateText(warmup), /^ 实时约 \d+%｜开局 \d+%｜观察中$/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(warmup), /^ 实时约 \d+% · 开局 \d+% · 观察中$/);
 
   // Behind pace (40s elapsed, 88% HP left): requires 2 consecutive evaluations >= 1s apart before restart.
   now += 35000; // 40s elapsed
@@ -1959,7 +1959,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
   );
   assert.equal(ctx.getRestartAdviceState(behind2), "restart");
   assert.ok(behind2.clearChance < behind2.freshChance);
-  assert.match(ctx.formatLabyrinthLiveEstimateText(behind2), /实时约 \d+%｜开局 \d+%｜建议撤离后重新开始，省约 \d+ 秒/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(behind2), /实时约 \d+% · 开局 \d+% · 重开省 \d+s/);
   assert.match(ctx.formatLabyrinthLiveEstimateTitle(behind2), /打完本场约/);
   assert.doesNotMatch(ctx.formatLabyrinthLiveEstimateTitle(behind2), /火把|尝试次数/);
 
@@ -1972,7 +1972,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
   assert.equal(ctx.getRestartAdviceState(stale), "stale");
   assert.equal(stale.restart, null);
   assert.match(stale.restartUnavailable, /停更/);
-  assert.match(ctx.formatLabyrinthLiveEstimateText(stale), /数据已停更/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(stale), /数据停更/);
 
   // Resume battle_updated -> fresh again; ahead of pace continues.
   ctx.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-skew" }, now);
@@ -2048,7 +2048,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
     makeState({ elapsedSec: 50, monsterHp: 9000, battleId: "b-death" })
   );
   assert.equal(ctx.getRestartAdviceState(deathDom), "death-dominated");
-  assert.match(ctx.formatLabyrinthLiveEstimateText(deathDom), /未计己方血量/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(deathDom), /未计己血/);
 
   // Dryad room -> normal behind-pace suppressed with "怪物会回血"; timeout-certain allowed after 2 evals >= 1s.
   ctx.getSavedRoomResult = () => ({
@@ -2064,7 +2064,7 @@ test("实时重开建议默认常开（忽略旧关闭存储），支持WS廉价
     })
   );
   assert.equal(ctx.getRestartAdviceState(dryadNormal), "dryad");
-  assert.match(ctx.formatLabyrinthLiveEstimateText(dryadNormal), /怪物会回血/);
+  assert.match(ctx.formatLabyrinthLiveEstimateText(dryadNormal), /怪物回血/);
 
   ctx.recordLiveCombatPacket(
     { type: "new_battle", battleId: "b-dryad-hopeless", combatStartTime: new Date(now - 100000).toISOString() },
@@ -2696,7 +2696,7 @@ test("实时战斗基线不再锁死 250 场，且接入 WASM 续算后解除死
   assert.ok(w2.restart.saving > 5);
 
   const headerText = ctx.formatLabyrinthLiveEstimateText(w2);
-  assert.ok(headerText.includes("实时 8%") && headerText.includes("建议撤离后重新开始"), headerText);
+  assert.ok(headerText.includes("实时 8%") && headerText.includes("重开省 "), headerText);
   const tooltipText = ctx.formatLabyrinthLiveEstimateTitle(w2);
   assert.ok(tooltipText.includes("WASM 续算 4000 场"), tooltipText);
   assert.ok(tooltipText.includes("开局全程追踪"), tooltipText);

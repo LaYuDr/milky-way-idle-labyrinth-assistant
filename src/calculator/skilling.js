@@ -227,24 +227,39 @@
         expectedAttemptsArr.set(existing.expectedAttempts);
       }
 
-      const { isEnhancing, effectiveSkillLevel, successBonus, doubleChance, attempts, progressPerSuccess } = profile;
+      const {
+        isEnhancing,
+        effectiveSkillLevel,
+        successBonus,
+        doubleChance,
+        attempts,
+        actionSpeedBonus,
+        progressPerSuccess
+      } = profile;
+      const baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.8);
       let prevP = NaN;
       let prevUnits = -1;
+      let prevAttempts = -1;
       let prevStats = null;
 
       for (let lv = startLevel; lv <= targetMax; lv += 1) {
         const levelDelta = effectiveSkillLevel - lv;
         const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-        const successChance = ctx.skillingSuccessChance(0.8 * (1 + levelBonus + successBonus));
+        const successChance = ctx.skillingSuccessChance(baseSuccessRate * (1 + levelBonus + successBonus));
         let stats;
         if (isEnhancing) {
           const targetEnh = ctx.getEnhancingTargetLevelByRoomLevel(lv);
-          if (successChance === prevP && targetEnh === prevUnits && prevStats) {
+          const lvAttempts =
+            typeof ctx.computeSkillingRoomTiming === "function"
+              ? ctx.computeSkillingRoomTiming(true, actionSpeedBonus, levelDelta).attempts
+              : attempts;
+          if (successChance === prevP && targetEnh === prevUnits && lvAttempts === prevAttempts && prevStats) {
             stats = prevStats;
           } else {
-            stats = ctx.solveEnhancingClearStats(attempts, successChance, doubleChance, targetEnh, 0);
+            stats = ctx.solveEnhancingClearStats(lvAttempts, successChance, doubleChance, targetEnh, 0);
             prevP = successChance;
             prevUnits = targetEnh;
+            prevAttempts = lvAttempts;
             prevStats = stats;
           }
         } else {
@@ -401,7 +416,9 @@
       let experienceBonus;
       let doubleChance;
       let effectiveSkillLevel;
+      let baseSuccessRate;
       let baseActionSeconds;
+      let roomSpeed;
       let actionSeconds;
       let attempts;
       let experienceMultiplier;
@@ -424,9 +441,7 @@
         experienceBonus = profile.experienceBonus;
         doubleChance = profile.doubleChance;
         effectiveSkillLevel = profile.effectiveSkillLevel;
-        baseActionSeconds = profile.baseActionSeconds;
-        actionSeconds = profile.actionSeconds;
-        attempts = profile.attempts;
+        baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.8);
         experienceMultiplier = profile.experienceMultiplier;
       } else {
         skillId = ctx.skillHridToSkillId(room.skillHrid);
@@ -470,7 +485,7 @@
         skillLevelBonus = combinedMetrics.skillLevelBonus;
         efficiencyBonus = combinedMetrics.efficiencyBonus;
         actionSpeedBonus = combinedMetrics.actionSpeedBonus;
-        successBonus = combinedMetrics.successBonus;
+        successBonus = combinedMetrics.successBonus + ctx.finiteNumber(roomLoadout.challengeSuccess, 0);
         experienceBonusDetail = ctx.computeSkillingExperienceBonusForRoom(
           state,
           skillId,
@@ -478,20 +493,48 @@
           roomLoadout.metrics,
           crateMetrics,
           includePersonalBuffs,
-          labyrinthExperienceBonus
+          labyrinthExperienceBonus,
+          ctx.finiteNumber(roomLoadout.epiphany, 0)
         );
         experienceBonus = ctx.finiteNumber(experienceBonusDetail?.totalBonus, 0);
-        doubleChance = ctx.clamp01(combinedMetrics.crateDoubleProgressBonus + combinedMetrics.gatheringBonus);
+        doubleChance = ctx.clamp01(
+          combinedMetrics.crateDoubleProgressBonus +
+            combinedMetrics.gatheringBonus +
+            ctx.finiteNumber(roomLoadout.challengeDouble, 0)
+        );
         effectiveSkillLevel = baseSkillLevel + skillLevelBonus;
-        baseActionSeconds = isEnhancingRoom ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS;
-        actionSeconds = baseActionSeconds / Math.max(0.05, 1 + actionSpeedBonus);
-        attempts = Math.max(1, Math.floor(ctx.ROOM_DURATION_SECONDS / actionSeconds));
+        baseSuccessRate =
+          typeof ctx.getLabyrinthSkillingBaseSuccessRate === "function"
+            ? ctx.getLabyrinthSkillingBaseSuccessRate(initClientData, state)
+            : 0.8;
         experienceMultiplier = Math.max(0, ctx.finiteNumber(experienceBonusDetail?.multiplier, 1));
       }
 
       const levelDelta = effectiveSkillLevel - roomLevel;
+      const roomTiming =
+        typeof ctx.computeSkillingRoomTiming === "function"
+          ? ctx.computeSkillingRoomTiming(isEnhancingRoom, actionSpeedBonus, levelDelta)
+          : {
+              baseActionSeconds: isEnhancingRoom ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS,
+              roomSpeed: actionSpeedBonus,
+              actionSeconds:
+                (isEnhancingRoom ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) /
+                Math.max(0.05, 1 + actionSpeedBonus),
+              attempts: Math.max(
+                1,
+                Math.floor(
+                  ctx.ROOM_DURATION_SECONDS /
+                    ((isEnhancingRoom ? ctx.BASE_ENHANCING_ACTION_SECONDS : ctx.BASE_ACTION_SECONDS) /
+                      Math.max(0.05, 1 + actionSpeedBonus))
+                )
+              )
+            };
+      baseActionSeconds = roomTiming.baseActionSeconds;
+      roomSpeed = roomTiming.roomSpeed;
+      actionSeconds = roomTiming.actionSeconds;
+      attempts = roomTiming.attempts;
       const levelBonus = levelDelta >= 0 ? levelDelta * 0.005 : levelDelta * 0.01;
-      const successChance = ctx.skillingSuccessChance(0.8 * (1 + levelBonus + successBonus));
+      const successChance = ctx.skillingSuccessChance(baseSuccessRate * (1 + levelBonus + successBonus));
       const rewardPreview = options.summaryOnly ? null : ctx.createRoomRewardPreview(state, room);
 
       const baseExperiencePerRoom = Math.max(0, roomLevel * 50);
@@ -499,7 +542,7 @@
       const experiencePerAction = attempts > 0 ? Math.max(0, experiencePerRoom / attempts) : experiencePerRoom;
       const speedDeltaForOneMoreAttempt = ctx.computeActionSpeedDeltaForOneMoreAttempt(
         baseActionSeconds,
-        actionSpeedBonus,
+        roomSpeed,
         attempts
       );
 
@@ -521,7 +564,10 @@
             });
       const summary = () => ({ clearChance: clearStats.clearChance, experiencePerHour: upgradeRate(clearStats) });
       const nextSpeedActionSeconds = Number.isFinite(speedDeltaForOneMoreAttempt)
-        ? baseActionSeconds / Math.max(0.05, 1 + actionSpeedBonus + speedDeltaForOneMoreAttempt)
+        ? Math.max(
+            1,
+            Math.floor((1000 * baseActionSeconds) / Math.max(0.05, 1 + roomSpeed + speedDeltaForOneMoreAttempt) + 1e-9)
+          ) / 1000
         : actionSeconds;
 
       const integerRoomLevel = Number.isInteger(roomLevel) && roomLevel >= 1 ? roomLevel : 0;
@@ -541,9 +587,13 @@
         if (options.summaryOnly) return summary();
         const nextLevelDelta = effectiveSkillLevel + 1 - roomLevel;
         const nextLevelBonus = nextLevelDelta >= 0 ? nextLevelDelta * 0.005 : nextLevelDelta * 0.01;
+        const nextLevelTiming =
+          typeof ctx.computeSkillingRoomTiming === "function"
+            ? ctx.computeSkillingRoomTiming(true, actionSpeedBonus, nextLevelDelta)
+            : { attempts, actionSeconds };
         const nextLevelClearStats = ctx.computeEnhancingClearStats({
-          attempts,
-          successChance: ctx.skillingSuccessChance(0.8 * (1 + nextLevelBonus + successBonus)),
+          attempts: nextLevelTiming.attempts,
+          successChance: ctx.skillingSuccessChance(baseSuccessRate * (1 + nextLevelBonus + successBonus)),
           doubleChance,
           targetLevel: targetEnhLevel,
           startLevel: 0
@@ -566,7 +616,7 @@
             ? ctx.computeEnhancingClearStats({
                 attempts,
                 successChance: ctx.skillingSuccessChance(
-                  0.8 * (1 + levelBonus + successBonus + ctx.LABYRINTH_UPGRADE_SKILLING_SUCCESS_STEP_RATIO)
+                  baseSuccessRate * (1 + levelBonus + successBonus + ctx.LABYRINTH_UPGRADE_SKILLING_SUCCESS_STEP_RATIO)
                 ),
                 doubleChance,
                 targetLevel: targetEnhLevel,
@@ -597,7 +647,7 @@
           speedDeltaForOneMoreAttempt,
           speedTierClearChance:
             speedTierClearStats === null ? null : ctx.clamp01(ctx.finiteNumber(speedTierClearStats.clearChance, 0)),
-          nextLevelExperiencePerHour: upgradeRate(nextLevelClearStats),
+          nextLevelExperiencePerHour: upgradeRate(nextLevelClearStats, nextLevelTiming.actionSeconds),
           speedTierExperiencePerHour: upgradeRate(speedTierClearStats, nextSpeedActionSeconds),
           nextSkillingSuccessExperiencePerHour: upgradeRate(nextSkillingSuccessClearStats),
           nextSkillingDoubleProgressExperiencePerHour: upgradeRate(nextSkillingDoubleProgressClearStats),
@@ -647,7 +697,7 @@
         const nextLevelEffectiveSkillLevel = effectiveSkillLevel + 1;
         const nextLevelDelta = nextLevelEffectiveSkillLevel - roomLevel;
         const nextLevelBonus = nextLevelDelta >= 0 ? nextLevelDelta * 0.005 : nextLevelDelta * 0.01;
-        const nextLevelSuccessChance = ctx.skillingSuccessChance(0.8 * (1 + nextLevelBonus + successBonus));
+        const nextLevelSuccessChance = ctx.skillingSuccessChance(baseSuccessRate * (1 + nextLevelBonus + successBonus));
         const nextLevelClearStats = ctx.computeNonEnhancingClearStats({
           attempts,
           successChance: nextLevelSuccessChance,
@@ -685,7 +735,7 @@
             ? ctx.computeNonEnhancingClearStats({
                 attempts,
                 successChance: ctx.skillingSuccessChance(
-                  0.8 * (1 + levelBonus + successBonus + ctx.LABYRINTH_UPGRADE_SKILLING_SUCCESS_STEP_RATIO)
+                  baseSuccessRate * (1 + levelBonus + successBonus + ctx.LABYRINTH_UPGRADE_SKILLING_SUCCESS_STEP_RATIO)
                 ),
                 doubleChance,
                 progressPerSuccess,
@@ -765,6 +815,8 @@
           ctx.getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, ctx.LABYRINTH_UPGRADE_KEY_SKILLING_DOUBLE_PROGRESS)
         );
         preview.experiencePerHour = experiencePerHour;
+        preview.challengeSuccess = ctx.finiteNumber(roomLoadout.challengeSuccess, 0);
+        preview.challengeDouble = ctx.finiteNumber(roomLoadout.challengeDouble, 0);
         preview.skillId = skillId;
         preview.clearChance = clearChance;
         preview.expectedSecondsPerClear = expectedSecondsPerClear;

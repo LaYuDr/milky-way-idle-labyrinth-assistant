@@ -25,7 +25,7 @@ try {
     await page.clock.install({ time: new Date("2026-11-11T00:00:00Z") });
     await page.clock.pauseAt(new Date("2026-11-11T00:00:01Z"));
     await page.setContent(
-      '<style>body{margin:20px;background:#24273b;color:#edf0fa;font:14px/1.5 system-ui}h1{font-size:16px}.Header_displayName_fixture{padding:12px 0}#mwi-labyrinth-calc-dock{width:280px;max-width:100%;margin-top:12px}</style><h1>提前重开提醒 · 离线测试</h1><div class="Header_actionName_fixture"><div class="Header_displayName_fixture">挤奶</div></div><section id="mwi-labyrinth-calc-dock"></section>'
+      '<style>body{margin:20px;background:#24273b;color:#edf0fa;font:14px/1.5 system-ui}h1{font-size:16px}.Header_displayName_fixture{padding:12px 0}#mwi-labyrinth-calc-dock{width:248px;max-width:100%;margin-top:12px}</style><h1>提前重开提醒 · 离线测试</h1><div class="Header_actionName_fixture"><div class="Header_displayName_fixture">挤奶</div></div><section id="mwi-labyrinth-calc-dock"></section>'
     );
     await page.addScriptTag({ content: scripts });
     await page.evaluate((enableRestartAdvice) => {
@@ -80,6 +80,79 @@ try {
         `${label} (${width}px): ${JSON.stringify(geometry)}`
       );
     };
+    const assertSingleLineNotice = async (label) => {
+      const metrics = await notice.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const textRects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+        const lineHeight = Number.parseFloat(window.getComputedStyle(el).lineHeight) || 18;
+        const box = el.getBoundingClientRect();
+        return {
+          rectCount: textRects.length,
+          height: box.height,
+          lineHeight,
+          scroll: el.scrollWidth,
+          client: el.clientWidth
+        };
+      });
+      assert.ok(
+        metrics.rectCount === 1 && metrics.height <= metrics.lineHeight * 1.5 && metrics.scroll <= metrics.client + 1,
+        `${label} wrapped or truncated (${width}px): ${JSON.stringify(metrics)}`
+      );
+    };
+    const assertSingleLineCard = async (label) => {
+      const metrics = await liveCard.evaluate((card) => {
+        const measure = (sel) => {
+          const el = card.querySelector(sel);
+          if (!el) return null;
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+          const box = el.getBoundingClientRect();
+          return {
+            top: box.top,
+            height: box.height,
+            rectCount: rects.length,
+            scroll: el.scrollWidth,
+            client: el.clientWidth
+          };
+        };
+        return {
+          title: measure(".mwi-labyrinth-calc-live-card__title"),
+          pill: measure(".mwi-labyrinth-calc-live-card__pill"),
+          chance: measure(".mwi-labyrinth-calc-live-card__chance"),
+          fresh: measure(".mwi-labyrinth-calc-live-card__fresh"),
+          eta: measure(".mwi-labyrinth-calc-live-card__eta"),
+          reason: measure(".mwi-labyrinth-calc-live-card__reason")
+        };
+      });
+      if (metrics.title && metrics.pill) {
+        assert.ok(
+          Math.abs(metrics.title.top - metrics.pill.top) < 6 &&
+            metrics.title.rectCount === 1 &&
+            metrics.pill.rectCount === 1 &&
+            metrics.title.scroll <= metrics.title.client + 1 &&
+            metrics.pill.scroll <= metrics.pill.client + 1,
+          `${label} head wrapped (${width}px): ${JSON.stringify(metrics)}`
+        );
+      }
+      if (metrics.chance && metrics.fresh) {
+        assert.ok(
+          Math.abs(metrics.chance.top - metrics.fresh.top) < 8 &&
+            metrics.chance.rectCount === 1 &&
+            metrics.fresh.rectCount === 1,
+          `${label} metrics wrapped (${width}px): ${JSON.stringify(metrics)}`
+        );
+      }
+      for (const key of ["eta", "reason"]) {
+        if (metrics[key]) {
+          assert.ok(
+            metrics[key].rectCount === 1 && metrics[key].scroll <= metrics[key].client + 1,
+            `${label} ${key} wrapped (${width}px): ${JSON.stringify(metrics[key])}`
+          );
+        }
+      }
+    };
     if (!enableRestartAdvice) {
       const before = await notice.innerText();
       assert.match(before, /19\.5%.*11/);
@@ -91,7 +164,7 @@ try {
         window.refreshLive();
       });
       assert.match(await notice.innerText(), /10/);
-      assert.doesNotMatch(await notice.innerText(), /撤离后重新开始|继续本场/);
+      assert.doesNotMatch(await notice.innerText(), /重开省|继续本场/);
       assert.deepEqual(errors, []);
       await page.close();
       console.log("关闭重开建议时，剩余胜率随行动更新");
@@ -101,19 +174,21 @@ try {
     // Restart advice toggle has been removed from the control panel; advice stays active by default.
     assert.equal(await page.locator(".mwi-labyrinth-calc-clear-rate-control__restart-toggle").count(), 0);
 
-    assert.match(await notice.innerText(), /建议撤离后重新开始，省约/);
+    assert.match(await notice.innerText(), /重开省 \d+s/);
     assert.equal(await notice.getAttribute("data-restart-advice"), "restart");
     assert.match(await notice.getAttribute("title"), /重开耗时 5 秒/);
     assert.doesNotMatch(await notice.getAttribute("title"), /火把|尝试次数/);
     assert.equal(await liveCard.getAttribute("data-advice"), "restart");
     const skillingCardText = await liveCard.innerText();
-    assert.match(skillingCardText, /建议撤离重开 · 省 \d+s/);
+    assert.match(skillingCardText, /建议重开 · 省 \d+s/);
     assert.match(skillingCardText, /打完约 \d+s · 重开约 \d+s/);
     assert.equal(await liveCard.locator(".mwi-labyrinth-calc-live-card__branch").count(), 0);
     assert.doesNotMatch(skillingCardText, /继续一步约|不会自动操作|置信：/);
     assert.match(await liveCard.getAttribute("title"), /继续一步约.*打完本场约.*不会自动撤离或重新开始/s);
     await assertNoOverflow(notice, "skilling-notice");
+    await assertSingleLineNotice("skilling-notice");
     await assertNoOverflow(liveCard, "skilling-card");
+    await assertSingleLineCard("skilling-card");
     await page.screenshot({ path: path.join(directory, `restart-${width}.png`) });
 
     // Advance one action (single success +100 work) and verify internal precomputed result replaces directly.
@@ -158,7 +233,7 @@ try {
     assert.match(await notice.innerText(), /继续本场/);
     assert.equal(await notice.getAttribute("data-restart-advice"), "continue");
     await page.clock.fastForward(1000);
-    assert.doesNotMatch(await notice.innerText(), /撤离后重新开始|继续本场/);
+    assert.doesNotMatch(await notice.innerText(), /重开省|继续本场/);
     assert.match(await notice.getAttribute("title"), /等待新的动作结果/);
     await page.evaluate(() => {
       window.progress = {
@@ -171,7 +246,7 @@ try {
       window.refreshLive();
     });
     // C = 3s initial travel + 2s operation delay = 5s -> 10 + 1 - 5 = 6s saving.
-    assert.match(await notice.innerText(), /剩 0 次.*建议撤离后重新开始，省约 6 秒/);
+    assert.match(await notice.innerText(), /剩 0 次.*重开省 6s/);
     await page.clock.fastForward(6000);
     assert.match(await notice.innerText(), /等待本场结束/);
     await page.evaluate(() => {
@@ -191,23 +266,23 @@ try {
       window.testApi.context.gameTravelTiming = null;
       window.refreshLive();
     });
-    assert.doesNotMatch(await notice.innerText(), /撤离后重新开始/);
+    assert.doesNotMatch(await notice.innerText(), /重开省/);
     await page.evaluate(() => {
       window.testApi.context.gameTravelTiming = { restart: 3, retry: 1 };
       window.refreshLive();
     });
-    assert.match(await notice.innerText(), /撤离后重新开始/);
+    assert.match(await notice.innerText(), /重开省/);
     // A repaired partial packet within the same second must not hit the old rounded token.
     await page.evaluate(() => {
       delete window.progress.actionCounter;
       window.refreshLive();
     });
-    assert.doesNotMatch(await notice.innerText(), /撤离后重新开始/);
+    assert.doesNotMatch(await notice.innerText(), /重开省/);
     await page.evaluate(() => {
       window.progress.actionCounter = 1;
       window.refreshLive();
     });
-    assert.match(await notice.innerText(), /撤离后重新开始/);
+    assert.match(await notice.innerText(), /重开省/);
     await page.evaluate(() => {
       window.progress = {
         actionCounter: 5,
@@ -229,7 +304,7 @@ try {
       ctx.resetLiveRoomHealth();
       ctx.getSavedRoomResult = () => ({
         combatPreview: {
-          monsterHrid: "/monsters/shadow_archer",
+          monsterHrid: "/monsters/frost_sniper",
           liveCombatBaseline: {
             trials: 2500,
             successes: 1200,
@@ -260,8 +335,8 @@ try {
             [
               {
                 roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
-                monsterHrid: "/monsters/shadow_archer",
-                recommendedLevel: 95
+                monsterHrid: "/monsters/frost_sniper",
+                recommendedLevel: 120
               }
             ]
           ]
@@ -269,7 +344,7 @@ try {
         battleId: "b-live-1",
         combatStartTime: startIso,
         labyrinthBattleMonsters: [
-          { combatMonsterHrid: "/monsters/shadow_archer", currentHitpoints: 8800, maxHitpoints: 10000 }
+          { combatMonsterHrid: "/monsters/frost_sniper", currentHitpoints: 8800, maxHitpoints: 10000 }
         ],
         combatUnitInBattle: { character: { id: "fixture" }, currentHitpoints: 950, maxHitpoints: 1000 }
       };
@@ -283,18 +358,20 @@ try {
       window.testApi.context.recordLiveCombatPacket({ type: "battle_updated", battleId: "b-live-1" }, Date.now());
       window.refreshLive();
     });
-    assert.match(await notice.innerText(), /实时约 \d+%｜开局 \d+%｜建议撤离后重新开始，省约 \d+ 秒/);
+    assert.match(await notice.innerText(), /实时约 \d+% · 开局 \d+% · 重开省 \d+s/);
     assert.equal(await notice.getAttribute("data-restart-advice"), "restart");
     assert.equal(await liveCard.getAttribute("data-mode"), "combat");
     assert.equal(await liveCard.getAttribute("data-advice"), "restart");
     const combatCardText = await liveCard.innerText();
-    assert.match(combatCardText, /暗影弓手 Lv\.95/);
-    assert.match(combatCardText, /建议撤离重开 · 省 \d+s/);
+    assert.match(combatCardText, /霜冻狙击手 Lv\.120/);
+    assert.match(combatCardText, /建议重开 · 省 \d+s/);
     assert.match(combatCardText, /打完约 \d+s · 重开约 \d+s/);
     assert.doesNotMatch(combatCardText, /继续一步约|不会自动操作|置信：/);
     assert.match(await liveCard.getAttribute("title"), /置信：常规（2500 场）.*不会自动撤离或重新开始/s);
     await assertNoOverflow(notice, "combat-restart-notice");
+    await assertSingleLineNotice("combat-restart-notice");
     await assertNoOverflow(liveCard, "combat-restart-card");
+    await assertSingleLineCard("combat-restart-card");
     await page.screenshot({ path: path.join(directory, `combat-restart-${width}.png`) });
 
     // 2) Combat low-confidence card state (trials < 200): shows integer win rate + flat "低置信", no restart.
@@ -303,7 +380,7 @@ try {
       ctx.resetLiveRoomHealth();
       ctx.getSavedRoomResult = () => ({
         combatPreview: {
-          monsterHrid: "/monsters/shadow_archer",
+          monsterHrid: "/monsters/frost_sniper",
           liveCombatBaseline: {
             trials: 80,
             successes: 38,
@@ -327,20 +404,22 @@ try {
         battleId: "b-low-1",
         combatStartTime: startIso,
         labyrinthBattleMonsters: [
-          { combatMonsterHrid: "/monsters/shadow_archer", currentHitpoints: 9000, maxHitpoints: 10000 }
+          { combatMonsterHrid: "/monsters/frost_sniper", currentHitpoints: 9000, maxHitpoints: 10000 }
         ]
       };
       window.refreshLive();
     });
     assert.equal(await liveCard.getAttribute("data-advice"), "low-confidence");
-    assert.match(await notice.innerText(), /实时约 \d+%｜开局 \d+%｜低置信/);
+    assert.match(await notice.innerText(), /实时约 \d+% · 开局 \d+% · 低置信/);
     const lowCardText = await liveCard.innerText();
     assert.match(lowCardText, /低置信/);
     assert.match(lowCardText, /样本 80 场 \(<200\)/);
-    assert.doesNotMatch(lowCardText, /建议撤离重开|不会自动操作/);
+    assert.doesNotMatch(lowCardText, /建议重开|不会自动操作/);
     assert.match(await liveCard.getAttribute("title"), /不会自动撤离或重新开始/);
     await assertNoOverflow(notice, "combat-low-notice");
+    await assertSingleLineNotice("combat-low-notice");
     await assertNoOverflow(liveCard, "combat-low-card");
+    await assertSingleLineCard("combat-low-card");
     await page.screenshot({ path: path.join(directory, `combat-low-confidence-${width}.png`) });
 
     // 3) Combat Dryad card state (healing monster): shows integer win rate + flat "怪物会回血，估算偏差较大", no restart.
@@ -390,14 +469,16 @@ try {
       window.refreshLive();
     });
     assert.equal(await liveCard.getAttribute("data-advice"), "dryad");
-    assert.match(await notice.innerText(), /实时约 \d+%｜开局 \d+%｜怪物会回血/);
+    assert.match(await notice.innerText(), /实时约 \d+% · 开局 \d+% · 怪物回血/);
     const dryadCardText = await liveCard.innerText();
     assert.match(dryadCardText, /树精 Lv\.95/);
     assert.match(dryadCardText, /怪物会回血/);
-    assert.doesNotMatch(dryadCardText, /建议撤离重开|不会自动操作|原地连点/);
+    assert.doesNotMatch(dryadCardText, /建议重开|不会自动操作|原地连点/);
     assert.match(await liveCard.getAttribute("title"), /不会自动撤离或重新开始/);
     await assertNoOverflow(notice, "combat-dryad-notice");
+    await assertSingleLineNotice("combat-dryad-notice");
     await assertNoOverflow(liveCard, "combat-dryad-card");
+    await assertSingleLineCard("combat-dryad-card");
     await page.screenshot({ path: path.join(directory, `combat-dryad-${width}.png`) });
 
     // Stale (> 3s without battle_updated) withdraws advice and shows freshness status.
@@ -713,14 +794,16 @@ try {
       window.refreshLive();
     });
     assert.equal(await liveCard.getAttribute("data-advice"), "restart");
-    assert.match(await notice.innerText(), /实时 8%｜开局 55%｜建议撤离后重新开始/);
+    assert.match(await notice.innerText(), /实时 8% · 开局 55% · 重开省 \d+s/);
     const wasmTitle = await liveCard.getAttribute("title");
     assert.match(wasmTitle, /WASM 续算 4000 场/);
     assert.match(wasmTitle, /开局全程追踪/);
     assert.match(wasmTitle, /角色蓝量 25%/);
     assert.match(wasmTitle, /battle_updated/);
     await assertNoOverflow(notice, "wasm-resume-notice");
+    await assertSingleLineNotice("wasm-resume-notice");
     await assertNoOverflow(liveCard, "wasm-resume-card");
+    await assertSingleLineCard("wasm-resume-card");
 
     await page.evaluate(() => window.testApi.destroy());
     await page.clock.fastForward(2000);

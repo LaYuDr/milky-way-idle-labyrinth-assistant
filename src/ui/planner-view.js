@@ -29,7 +29,7 @@
 .mwi-lab-route[data-force="true"] b { color:#ffad66; }
 #mwi-labyrinth-planner .mwi-lab-beacon-advice { color:#efc778; }
 `;
-  const GAIN_ROUTE_UI_ENABLED = false;
+  const GAIN_ROUTE_UI_ENABLED = true;
 
   function fallbackMigrate(rawV2, rawV1) {
     const parse = (raw) => {
@@ -138,9 +138,14 @@
 #mwi-labyrinth-planner .mwi-lab-map-zoom > span{white-space:nowrap;font-size:12px;margin:0;}
 #mwi-labyrinth-planner .mwi-lab-map-zoom > span{margin-right:auto;}
 #mwi-labyrinth-planner .mwi-lab-map-zoom button{min-width:50px;padding:4px;font-variant-numeric:tabular-nums;}
+#mwi-labyrinth-planner .mwi-lab-route-section .mwi-lab-route-card{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:6px;min-height:0;padding:7px 8px;}
+#mwi-labyrinth-planner .mwi-lab-route-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;}
+#mwi-labyrinth-planner .mwi-lab-strategy-group{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;background:#24283f;border-radius:6px;padding:2px;gap:2px;box-sizing:border-box;}
+#mwi-labyrinth-planner button.mwi-lab-strategy-btn{min-width:0;min-height:22px;height:22px;padding:0 6px;border:0;border-radius:4px;background:transparent;color:#9da6be;font-size:11px;font-weight:600;line-height:22px;white-space:nowrap;cursor:pointer;}
+#mwi-labyrinth-planner button.mwi-lab-strategy-btn[aria-checked="true"]{background:#43c4ad;color:#10201f;}
 `;
-    document.head.append(style);
     root.MwiLabyrinthTheme.install(document);
+    document.head.append(style);
     const panel = document.createElement("section");
     panel.id = "mwi-labyrinth-planner";
     panel.setAttribute("aria-label", "迷宫助手：路径规划与房间计算");
@@ -158,8 +163,7 @@
     const floorLabel = document.createElement("label"),
       floorInput = document.createElement("input"),
       floorHelp = document.createElement("p"),
-      displayError = document.createElement("p"),
-      floorButton = document.createElement("button");
+      displayError = document.createElement("p");
     floorLabel.className = "mwi-lab-floor-setting";
     floorInput.type = "number";
     floorInput.min = "1";
@@ -174,17 +178,38 @@
     displayError.className = "mwi-lab-display-error";
     displayError.setAttribute("role", "status");
     displayError.hidden = true;
-    floorButton.type = "button";
-    floorButton.className = "mwi-lab-floor-toggle";
-    floorButton.textContent = "本层";
 
+    const routeTop = document.createElement("div");
+    routeTop.className = "mwi-lab-route-top";
     const routeSegment = document.createElement("div");
     routeSegment.className = "mwi-lab-segmented";
-    routeSegment.append(toggleLabel, floorButton);
+    routeSegment.append(toggleLabel);
+    routeTop.append(routeSegment, floorLabel);
+
+    const strategyGroup = document.createElement("div");
+    strategyGroup.className = "mwi-lab-strategy-group";
+    strategyGroup.setAttribute("role", "radiogroup");
+    strategyGroup.setAttribute("aria-label", "本层路线策略");
+    const strategyButtons = new Map();
+    for (const [id, label] of [
+      ["off", "隐藏"],
+      ["speed", "速通"],
+      ["gain", "收益"]
+    ]) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mwi-lab-strategy-btn";
+      btn.dataset.strategy = id;
+      btn.setAttribute("role", "radio");
+      btn.setAttribute("aria-checked", "false");
+      btn.textContent = label;
+      strategyButtons.set(id, btn);
+      strategyGroup.append(btn);
+    }
 
     const routeCard = document.createElement("div");
     routeCard.className = "mwi-lab-card mwi-lab-route-card";
-    routeCard.append(routeSegment, floorLabel);
+    routeCard.append(routeTop, strategyGroup);
 
     const note = document.createElement("p");
     note.className = "mwi-lab-muted mwi-lab-route-notice";
@@ -304,12 +329,19 @@
           })
         : null;
 
+    const torchView = root.MwiLabyrinthTorchView
+      ? root.MwiLabyrinthTorchView.create(document, { onLayoutChange: schedulePosition })
+      : null;
+
     const annotationView = root.MwiLabyrinthAnnotationView
       ? root.MwiLabyrinthAnnotationView.create(document, { onLayoutChange: schedulePosition })
       : null;
 
     if (deepView) {
       routeSection.append(deepView.element);
+    }
+    if (torchView) {
+      routeSection.append(torchView.element);
     }
     if (annotationView) {
       routeSection.append(annotationView.element);
@@ -483,14 +515,13 @@
 
     function updateDisplayControls() {
       const strategy = effectiveStrategy();
-      const visible = strategy !== "off";
-      floorButton.textContent = "本层";
-      floorButton.dataset.active = String(floorOverride === "speed");
-      floorButton.title = visible ? "点击隐藏本层路线" : "点击显示本层路线";
-      floorButton.setAttribute("aria-pressed", String(visible));
-      floorButton.disabled = !lastMap || !lastResult;
+      const disabled = !lastMap || !lastResult;
+      for (const [id, btn] of strategyButtons.entries()) {
+        btn.setAttribute("aria-checked", String(strategy === id));
+        btn.disabled = disabled;
+      }
       floorHelp.hidden = !(lastMap && stopBeforeFloor !== null && lastMap.floor == null);
-      floorHelp.textContent = floorHelp.hidden ? "" : "暂未识别当前层，可手动显示本层路线";
+      floorHelp.textContent = floorHelp.hidden ? "" : "暂未识别当前层，可手动切换本层策略";
     }
 
     function syncStrategyLifecycle() {
@@ -523,12 +554,14 @@
         if (!node || markedIds.has(step.id)) continue;
         markedIds.add(step.id);
 
+        const cell = lastMap.cells[step.id];
         const forced = step.action === "shroud";
+        const isTreasure = Boolean(cell && cell.type === "treasure" && !cell.visited);
         const marker = document.createElement("span");
         marker.className = "mwi-lab-route";
         marker.setAttribute("aria-hidden", "true");
         marker.dataset.known = String(Boolean(step.known));
-        marker.dataset.treasure = "false";
+        marker.dataset.treasure = String(isTreasure);
         marker.dataset.force = String(forced);
 
         if (forced) {
@@ -541,9 +574,13 @@
           ? step.order != null
             ? `${step.order}篷`
             : "篷"
-          : step.order != null
-            ? String(step.order)
-            : "";
+          : isTreasure
+            ? step.order != null
+              ? `${step.order}宝`
+              : "宝"
+            : step.order != null
+              ? String(step.order)
+              : "";
         marker.append(text);
         node.append(marker);
       }
@@ -597,10 +634,28 @@
       note.hidden = !notices.length;
     }
 
+    function syncTorchView() {
+      if (!torchView) return;
+      if (!lastMap) {
+        torchView.hide();
+        return;
+      }
+      torchView.update({
+        map: lastMap,
+        state: lastState,
+        calculator: lastCalculator,
+        strategy: effectiveStrategy(),
+        speedResult: lastResult,
+        gainPlan: activeGainPlan
+      });
+    }
+
     function draw() {
       updateDisplayControls();
       const strategy = effectiveStrategy();
       updateNotices(strategy);
+      syncTorchView();
+
       if (strategy === "off" || !lastMap || !lastResult) {
         clear();
         return;
@@ -613,13 +668,16 @@
       renderRoutePlan(speedPlan);
     }
 
-    floorButton.addEventListener("click", () => {
-      floorOverride = effectiveStrategy() === "off" ? "speed" : "off";
-      saveRoute();
-      syncStrategyLifecycle();
-      draw();
-      position();
-    });
+    for (const [id, btn] of strategyButtons.entries()) {
+      btn.addEventListener("click", () => {
+        if (floorOverride === id && effectiveStrategy() === id) return;
+        floorOverride = id;
+        saveRoute();
+        syncStrategyLifecycle();
+        draw();
+        position();
+      });
+    }
 
     toggle.addEventListener("change", () => {
       toggleLabel.dataset.checked = String(toggle.checked);
@@ -660,10 +718,13 @@
     function clearBeacons() {
       beaconView.hide();
     }
-    function updateReveal(map, { reposition = true } = {}) {
+    function updateReveal(map, { reposition = true, state, calculator } = {}) {
+      if (state !== undefined) lastState = state;
+      if (calculator !== undefined) lastCalculator = calculator;
       attachZoom(map.grid);
       annotationView?.update(map);
       beaconView.update(map, lastResult);
+      syncTorchView();
       if (reposition) position();
     }
 
@@ -707,6 +768,8 @@
         clear();
         clearBeacons();
         annotationView?.hide();
+        torchView?.hide();
+        root.MwiLabyrinthTooltip?.hide?.(document);
         if (deepView?.isActive()) deepView.deactivate();
         activeGainPlan = null;
         if (grid) mount(grid);
@@ -724,6 +787,8 @@
         clear();
         clearBeacons();
         annotationView?.hide();
+        torchView?.hide();
+        root.MwiLabyrinthTooltip?.hide?.(document);
         companionLauncher?.close?.();
         if (root.MwiLabyrinthSidebar.enabled) mount();
         else detach();
@@ -739,6 +804,8 @@
       destroy() {
         if (deepView?.isActive()) deepView.deactivate();
         deepView?.destroy();
+        torchView?.destroy();
+        root.MwiLabyrinthTooltip?.destroy?.(document);
         attachZoom(null);
         clear();
         annotationView?.destroy();

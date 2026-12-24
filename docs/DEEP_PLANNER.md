@@ -43,16 +43,29 @@
 
 ## 二、核心算法
 
-1. **A 层与共享起点（`src/planner/steiner.js`、`src/planner/route-plan.js`）**：复用 `core.planningOrigins` 将已通关连通区与合法原生队列收缩为根节点，支持根节点外必选节点 `requiredIds`，已清孤岛视为零权节点。以节点加权、带奖励、带斗篷预算维度的 Dreyfus–Wagner DP 求解 `dp[S][v][k]`，在 Dijkstra 松弛阶段加入单调 Pareto 剪枝，内置三条支配规则、终点边际成本计算 `dp[S∪{t}] − dp[S]` 及执行顺序推导（按队列上限分段并展示“本段可一次排入：1–k”）。
-2. **信念模型与胜率接口（`src/planner/belief.js`、`src/calculator/room-results.js`）**：通过房间计算只读接口 `getRoomEvaluations(floorKey)` 直接读取缓存的 `{p, t_s, t_f, σ, queueable}`（不再解析胜率角标 DOM）；未计算房间回退 20 种房型在 `U[20F, 20F+20]` 上的离散混合先验，结合界面宝箱剩余数做精确隐藏宝箱计数约束 `H = 剩余 − 已见未领`。
-3. **B 层并行 Rollout 与探照灯 VOI（`src/planner/rollout.js`）**：按粒子索引确定性分片执行共同随机数（CRN）Rollout、连续减半与 Chan 精确并行方差合并，确保 1 路 / 4 路 / 全核结果逐位一致；探照灯遵循“筛选决策相关落点 → 粒子粗估 → Rollout 精估”，严格遵守探照灯菜单“规划数量”上限（支持超库存解锁），仅在 `VOI > κ_b + μ_b` 时推荐使用；非地图/队列变化场景下新推荐期望值须超过当前置信区间上界才替换（防抖动）。
-4. **C 层价值折算与跨层价值表（`src/planner/values.js`）**：统一使用代币当量口径、火把期望消耗 `1 − 保留率`、3D 保序回归单调化的跨层价值表 `V_f(s, b, t)` 及差分影子价格 `μ`。
+1. **严格仅已探照地块行走与多档位 Steiner DP（`src/planner/steiner.js`、`src/planner/rollout.js`、`src/planner/route-plan.js`）**：
+   - 复用 `core.planningOrigins` 将已通关连通区与合法原生队列收缩为根节点，已清孤岛视为零权节点。
+   - 收益模式默认启用 `knownOnly: true`：所有未揭示迷雾格在可执行行走图中成本为 `∞`，**推荐路线严格只在已揭示地块与出口内行走**，绝不盲踩未知格。
+   - 以节点加权、带奖励、带斗篷预算维度的 Dreyfus–Wagner DP 求解 `dp[S][v][k]`，从同一张 DP 表零额外开销提取多档位预设（收益推荐 / 止损推荐、最少斗篷达出口、Pareto 斗篷升级档位、全已知宝箱），并支持在对比表点击任意可达方案即时切换地图预览。
+   - **已揭示红房与假白房保护**：收益规划严格按“红字不可直接通过、仅可斗篷突破”处理；若白字房经房间计算器算出胜率为 `0%`（假白房），自动禁止直接战斗并预警；胜率 `< 10%` 给出准假白房预警；同成本下以极小耗时/胜率项破平局，优先更稳更快的白房路径。
+   - **火把安全预算校验**：统计方案首次计费火把格数（排除已通关、已进入与斗篷格），结合火把保留率（0% / 10% / 20%）按精确二项分布计算足够到达出口的安全概率；偏紧时预警，并自动将出口主脊排在支线宝箱之前优先锁定下层资格。
+   - **斗篷不足与视野断路止损**：区分“斗篷不足（`shroud_shortage`，标明到出口最少需 X 篷、差 Y 篷，自动给出预算内最高收益已知宝箱止损路线）”与“视野断路（`fog_disconnected`，优先推荐已揭示宝箱、探照灯桥接或边缘白房推进）”。
+2. **红字未知格通过率、实测校准与未知格机会收益（`src/planner/belief.js`）**：
+   - 读取当前层 20 种房型的实时有效等级与跳过阈值（复用 `automation.js` 的 `resolveAutomationEffectiveLevel` / `resolveAutomationSkipThreshold`），在 `U[20F, 20F+20]` 共 21 个整数等级上严格按红字判定（`L - effectiveLevel >= skipThreshold` 即不可通过）计算新挑战房白字通过率 `P_ch`。
+   - 结合精确隐藏宝箱数 `H = clamp(剩余宝箱 − 已见未领宝箱, 0, |U|)` 与未知格数 `|U|`，计算未知格通过率 `P_pass = H/|U| + (1 − H/|U|) · P_ch`，同时给出分职业白字明细与当前灯型满覆单灯期望产出（约出 X 宝箱 + Y 白房）。
+   - **实测红白交叉校准**：当本地估算边界与当前地图已揭示挑战房的真实 DOM 红白标记冲突时，自动按实测白字最高级 / 红字最低级收紧边界并轻量提示。
+   - **未知格机会收益**：量化仅已揭示路线顺路揭开未知格带来的一阶隐藏宝箱期望（受 `H` 约束）、二阶宝箱链式外扩期望（折现）以及先揭示后用篷的省篷期权。
+3. **B 层并行 Rollout 与多灯序贯探照灯 VOI（`src/planner/rollout.js`、`src/runtime/deep-planner-worker.js`）**：
+   - 探照灯筛选与粗估使用带未知格红白期望的远景估值基线（`horizonValuation: true`），避免单灯尚未连通出口时 VOI 退化为 0；按粒子索引确定性分片执行 CRN Rollout、连续减半与 Chan 并行方差合并，保证 1 路 / 4 路 / 全核逐位一致；全图无未知格时零延迟直接产出精化结果。
+   - 探照灯规划数量 `> 1` 且第 1 盏最优 VOI 灯被推荐时，自动序贯生成后续铺路参考灯位预览。
+4. **C 层价值折算、3 档斗篷偏好与已知宝箱边际账本（`src/planner/values.js`、`src/ui/deep-planner-view.js`）**：
+   - 统一使用代币当量口径、火把期望消耗 `1 − 保留率`；面板内置极简 3 档斗篷策略倾向切换（**省篷冲层 / 均衡 / 贪箱**，持久化于 `mwi-labyrinth:deep-planner:shroud-pref:v1`），无需配置离线价值表即可按策略偏好动态重算；并直接展示所有已知未领宝箱的边际斗篷/净收益账本。
 
 ## 三、口径、交互与安全边界
 
 - **价格口径**：默认且仅使用**预算内纯奖励（代币当量）**。
 - **时间价值 `λ_time`**：默认 `0`（仅看奖励与资源）。
-- **可磨红房**：仅当读到游戏设置“手动路径忽略跳过阈值 = 是”时纳入主推荐；否则在对比表单独列一行“开忽略跳过”供参考，绝不修改游戏设置。
+- **严格红字口径**：收益规划中未知格与已揭示红房均按“红字不可直接通过”计算（已揭示红房仅在斗篷有效时通过斗篷突破），绝不修改游戏设置。
 - **跨层价值表**：由沙盒 CLI（`node tools/sandbox-cli.mjs --mode value-table`）离线逆推并导出 JSON；若角色存储中存在对应价值表则自动读取，否则使用默认影子价格兜底。
 - **沙盒网页导出命令说明**：`tools/harness/sandbox/engine.js` 保留供用户在浏览器控制台手动运行的只读 `WEBPAGE_EXPORT_SNIPPET`（仅读取角色属性与白名单设置并复制 JSON 供本地沙盒导入）；助手内不提供导出功能，也不扩展 `challenge-archive` 白名单字段。
 - **只读、全核池与隔离**：计算全部放在 Blob Web Worker 全核池（`src/runtime/deep-planner-worker.js`，大小默认取 `navigator.hardwareConcurrency`，支持界面切换“全核 / 留一核”，保留内存档位上限与卡顿每次降 1 路），与战斗计算共用 `MwiLabyrinthScheduler` 调度器（收益规划优先、暂停新战斗任务派发，面板关闭 60 秒后释放空闲线程）；默认在 1 秒时间预算内按波次精化粒子并支持代号作废。界面渲染全部由 `planner-view.js` 读取 `RoutePlan` 统一绘制（单一 `.mwi-lab-route` 样式），探照灯菜单保持常显并按策略展示对应口径。策略覆盖保存于 `mwi-labyrinth:route-display:v2`，并发模式保存于 `mwi-labyrinth:planner-concurrency:v1`，价值表按角色隔离存储于 `mwi-labyrinth:deep-planner:value-table:v1:character:<角色ID>`；宝箱计数交叉校验不一致时暂停推荐；规划期间不点击页面、不改队列、发送 WebSocket 消息数为 0。

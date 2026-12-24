@@ -152,7 +152,9 @@
       shroudDirect,
       beaconDirect,
       lambdaTime: Math.max(0, Number(params.lambdaTime) || 0),
-      manualPathIgnoreSkip: Boolean(params.manualPathIgnoreSkip),
+      strictRedRule: params.strictRedRule !== false,
+      knownOnly: params.knownOnly !== false,
+      manualPathIgnoreSkip: params.strictRedRule === false ? Boolean(params.manualPathIgnoreSkip) : false,
       challengeValue: Number.isFinite(params.challengeValue) ? params.challengeValue : defaults.challenge,
       treasureValue: Number.isFinite(params.treasureValue) ? params.treasureValue : defaults.treasure,
       exitValue: Number.isFinite(params.exitValue) ? params.exitValue : defaults.exit,
@@ -188,21 +190,23 @@
       };
     }
 
-    const ev =
-      typeof vp.evaluateRoom === "function"
-        ? vp.evaluateRoom(room)
-        : { winRate: 0.5, avgClearSeconds: 60, avgFailSeconds: ROOM_DURATION_SECONDS, wouldSkip: false };
-    const p = Math.min(1, Math.max(0, Number(ev?.winRate) || 0));
-    const ts = Number.isFinite(ev?.avgClearSeconds) ? ev.avgClearSeconds : 60;
+    const ev = typeof vp.evaluateRoom === "function" ? vp.evaluateRoom(room) : null;
+    const skipped =
+      room.passable === false
+        ? true
+        : typeof ev?.wouldSkip === "boolean"
+          ? ev.wouldSkip
+          : vp.skipContext
+            ? wouldRoomBeSkipped(room, vp.skipContext)
+            : false;
+    const hasExplicitEval = Boolean(ev && Number.isFinite(Number(ev.winRate)));
+    const p = hasExplicitEval ? Math.min(1, Math.max(0, Number(ev.winRate))) : skipped ? 0 : 0.85;
+    const zeroWinWhite = !skipped && hasExplicitEval && p <= 1e-4;
+    const lowWinWhite = !skipped && hasExplicitEval && p > 1e-4 && p < 0.1;
+    const ts = Number.isFinite(ev?.avgClearSeconds) ? ev.avgClearSeconds : 55;
     const tf = Number.isFinite(ev?.avgFailSeconds) ? ev.avgFailSeconds : ROOM_DURATION_SECONDS;
     const et = p > 0 ? (p * ts + (1 - p) * tf + TRAVEL_SECONDS) / p : Infinity;
-    const skipped =
-      typeof ev?.wouldSkip === "boolean"
-        ? ev.wouldSkip
-        : vp.skipContext
-          ? wouldRoomBeSkipped(room, vp.skipContext)
-          : false;
-    const queueable = (vp.manualPathIgnoreSkip || !skipped) && hasTorch;
+    const queueable = (vp.strictRedRule ? !skipped : vp.manualPathIgnoreSkip || !skipped) && !zeroWinWhite && hasTorch;
     const sigma = getShroudSuccessRate(obs.shroudItemHrid, room.recommendedLevel, { strict: true }) || 0;
     const canShroud =
       sigma > 0 && (!vp.variants.shroudConsumesTorch || (obs.torchCount || 0) > 0 || (room.entryCount || 0) > 0);
@@ -213,9 +217,16 @@
         lambdaTime: vp.lambdaTime,
         torchUnitCost: tCost,
         shroudUnitCost: vp.shroudUnitCost,
-        shroudConsumesTorch: vp.variants.shroudConsumesTorch
+        shroudConsumesTorch: vp.variants.shroudConsumesTorch,
+        strictRedRule: vp.strictRedRule
       }
     );
+
+    // Tiny deterministic tie-breaker favoring higher win rate and shorter clear time at equal token cost.
+    const stabilityTieBreak =
+      queueable && hasExplicitEval && Number.isFinite(cls.fightCost)
+        ? Math.min(0.08, (Math.min(et, 1800) / 1800) * 0.04 + (1 - p) * 0.04)
+        : 0;
 
     const profitableSurplus =
       queueable && p > 0.05 && Number.isFinite(et) ? vp.challengeValue - (tCost + vp.lambdaTime * et) : -Infinity;
@@ -223,12 +234,14 @@
     return {
       cleared: false,
       unknown: false,
-      fightCost: Number.isFinite(cls.fightCost) ? cls.fightCost + penalty : Infinity,
+      fightCost: Number.isFinite(cls.fightCost) ? cls.fightCost + stabilityTieBreak + penalty : Infinity,
       shroudCost: canShroud && Number.isFinite(cls.shroudCost) ? cls.shroudCost + penalty : Infinity,
       shroudUse: sigma > 0 ? Math.max(1, Math.ceil(1 / sigma - 1e-9)) : 1,
       canShroud,
       needsTorch,
       category: cls.category,
+      zeroWinWhite,
+      lowWinWhite,
       grindableIfManualIgnoreSkip: cls.grindableIfManualIgnoreSkip,
       profitableSurplus: profitableSurplus > 0 ? profitableSurplus : 0,
       winRate: p,
@@ -237,9 +250,51 @@
     };
   }
 
+  // Fast 0-1 BFS on the visible-only graph to check whether exitId is reachable within maxShrouds.
+  function checkKnownExitReachability(size, rootSet, cells, exitId, maxShrouds) {
+    const n = size * size;
+    if (rootSet.has(exitId) || cells[exitId]?.cleared) return { reachable: true, minShrouds: 0 };
+    const dist = new Int32Array(n);
+    dist.fill(1e9);
+    const deque = [];
+    for (const r of rootSet) {
+      dist[r] = 0;
+      deque.push(r);
+    }
+    let head = 0;
+    while (head < deque.length) {
+      const u = deque[head++];
+      const du = dist[u];
+      if (du > maxShrouds) continue;
+      if (u === exitId) return { reachable: true, minShrouds: du };
+      for (const nb of core.neighbors(u, size)) {
+        const c = cells[nb];
+        if (!c || c.unknown) continue;
+        let stepShrouds = 1e9;
+        if (c.cleared || Number.isFinite(c.fightCost)) stepShrouds = 0;
+        else if (c.canShroud && Number.isFinite(c.shroudCost)) stepShrouds = c.shroudUse || 1;
+        if (stepShrouds >= 1e9) continue;
+        const nd = du + stepShrouds;
+        if (nd <= maxShrouds && nd < dist[nb]) {
+          dist[nb] = nd;
+          if (stepShrouds === 0) {
+            if (head > 0) deque[--head] = nb;
+            else deque.unshift(nb);
+          } else {
+            deque.push(nb);
+          }
+        }
+      }
+    }
+    return { reachable: dist[exitId] <= maxShrouds, minShrouds: dist[exitId] <= maxShrouds ? dist[exitId] : Infinity };
+  }
+
   // Build Layer-A Steiner DP input from visible obs + belief.
+  // By default (knownOnly=true), unknown cells are impassable (Infinity) so routes stay strictly inside revealed tiles.
+  // Horizon valuation (extra.horizonValuation=true) uses unknown-cell red/passable expectations solely for VOI scoring.
   function buildSteinerProblem(obs, belief, params = {}, extra = {}) {
     const rawVp = resolveValueParams(obs, params);
+    const knownOnly = extra.horizonValuation === true ? false : (extra.knownOnly ?? rawVp.knownOnly);
     const evalCache = extra.evalCache || new Map();
     const rawEval = rawVp.evaluateRoom;
     const vp =
@@ -263,8 +318,30 @@
     const cells = new Array(n);
     const terminals = [];
     const knownTreasures = [];
+    const lowWinWhiteRooms = [];
 
     const hasTorch = (obs.torchCount || 0) > 0;
+    const maxShrouds = Math.min(
+      Math.max(0, Math.floor(obs.shroudCount || 0)),
+      Number.isFinite(extra.maxShroudsCap) ? extra.maxShroudsCap : 30
+    );
+
+    // Precompute visible-neighbor degree for each unknown cell to distribute first-order opportunity gently without double counting.
+    const unknownSet = new Set(belief?.unknownIds || []);
+    const visibleDegForUnknown = new Uint8Array(n);
+    if (knownOnly && unknownSet.size > 0) {
+      for (const uid of unknownSet) {
+        let deg = 0;
+        for (const nb of core.neighbors(uid, size)) {
+          if (nb !== 0 && nb !== exitId && !rootSet.has(nb) && isRoomVisible(obs, nb % size, Math.floor(nb / size))) {
+            const r = obs.roomData[Math.floor(nb / size)][nb % size];
+            if (r && !r.isCleared) deg++;
+          }
+        }
+        visibleDegForUnknown[uid] = Math.max(1, deg);
+      }
+    }
+    const netTreasureGain = Math.max(0, vp.treasureValue - (vp.variants.treasureConsumesTorch ? vp.torchUnitCost : 0));
 
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
@@ -293,12 +370,23 @@
         }
 
         if (!isRoomVisible(obs, x, y)) {
+          if (knownOnly) {
+            cells[id] = {
+              cleared: false,
+              unknown: true,
+              fightCost: Infinity,
+              shroudCost: Infinity,
+              shroudUse: 0,
+              canShroud: false,
+              needsTorch: true,
+              expectedShrouds: 0
+            };
+            continue;
+          }
           const tau = belief.treasureProbByCell[id];
           const ch = belief.mixture.challengePrior;
           const expectedCost = belief.expectedCellCost[id];
           const expectedShrouds = (1 - tau) * ch.expectedShrouds;
-          // If an unknown cell has high chance of requiring a shroud, reflect expected shroud cost in fightCost
-          // (or shroud mode when player has shrouds); keep fightCost finite when player has torch or shrouds.
           const canTraverse = hasTorch || (obs.shroudCount || 0) > 0;
           cells[id] = {
             cleared: false,
@@ -315,13 +403,99 @@
 
         const room = obs.roomData[y][x];
         const info = evaluateVisibleCell(room, obs, vp, pen);
+        // Gentle non-negative opportunity preference on visible frontier cells so equal-shroud paths prefer revealing more unknowns.
+        if (knownOnly && !info.cleared && unknownSet.size > 0) {
+          let shareOpp = 0;
+          for (const nb of core.neighbors(id, size)) {
+            if (!unknownSet.has(nb)) continue;
+            const tau = belief.treasureProbByCell[nb] || 0;
+            const passP = belief.passableProbByCell[nb] || 0;
+            shareOpp += (tau * netTreasureGain + 0.08 * passP) / visibleDegForUnknown[nb];
+          }
+          if (shareOpp > 0) {
+            const discount = shareOpp * 0.35;
+            if (Number.isFinite(info.fightCost) && info.fightCost > 0.01) {
+              info.fightCost = Math.max(0.01, info.fightCost - Math.min(info.fightCost * 0.4, discount));
+            }
+            if (Number.isFinite(info.shroudCost) && info.shroudCost > 0.01) {
+              info.shroudCost = Math.max(0.01, info.shroudCost - Math.min(info.shroudCost * 0.12, discount));
+            }
+          }
+        }
         cells[id] = info;
+        if (!info.cleared && (info.zeroWinWhite || info.lowWinWhite)) {
+          lowWinWhiteRooms.push({
+            id,
+            x,
+            y,
+            winRate: info.winRate,
+            expectedSeconds: info.expectedSeconds,
+            zeroWin: Boolean(info.zeroWinWhite)
+          });
+        }
         if (room.roomType === ROOM_TYPE.TREASURE && !room.isCleared) {
           terminals.push({ id, prize: vp.treasureValue, kind: "treasure" });
           knownTreasures.push({ id, prize: vp.treasureValue });
         } else if (info.profitableSurplus > Math.max(1.5, vp.torchUnitCost * 3)) {
           terminals.push({ id, prize: info.profitableSurplus, kind: "profitable_challenge" });
         }
+      }
+    }
+
+    const exitCleared = isRoomCleared(obs, size - 1, size - 1);
+    const exitReach = knownOnly
+      ? checkKnownExitReachability(size, rootSet, cells, exitId, maxShrouds)
+      : { reachable: true, minShrouds: 0 };
+    const exitReachUnbounded =
+      knownOnly && !exitReach.reachable && !exitCleared
+        ? checkKnownExitReachability(size, rootSet, cells, exitId, 30)
+        : exitReach;
+    const exitStatus = exitCleared
+      ? "cleared"
+      : exitReach.reachable
+        ? "reachable"
+        : exitReachUnbounded.reachable
+          ? "shroud_shortage"
+          : "fog_disconnected";
+
+    // When revealed tiles do not yet connect to exit (fog_disconnected), add top visible frontier cells (adjacent to unknowns)
+    // as opportunity terminals so the planner advances through revealed tiles toward unknowns/exit without blind-stepping fog.
+    // When exitStatus === "shroud_shortage", keep Steiner focused on stop-loss known treasure harvesting within available shrouds.
+    if (knownOnly && exitStatus === "fog_disconnected" && unknownSet.size > 0 && extra.addFrontierTerminals !== false) {
+      const existingTermIds = new Set(terminals.map((t) => t.id));
+      const frontierCands = [];
+      const exitX = size - 1;
+      const exitY = size - 1;
+      const maxDist = Math.max(1, exitX + exitY);
+      for (let id = 1; id < exitId; id++) {
+        if (rootSet.has(id) || existingTermIds.has(id)) continue;
+        const c = cells[id];
+        if (!c || c.unknown || c.cleared) continue;
+        if (!Number.isFinite(c.fightCost) && !(c.canShroud && Number.isFinite(c.shroudCost))) continue;
+        const revUnknowns = core.neighbors(id, size).filter((nb) => unknownSet.has(nb));
+        if (revUnknowns.length === 0) continue;
+        const opp = beliefMod.evaluateRouteOpportunity(obs, belief, [id], {
+          treasureValue: vp.treasureValue,
+          torchUnitCost: vp.torchUnitCost
+        });
+        // Bridge value toward exit weighted by unknown passable rate.
+        let bridgeScore = 0;
+        for (const u of revUnknowns) {
+          const ux = u % size;
+          const uy = Math.floor(u / size);
+          const progress = 1 - (Math.abs(exitX - ux) + Math.abs(exitY - uy)) / maxDist;
+          const passP = belief.passableProbByCell[u] || 0;
+          bridgeScore += (0.6 + 1.2 * Math.max(0, progress)) * (0.25 + 0.75 * passP);
+        }
+        const prize = opp.totalOpportunityValue + bridgeScore;
+        if (prize > 0.25) {
+          frontierCands.push({ id, prize, kind: "frontier", freePass: Number.isFinite(c.fightCost) });
+        }
+      }
+      frontierCands.sort((a, b) => Number(b.freePass) - Number(a.freePass) || b.prize - a.prize || a.id - b.id);
+      const maxFrontier = Math.min(3, frontierCands.length);
+      for (let i = 0; i < maxFrontier; i++) {
+        terminals.push({ id: frontierCands[i].id, prize: frontierCands[i].prize, kind: "frontier" });
       }
     }
 
@@ -336,7 +510,7 @@
     const terminalsTruncated = terminals.length > maxTerminals;
     if (terminalsTruncated) {
       terminals.sort((a, b) => {
-        const prio = (k) => (k === "exit" ? 3 : k === "treasure" ? 2 : 1);
+        const prio = (k) => (k === "exit" ? 4 : k === "treasure" ? 3 : k === "frontier" ? 2 : 1);
         return prio(b.kind) - prio(a.kind) || b.prize - a.prize || a.id - b.id;
       });
       terminals.length = maxTerminals;
@@ -344,6 +518,14 @@
 
     return {
       vp,
+      knownOnly,
+      exitStatus,
+      exitReachableInKnown: exitReach.reachable,
+      minShroudsToExitInKnown: exitReach.minShrouds,
+      minShroudsToExitUnbounded: exitReachUnbounded.minShrouds,
+      shroudDeficitForExit:
+        exitStatus === "shroud_shortage" ? Math.max(0, exitReachUnbounded.minShrouds - maxShrouds) : 0,
+      lowWinWhiteRooms,
       rootIds: [...rootSet],
       originSources: origins.sources,
       plannedQueue: origins.plannedQueue,
@@ -355,12 +537,10 @@
         rootIds: [...rootSet],
         ...(Array.isArray(extra.requiredIds) && extra.requiredIds.length ? { requiredIds: extra.requiredIds } : {}),
         ...(extra.valueOnly ? { valueOnly: true } : {}),
+        ...(extra.extractPresets ? { extractPresets: true } : {}),
         cells,
         terminals,
-        maxShrouds: Math.min(
-          Math.max(0, Math.floor(obs.shroudCount || 0)),
-          Number.isFinite(extra.maxShroudsCap) ? extra.maxShroudsCap : 30
-        )
+        maxShrouds
       }
     };
   }
@@ -456,7 +636,10 @@
       const connected = getConnectedClearedRoomSet(obs, size);
       if (!isAdjacentToSet(x, y, connected, size)) return { ok: false };
 
-      // Reveal hidden room upon entering.
+      // Enforce revealed-only traversal when knownOnly is active: never blind-enter an unrevealed fog cell.
+      if (vp.knownOnly && id !== exitId && !isRoomVisible(obs, x, y)) return { ok: false };
+
+      // Reveal hidden room upon entering (only reachable when knownOnly=false).
       if (id !== exitId && !isRoomVisible(obs, x, y)) revealCell(id);
       const room = obs.roomData[y][x];
       if (!room || room.isCleared || room.roomType === ROOM_TYPE.START) return { ok: false };
@@ -561,6 +744,24 @@
       hasTorch: (obs.torchCount || 0) > 0,
       steinerResult: st
     });
+    // When strictly walking revealed tiles and exit is not yet reachable in revealed territory,
+    // use an available beacon if present so the rollout reflects real high-floor beacon-then-walk play.
+    if (
+      built.knownOnly &&
+      !built.exitReachableInKnown &&
+      !isRoomCleared(obs, size - 1, size - 1) &&
+      (obs.beaconCount || 0) > 0 &&
+      belief.unknownIds.length > 0 &&
+      (!next?.action || next.rule !== "immediate_positive_treasure")
+    ) {
+      const topBeacon = screenBeaconCandidates(obs, belief, { ...params, maxBeaconScreen: 1 })[0];
+      if (topBeacon) {
+        return {
+          action: { type: "beacon", id: topBeacon.id, x: topBeacon.x, y: topBeacon.y },
+          plan: null
+        };
+      }
+    }
     const action = next?.action || (isRoomCleared(obs, size - 1, size - 1) ? { type: "descend" } : { type: "stop" });
     return {
       action,
@@ -766,14 +967,18 @@
     return Math.max(0, Math.floor(Number(obs?.beaconCount) || 0));
   }
 
-  // Stage 1 of Beacon VOI (integrated plan §5.4): screen top <=12 centers using decision-relevant unknown cells D.
+  // Stage 1 of Beacon VOI: screen top <=12 centers using horizon valuation (unknown red/passable expectations)
+  // so beacon centers that bridge unrevealed corridors toward exit or treasures are scored accurately.
   function screenBeaconCandidates(obs, belief, params = {}, precomputed = null) {
     if (resolveBeaconBudget(obs, params) <= 0 || belief.unknownIds.length === 0) return [];
     const size = obs.size;
     const n = size * size;
     const evalCache = new Map();
-    const baseBuilt = precomputed?.built || buildSteinerProblem(obs, belief, params, { evalCache });
-    const bestTree = precomputed?.steiner || steiner.solveSteinerTree(baseBuilt.problem);
+    const usePrecomputed = precomputed?.built && !precomputed.built.knownOnly && precomputed.steiner;
+    const baseBuilt = usePrecomputed
+      ? precomputed.built
+      : buildSteinerProblem(obs, belief, params, { evalCache, horizonValuation: true });
+    const bestTree = usePrecomputed ? precomputed.steiner : steiner.solveSteinerTree(baseBuilt.problem);
 
     const trees = [bestTree];
     const unknownsOnBest = bestTree.treeCells.filter((id) => baseBuilt.problem.cells[id]?.unknown);
@@ -784,7 +989,7 @@
       const penalties = new Float64Array(n);
       const targetId = unknownsOnBest[Math.floor((k * unknownsOnBest.length) / maxAlt)];
       penalties[targetId] = Math.max(20, baseBuilt.vp.shroudUnitCost * 2);
-      const altBuilt = buildSteinerProblem(obs, belief, params, { penalties, evalCache });
+      const altBuilt = buildSteinerProblem(obs, belief, params, { penalties, evalCache, horizonValuation: true });
       trees.push(steiner.solveSteinerTree(altBuilt.problem));
     }
 
@@ -864,6 +1069,7 @@
       maxTerminals: Number(params.coarseMaxTerminals) || 5,
       maxShroudsCap: Number(params.coarseMaxShrouds) || 6,
       valueOnly: true,
+      horizonValuation: true,
       evalCache: new Map(),
       origins: !(Array.isArray(obs.queue) && obs.queue.length > 0) ? resolveQueueOrigins(obs, vp) : null
     };
@@ -959,7 +1165,7 @@
     };
 
     const belief = beliefMod.createBeliefState(effectiveObs, beliefOpts);
-    const built = buildSteinerProblem(effectiveObs, belief, params);
+    const built = buildSteinerProblem(effectiveObs, belief, params, { extractPresets: true });
     const steinerRes = steiner.solveSteinerTree(built.problem);
 
     // 1. Immediate dominance check (e.g., adjacent positive-net treasure).
@@ -1016,6 +1222,7 @@
       if (rootSet.has(id) || !isAdj(id)) continue;
       const cell = built.problem.cells[id];
       if (!cell || cell.cleared) continue;
+      if (built.knownOnly && cell.unknown) continue;
       if (Number.isFinite(cell.fightCost) && (!cell.needsTorch || hasTorch)) {
         addCandidate({ type: "enter", id }, treeSet.has(id) ? 10 : 4);
       }
@@ -1303,6 +1510,7 @@
       maxTerminals: Number(params.coarseMaxTerminals) || 5,
       maxShroudsCap: Number(params.coarseMaxShrouds) || 6,
       valueOnly: true,
+      horizonValuation: true,
       evalCache: new Map(),
       origins: !(Array.isArray(effectiveObs.queue) && effectiveObs.queue.length > 0)
         ? resolveQueueOrigins(effectiveObs, vp)
@@ -1453,7 +1661,7 @@
     };
 
     const belief = beliefMod.createBeliefState(effectiveObs, beliefOpts);
-    const built = buildSteinerProblem(effectiveObs, belief, params);
+    const built = buildSteinerProblem(effectiveObs, belief, params, { extractPresets: true });
     const steinerRes = steiner.solveSteinerTree(built.problem);
     const dom = params.skipDominance
       ? null
@@ -1485,6 +1693,7 @@
       if (rootSet.has(id) || !isAdj(id)) continue;
       const cell = built.problem.cells[id];
       if (!cell || cell.cleared) continue;
+      if (built.knownOnly && cell.unknown) continue;
       if (Number.isFinite(cell.fightCost) && (!cell.needsTorch || hasTorch)) {
         addCandidate({ type: "enter", id }, treeSet.has(id) ? 10 : 4);
       }
@@ -1521,7 +1730,8 @@
     const coarseExtra = {
       maxTerminals: Number(params.coarseMaxTerminals) || 5,
       maxShroudsCap: Number(params.coarseMaxShrouds) || 6,
-      valueOnly: true
+      valueOnly: true,
+      horizonValuation: true
     };
     const baseCoarseVal =
       screenedBeacons.length > 0
