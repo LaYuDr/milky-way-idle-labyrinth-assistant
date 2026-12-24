@@ -134,37 +134,92 @@
         tab.remove();
         panel.remove();
         bar = host = null;
-        const labels = new Set([
-          "库存",
-          "装备",
-          "技能",
-          "房屋",
-          "配装",
-          "Inventory",
-          "Equipment",
-          "Skills",
-          "House",
-          "Loadout",
-          "Loadouts"
-        ]);
-        for (const candidate of document.querySelectorAll('[role="tablist"]')) {
-          if (
-            [...candidate.children].filter((node) => labels.has(node.textContent.trim())).length < 4 ||
-            !candidate.getClientRects().length
-          )
-            continue;
+        function tabLabel(node) {
+          function textOf(current) {
+            if (!current) return "";
+            if (current.nodeType === 3) return current.nodeValue || "";
+            if (current.nodeType !== 1) return "";
+            const tag = String(current.tagName || "").toUpperCase();
+            if (tag === "SVG" || tag === "STYLE" || tag === "SCRIPT" || tag === "SUP") return "";
+            const cls = String(current.className || "");
+            if (/\bMuiBadge-badge\b|(?:^|[\s_-])badge(?:__|s?Count\b)/i.test(cls)) return "";
+            if (current.childNodes?.length) return [...current.childNodes].map(textOf).join(" ");
+            return current.textContent || "";
+          }
+          const raw = node?.childNodes?.length ? textOf(node) : String(node?.textContent || "");
+          return raw
+            .replace(/\s+/g, " ")
+            .trim()
+            .replace(/\s*[+•·]?\d+\+?$/, "")
+            .trim()
+            .toLowerCase();
+        }
+        function findHost(candidate) {
           let branch = candidate;
-          for (let depth = 0; depth < 12 && branch?.parentElement && !host; depth++, branch = branch.parentElement) {
+          for (let depth = 0; depth < 12 && branch?.parentElement; depth++, branch = branch.parentElement) {
             if (["BODY", "HTML", "MAIN"].includes(branch.parentElement.tagName)) break;
             const matches = [...branch.parentElement.children].filter(
-              (node) => node !== branch && String(node.className).includes("tabPanelsContainer")
+              (node) => node !== branch && String(node.className || "").includes("tabPanelsContainer")
             );
-            if (matches.length === 1) host = matches[0];
+            if (matches.length === 1) return matches[0];
           }
-          if (host) {
+          return null;
+        }
+        function isCharacterManagementTablist(candidate) {
+          let current = candidate?.parentElement;
+          for (let depth = 0; depth < 16 && current; depth++, current = current.parentElement) {
+            if (["BODY", "HTML", "MAIN"].includes(current.tagName)) break;
+            const cls = String(current.className || "");
+            if (cls.includes("tabPanelsContainer")) return false;
+            if (cls.includes("CharacterManagement_")) return true;
+          }
+          return false;
+        }
+        const labels = new Set([
+          "库存",
+          "庫存",
+          "装备",
+          "裝備",
+          "技能",
+          "能力",
+          "房屋",
+          "配装",
+          "配裝",
+          "护符",
+          "護符",
+          "护身符",
+          "符咒",
+          "收获",
+          "收穫",
+          "inventory",
+          "equipment",
+          "skills",
+          "abilities",
+          "house",
+          "loadout",
+          "loadouts",
+          "talismans",
+          "harvest",
+          "gathering"
+        ]);
+        let fallback = null;
+        for (const candidate of document.querySelectorAll('[role="tablist"]')) {
+          if (panel.contains?.(candidate) || !candidate.getClientRects().length) continue;
+          const candidateHost = findHost(candidate);
+          if (!candidateHost) continue;
+          const matched = [...candidate.children].filter((node) => labels.has(tabLabel(node))).length;
+          if (matched >= 4) {
             bar = candidate;
+            host = candidateHost;
             break;
           }
+          if (!fallback && candidate.children.length >= 4 && isCharacterManagementTablist(candidate)) {
+            fallback = { bar: candidate, host: candidateHost };
+          }
+        }
+        if (!host && fallback) {
+          bar = fallback.bar;
+          host = fallback.host;
         }
         if (!host) return;
         host.classList.remove("mwi-labyrinth-sidebar-active");
