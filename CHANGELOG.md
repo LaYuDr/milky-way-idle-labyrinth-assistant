@@ -1,5 +1,11 @@
 # 变更记录
 
+## 0.12.47
+
+- 修复中局战斗实时续算追踪器（`src/calculator/live-combat-tracker.js`）忽略战斗符石与腰带 `talismanPower` 缩放的问题：补齐符石提供的 `fury`、`curse`、`weaken` 与 `abilityHaste` 被动汇总，并将 `slottedTalismans` 纳入被动指纹缓存校验。
+- 侧边栏标签页挂载识别（`src/ui/sidebar.js`）补入官方中文 `"符石"` 标签。
+- 放宽 `test/deep-planner.test.js` 与 `test/steiner.test.js` 在 GitHub Actions 共享 CI 环境下的耗时阈值，修复 CI 偶发超时失败。
+
 ## 0.12.46
 
 - 升级侧边栏标签页挂载识别（`src/ui/sidebar.js`）：支持剥离角标文本后再匹配标签，补齐 `Abilities`、`Talismans`、`护符`/`護符`/`护身符`/`符咒`、`庫存`/`裝備`/`配裝` 与 `收获`/`Harvest`/`Gathering` 等新版及繁简文案，并新增不跨过 `tabPanelsContainer` 的 `CharacterManagement_` 结构兜底与回归测试。

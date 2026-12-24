@@ -335,3 +335,154 @@ test("被动状态追踪器：DoT 跳数推进与过期、被动叠层 Fury/Curs
   const hydratedCd = midSnap.player.abilityCooldowns.find((c) => c.abilityHrid === "/abilities/quick_shot");
   assert.ok(hydratedCd && Math.abs(hydratedCd.remainingSeconds - 8.0) < 0.05);
 });
+
+test("被动状态追踪器：战斗符石词条按腰带威力缩放并随 slottedTalismans 变更失效缓存", () => {
+  const beltHrid = "/items/orions_belt_refined";
+  const beltDetail = initClientData.itemDetailMap[beltHrid].equipmentDetail;
+  const enhLevel = 12;
+  const enhMult = Number(initClientData.enhancementLevelTotalBonusMultiplierTable[enhLevel] || 0);
+  const expectedPower =
+    Number(beltDetail.combatStats.talismanPower || 0) +
+    enhMult * Number(beltDetail.combatEnhancementBonuses.talismanPower || 0);
+
+  const customInit = {
+    ...initClientData,
+    talismanModifierDetailMap: {
+      ...initClientData.talismanModifierDetailMap,
+      "/talisman_modifiers/_test_fury": {
+        hrid: "/talisman_modifiers/_test_fury",
+        talismanTypeHrid: "/talisman_types/combat",
+        groupHrid: "/talisman_modifier_groups/special",
+        targetHrid: "/talisman_modifier_targets/combat_stat",
+        keys: ["Fury"],
+        gradeValues: [0.01, 0.02, 0.03]
+      },
+      "/talisman_modifiers/_test_curse": {
+        hrid: "/talisman_modifiers/_test_curse",
+        talismanTypeHrid: "/talisman_types/combat",
+        groupHrid: "/talisman_modifier_groups/offense",
+        targetHrid: "/talisman_modifier_targets/combat_stat",
+        keys: ["Curse"],
+        gradeValues: [0.01, 0.02]
+      },
+      "/talisman_modifiers/_test_weaken": {
+        hrid: "/talisman_modifiers/_test_weaken",
+        talismanTypeHrid: "/talisman_types/combat",
+        groupHrid: "/talisman_modifier_groups/defense",
+        targetHrid: "/talisman_modifier_targets/combat_stat",
+        keys: ["Weaken"],
+        gradeValues: [0.015, 0.025]
+      }
+    }
+  };
+
+  const dragonBeltDto = {
+    hrid: "player1",
+    equipment: {
+      "/equipment_types/belt": { hrid: "/items/dragon_belt", enhancementLevel: 0 }
+    },
+    slottedTalismans: [
+      {
+        slotIndex: 1,
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/ability_haste", grade: 6 }]
+      },
+      {
+        slotIndex: 3, // Exceeds dragon_belt talismanSlots (2) -> ignored.
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/ability_haste", grade: 6 }]
+      }
+    ]
+  };
+  const dragonPassives = extractPlayerPassives(dragonBeltDto, customInit);
+  assert.ok(Math.abs(dragonPassives.abilityHaste - 4 * 1.15) < 1e-9);
+
+  const playerDto = {
+    hrid: "player1",
+    equipment: {
+      "/equipment_types/belt": { hrid: beltHrid, enhancementLevel: enhLevel }
+    },
+    slottedTalismans: [
+      {
+        slotIndex: 1,
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [
+          { hrid: "/talisman_modifiers/ability_haste", grade: 6 }, // 4
+          { hrid: "/talisman_modifiers/ability_haste", grade: 6 }, // Duplicate on same talisman -> deduped
+          { hrid: "/talisman_modifiers/_test_fury", grade: 1 }, // Special group: lower grade overridden by slot 2
+          { hrid: "/talisman_modifiers/_test_curse", grade: 2 } // 0.02
+        ]
+      },
+      {
+        slotIndex: 2,
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [
+          { hrid: "/talisman_modifiers/_test_fury", grade: 3 }, // 0.03 (highest special grade)
+          { hrid: "/talisman_modifiers/_test_weaken", grade: 2 } // 0.025
+        ]
+      },
+      {
+        slotIndex: 3,
+        talismanTypeHrid: "/talisman_types/skilling", // Non-combat talisman -> ignored
+        modifiers: [{ hrid: "/talisman_modifiers/ability_haste", grade: 6 }]
+      }
+    ]
+  };
+
+  const passives = extractPlayerPassives(playerDto, customInit);
+  const scale = 1 + expectedPower;
+  assert.ok(Math.abs(passives.abilityHaste - 4 * scale) < 1e-9);
+  assert.ok(Math.abs(passives.fury - 0.03 * scale) < 1e-9);
+  assert.ok(Math.abs(passives.curse - 0.02 * scale) < 1e-9);
+  assert.ok(Math.abs(passives.weaken - 0.025 * scale) < 1e-9);
+
+  // Verify updatePassives invalidates cached passives when slottedTalismans changes.
+  const tracker = createTracker();
+  const t0 = 1700003000000;
+  const mutableDto = {
+    hrid: "player1",
+    equipment: { "/equipment_types/belt": { hrid: beltHrid, enhancementLevel: enhLevel } },
+    slottedTalismans: []
+  };
+  tracker.observePacket(
+    {
+      type: "new_battle",
+      battleId: "b-talisman",
+      combatStartTime: new Date(t0).toISOString(),
+      players: [{ character: { id: 9 }, currentHitpoints: 1000, maxHitpoints: 1000 }],
+      monsters: [{ combatMonsterHrid: "/monsters/cyclops", currentHitpoints: 2000, maxHitpoints: 2000 }]
+    },
+    t0,
+    { initClientData: customInit, characterId: 9, playerDto: mutableDto }
+  );
+  assert.equal(tracker.state.passives.abilityHaste, 0);
+  assert.equal(tracker.state.passives.fury, 0);
+
+  // Equip talismans with identical hrid & equipment -> passivesKey must change and recompute.
+  mutableDto.slottedTalismans = playerDto.slottedTalismans;
+  tracker.observePacket(
+    { type: "battle_updated", battleId: "b-talisman", pMap: { 0: { cHP: 1000, mHP: 1000 } }, mMap: {} },
+    t0 + 500,
+    { initClientData: customInit, characterId: 9, playerDto: mutableDto }
+  );
+  assert.ok(Math.abs(tracker.state.passives.abilityHaste - 4 * scale) < 1e-9);
+  assert.ok(Math.abs(tracker.state.passives.fury - 0.03 * scale) < 1e-9);
+  assert.ok(Math.abs(tracker.state.passives.curse - 0.02 * scale) < 1e-9);
+  assert.ok(Math.abs(tracker.state.passives.weaken - 0.025 * scale) < 1e-9);
+
+  // Upgrade/change modifier grade -> passivesKey must invalidate again.
+  mutableDto.slottedTalismans = [
+    {
+      slotIndex: 1,
+      talismanTypeHrid: "/talisman_types/combat",
+      modifiers: [{ hrid: "/talisman_modifiers/ability_haste", grade: 1 }]
+    }
+  ];
+  tracker.observePacket(
+    { type: "battle_updated", battleId: "b-talisman", pMap: { 0: { cHP: 1000, mHP: 1000 } }, mMap: {} },
+    t0 + 1000,
+    { initClientData: customInit, characterId: 9, playerDto: mutableDto }
+  );
+  assert.ok(Math.abs(tracker.state.passives.abilityHaste - 1 * scale) < 1e-9);
+  assert.equal(tracker.state.passives.fury, 0);
+});

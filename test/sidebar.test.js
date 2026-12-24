@@ -231,6 +231,20 @@ test("侧边栏挂载支持新版标签、角标剥离与繁简文案", () => {
   const zhInstance = sidebar.ensure(document);
   assert.equal(zhTablist.children.at(-1).id, "mwi-labyrinth-sidebar-tab");
   zhInstance.destroy();
+
+  const zhCnTablist = new FakeElement("div", "MuiTabs-flexContainer");
+  zhCnTablist.setAttribute("role", "tablist");
+  zhCnTablist.append(
+    makeTab(FakeElement, "库存"),
+    makeTab(FakeElement, "装备"),
+    makeTab(FakeElement, "符石", { text: "3" }),
+    makeTab(FakeElement, "配装")
+  );
+  tabsContainer.childNodes = [zhCnTablist];
+  zhCnTablist.parentElement = tabsContainer;
+  const zhCnInstance = sidebar.ensure(document);
+  assert.equal(zhCnTablist.children.at(-1).id, "mwi-labyrinth-sidebar-tab");
+  zhCnInstance.destroy();
 });
 
 test("侧边栏在未知语言下通过 CharacterManagement_ 结构兜底挂载且不跨过 tabPanelsContainer", () => {

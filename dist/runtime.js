@@ -1809,6 +1809,7 @@ SOFTWARE.
           "護符",
           "护身符",
           "符咒",
+          "符石",
           "收获",
           "收穫",
           "inventory",
@@ -30212,6 +30213,8 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
   const PASSIVE_STACK_MS = 15000;
   const MAX_PASSIVE_STACKS = 5;
   const DEFAULT_CC_MS = { stun: 3000, blind: 6000, silence: 6000 };
+  const SPECIAL_TALISMAN_MODIFIER_GROUP_HRID = "/talisman_modifier_groups/special";
+  const PASSIVE_KEYS = ["fury", "curse", "weaken", "abilityHaste"];
 
   const finiteNum = (v, fb = NaN) => {
     const n = Number(v);
@@ -30258,20 +30261,100 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     };
   }
 
+  function getSlottedTalismans(playerDto) {
+    if (Array.isArray(playerDto?.slottedTalismans)) return playerDto.slottedTalismans;
+    if (Array.isArray(playerDto?.talismans?.slots)) return playerDto.talismans.slots;
+    return [];
+  }
+
+  function computeCombatTalismanStats(slottedTalismans, talismanSlots, talismanPower, modifierMap) {
+    const slotCap = Math.max(0, Math.floor(finiteNum(talismanSlots, 0)));
+    const power = finiteNum(talismanPower, 0);
+    if (slotCap <= 0 || !Array.isArray(slottedTalismans) || !slottedTalismans.length || !modifierMap) {
+      return {};
+    }
+    const activeTalismans = slottedTalismans.filter(
+      (t) =>
+        t &&
+        Number(t.slotIndex) >= 1 &&
+        Number(t.slotIndex) <= slotCap &&
+        (t.talismanTypeHrid || "/talisman_types/combat") === "/talisman_types/combat"
+    );
+
+    const activePositions = new Set();
+    const bestSpecialPositions = new Map();
+    activeTalismans.forEach((talisman, listIndex) => {
+      const seenHrids = new Set();
+      (Array.isArray(talisman.modifiers) ? talisman.modifiers : []).forEach((modifier, modifierIndex) => {
+        if (!modifier?.hrid || seenHrids.has(modifier.hrid)) return;
+        seenHrids.add(modifier.hrid);
+        const positionKey = `${listIndex}:${modifierIndex}`;
+        const detail = modifierMap[modifier.hrid];
+        if (!detail || detail.groupHrid !== SPECIAL_TALISMAN_MODIFIER_GROUP_HRID) {
+          activePositions.add(positionKey);
+          return;
+        }
+        const grade = finiteNum(modifier.grade, 1);
+        const best = bestSpecialPositions.get(modifier.hrid);
+        if (!best || grade > best.grade) {
+          bestSpecialPositions.set(modifier.hrid, { positionKey, grade });
+        }
+      });
+    });
+    for (const best of bestSpecialPositions.values()) {
+      activePositions.add(best.positionKey);
+    }
+
+    const stats = {};
+    activeTalismans.forEach((talisman, listIndex) => {
+      const tType = talisman.talismanTypeHrid || "/talisman_types/combat";
+      (Array.isArray(talisman.modifiers) ? talisman.modifiers : []).forEach((modifier, modifierIndex) => {
+        if (!activePositions.has(`${listIndex}:${modifierIndex}`)) return;
+        const detail = modifierMap[modifier.hrid];
+        if (!detail || detail.talismanTypeHrid !== tType) return;
+        if (detail.targetHrid !== "/talisman_modifier_targets/combat_stat") return;
+        const gradeValues = Array.isArray(detail.gradeValues) ? detail.gradeValues : [];
+        if (!gradeValues.length) return;
+        const grade = Math.min(Math.max(Math.floor(finiteNum(modifier.grade, 1)), 1), gradeValues.length);
+        const value = finiteNum(gradeValues[grade - 1], 0) * (1 + power);
+        for (const key of Array.isArray(detail.keys) ? detail.keys : []) {
+          if (!key) continue;
+          const stat = key.charAt(0).toLowerCase() + key.slice(1);
+          stats[stat] = (stats[stat] || 0) + value;
+        }
+      });
+    });
+    return stats;
+  }
+
   function extractPlayerPassives(playerDto, initClientData) {
     const out = { fury: 0, curse: 0, weaken: 0, abilityHaste: 0 };
     const eq = playerDto?.equipment;
     const items = initClientData?.itemDetailMap;
     const enhTable = initClientData?.enhancementLevelTotalBonusMultiplierTable || [];
     if (!eq || !items) return out;
+    let talismanSlots = 0;
+    let talismanPower = 0;
     for (const entry of Object.values(eq)) {
       const detail = items[String(entry?.hrid || entry?.itemHrid || "")]?.equipmentDetail;
       const cs = detail?.combatStats;
       if (!cs) continue;
       const mult = Number(enhTable[Math.max(0, Math.min(20, Math.floor(finiteNum(entry.enhancementLevel, 0))))] || 0);
       const bonus = detail.combatEnhancementBonuses || {};
-      for (const k of ["fury", "curse", "weaken", "abilityHaste"]) {
+      for (const k of PASSIVE_KEYS) {
         if (cs[k]) out[k] += Number(cs[k]) + mult * Number(bonus[k] || 0);
+      }
+      if (cs.talismanSlots) talismanSlots += Number(cs.talismanSlots) + mult * Number(bonus.talismanSlots || 0);
+      if (cs.talismanPower || bonus.talismanPower) {
+        talismanPower += Number(cs.talismanPower || 0) + mult * Number(bonus.talismanPower || 0);
+      }
+    }
+    const slottedTalismans = getSlottedTalismans(playerDto);
+    const modifierMap = initClientData?.talismanModifierDetailMap || initClientData?.talismanModifierDetailDict;
+    if (slottedTalismans.length && talismanSlots > 0 && modifierMap) {
+      const talismanStats = computeCombatTalismanStats(slottedTalismans, talismanSlots, talismanPower, modifierMap);
+      for (const k of PASSIVE_KEYS) {
+        if (talismanStats[k]) out[k] += Number(talismanStats[k]);
       }
     }
     return out;
@@ -30397,10 +30480,20 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
 
     function updatePassives(playerDto, initClientData) {
       if (!playerDto || !initClientData) return;
-      const key = `${playerDto.hrid || ""}|${Object.entries(playerDto.equipment || {})
-        .map(([k, v]) => `${k}:${v?.hrid || ""}+${v?.enhancementLevel || 0}`)
+      const eqKey = Object.entries(playerDto.equipment || {})
+        .map(([k, v]) => `${k}:${v?.hrid || v?.itemHrid || ""}+${v?.enhancementLevel || 0}`)
         .sort()
-        .join(",")}`;
+        .join(",");
+      const talismanKey = getSlottedTalismans(playerDto)
+        .map((t) => {
+          const mods = (Array.isArray(t?.modifiers) ? t.modifiers : [])
+            .map((m) => `${m?.hrid || ""}@${m?.grade ?? 1}`)
+            .join(";");
+          return `${t?.slotIndex ?? 0}:${t?.talismanTypeHrid || ""}:${mods}`;
+        })
+        .sort()
+        .join(",");
+      const key = `${playerDto.hrid || ""}|${eqKey}|${talismanKey}`;
       if (key === tracker.passivesKey) return;
       tracker.passivesKey = key;
       tracker.passives = extractPlayerPassives(playerDto, initClientData);
@@ -46294,7 +46387,7 @@ table[class*="LabyrinthPanel_automationTable"] tbody td:nth-child(3) {
     });
   }
   const instance = Object.freeze({
-    version: "0.12.46",
+    version: "0.12.47",
     status: "ready",
     plan: core?.plan,
     destroy() {
