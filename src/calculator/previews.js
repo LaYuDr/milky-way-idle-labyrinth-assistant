@@ -171,9 +171,10 @@
           value: ctx.formatExpectedRewardCount(boxChance)
         });
       } else if (roomType === ctx.LABYRINTH_DESCEND_ROOM_TYPE) {
-        const tokenCount = 5 * floor;
+        const tokenCount = 5 * floor + (floor >= 6 ? (5 * (floor - 5) * (floor - 4)) / 2 : 0);
         const boxAverage = floor >= 4 ? (floor - 3) / 2 : 0;
-        const refineAverage = floor >= 6 ? (floor - 4) / 2 : 0;
+        const refineAverage = floor >= 6 ? 1 + (floor - 6) / 5 : 0;
+        const purityRuneChance = floor >= 8 ? Math.min(1, (floor - 7) * 0.02) : 0;
         rows.push({
           label: ctx.t("tokenExpected"),
           value: ctx.formatExpectedRewardCount(tokenCount)
@@ -190,6 +191,12 @@
           label: ctx.t("refiningChestExpected"),
           value: ctx.formatExpectedRewardCount(refineAverage)
         });
+        if (purityRuneChance > 0) {
+          rows.push({
+            label: typeof ctx.isChineseUi === "function" && ctx.isChineseUi() ? "纯净符文概率" : "Purity Rune Chance",
+            value: ctx.formatPreviewPercent(purityRuneChance)
+          });
+        }
       } else {
         return null;
       }

@@ -22,7 +22,18 @@
       if (state && state.characterTalismanMap !== undefined && state.characterTalismanMap !== null) {
         return true;
       }
-      return /^test\./i.test(String(ctx.window?.location?.hostname || ""));
+      if (/^test\./i.test(String(ctx.window?.location?.hostname || ""))) {
+        return true;
+      }
+      // Live v1.20261223.0 defaults to 0.7; preserve legacy 0.8 only when an explicit pre-talisman catalog is passed.
+      const hasExplicitPreTalismanCatalog = Boolean(
+        initClientData &&
+        typeof initClientData === "object" &&
+        ((initClientData.itemDetailMap && Object.keys(initClientData.itemDetailMap).length > 0) ||
+          (initClientData.abilityDetailMap && Object.keys(initClientData.abilityDetailMap).length > 0) ||
+          (initClientData.combatMonsterDetailMap && Object.keys(initClientData.combatMonsterDetailMap).length > 0))
+      );
+      return !hasExplicitPreTalismanCatalog;
     };
 
     ctx.getLabyrinthSkillingBaseSuccessRate = function getLabyrinthSkillingBaseSuccessRate(
@@ -622,6 +633,7 @@
         successBonus: 0,
         experienceBonus: 0,
         genericExperienceBonus: 0,
+        actionExperienceBonus: 0,
         skillingExperienceBonus: 0,
         skillExperienceBonus: 0,
         crateDoubleProgressBonus: 0,
@@ -637,6 +649,7 @@
         successBonus: ctx.finiteNumber(metrics?.successBonus, 0),
         experienceBonus: ctx.finiteNumber(metrics?.experienceBonus, 0),
         genericExperienceBonus: ctx.finiteNumber(metrics?.genericExperienceBonus, 0),
+        actionExperienceBonus: ctx.finiteNumber(metrics?.actionExperienceBonus, 0),
         skillingExperienceBonus: ctx.finiteNumber(metrics?.skillingExperienceBonus, 0),
         skillExperienceBonus: ctx.finiteNumber(metrics?.skillExperienceBonus, 0),
         crateDoubleProgressBonus: ctx.finiteNumber(metrics?.crateDoubleProgressBonus, 0),
@@ -654,6 +667,7 @@
       target.successBonus += ctx.finiteNumber(source.successBonus, 0);
       target.experienceBonus += ctx.finiteNumber(source.experienceBonus, 0);
       target.genericExperienceBonus += ctx.finiteNumber(source.genericExperienceBonus, 0);
+      target.actionExperienceBonus += ctx.finiteNumber(source.actionExperienceBonus, 0);
       target.skillingExperienceBonus += ctx.finiteNumber(source.skillingExperienceBonus, 0);
       target.skillExperienceBonus += ctx.finiteNumber(source.skillExperienceBonus, 0);
       target.crateDoubleProgressBonus += ctx.finiteNumber(source.crateDoubleProgressBonus, 0);
@@ -695,6 +709,7 @@
       target.successBonus -= ctx.finiteNumber(source.successBonus, 0);
       target.experienceBonus -= ctx.finiteNumber(source.experienceBonus, 0);
       target.genericExperienceBonus -= ctx.finiteNumber(source.genericExperienceBonus, 0);
+      target.actionExperienceBonus -= ctx.finiteNumber(source.actionExperienceBonus, 0);
       target.skillingExperienceBonus -= ctx.finiteNumber(source.skillingExperienceBonus, 0);
       target.skillExperienceBonus -= ctx.finiteNumber(source.skillExperienceBonus, 0);
       target.crateDoubleProgressBonus -= ctx.finiteNumber(source.crateDoubleProgressBonus, 0);
@@ -727,6 +742,9 @@
         } else if (buff.typeHrid === "/buff_types/experience" || buff.typeHrid === "/buff_types/wisdom") {
           metrics.experienceBonus += amount;
           metrics.genericExperienceBonus += amount;
+        } else if (buff.typeHrid === "/buff_types/action_experience") {
+          metrics.experienceBonus += amount;
+          metrics.actionExperienceBonus += amount;
         } else if (buff.typeHrid === "/buff_types/skilling_experience") {
           metrics.experienceBonus += amount;
           metrics.skillingExperienceBonus += amount;
@@ -827,6 +845,7 @@
         Math.abs(ctx.finiteNumber(metrics?.successBonus, 0)) > epsilon ||
         Math.abs(ctx.finiteNumber(metrics?.experienceBonus, 0)) > epsilon ||
         Math.abs(ctx.finiteNumber(metrics?.genericExperienceBonus, 0)) > epsilon ||
+        Math.abs(ctx.finiteNumber(metrics?.actionExperienceBonus, 0)) > epsilon ||
         Math.abs(ctx.finiteNumber(metrics?.skillingExperienceBonus, 0)) > epsilon ||
         Math.abs(ctx.finiteNumber(metrics?.skillExperienceBonus, 0)) > epsilon ||
         Math.abs(ctx.finiteNumber(metrics?.crateDoubleProgressBonus, 0)) > epsilon ||

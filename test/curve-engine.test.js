@@ -400,7 +400,7 @@ test("skilling 零分配双缓冲与强化 +5 标量展开：1~300 级与独立�
   const lv120 = ctx.lookupSkillingCurveStats(profile, 120);
   const direct120 = ctx.computeNonEnhancingClearStats({
     attempts: 24,
-    successChance: ctx.skillingSuccessChance(0.8 * (1 + 0.1)),
+    successChance: ctx.skillingSuccessChance(0.7 * (1 + 0.1)),
     doubleChance: 0.2,
     progressPerSuccess: 240,
     targetProgress: 1200

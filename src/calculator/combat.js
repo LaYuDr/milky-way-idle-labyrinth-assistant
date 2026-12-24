@@ -160,6 +160,11 @@
         totalNatureResistance: 0.2 * defense + ctx.finiteNumber(combatStats.natureResistance, 0),
         totalFireResistance: 0.2 * defense + ctx.finiteNumber(combatStats.fireResistance, 0)
       };
+      details.totalOverallResistance =
+        ((details.totalWaterResistance + details.totalNatureResistance + details.totalFireResistance) / 3 +
+          details.totalArmor) /
+        2;
+      combatStats.overallResistance = details.totalOverallResistance;
 
       details.currentHitpoints = details.maxHitpoints;
       details.currentManapoints = details.maxManapoints;
@@ -250,6 +255,11 @@
         ctx.finiteNumber(monsterDetails.totalNatureResistance, details.totalNatureResistance) * mazeScale;
       details.totalFireResistance =
         ctx.finiteNumber(monsterDetails.totalFireResistance, details.totalFireResistance) * mazeScale;
+      details.totalOverallResistance =
+        ((details.totalWaterResistance + details.totalNatureResistance + details.totalFireResistance) / 3 +
+          details.totalArmor) /
+        2;
+      details.combatStats.overallResistance = details.totalOverallResistance;
       details.currentHitpoints = details.maxHitpoints;
       details.currentManapoints = details.maxManapoints;
       return details;

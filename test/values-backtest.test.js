@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const valuesMod = require("../src/planner/values.js");
+const rolloutMod = require("../src/planner/rollout.js");
 const rules = require("../src/planner/rules.js");
 
 test("价值折算：仅使用代币当量、火把期望消耗（1-保留率）与影子价格兜底标注", () => {
@@ -23,8 +24,29 @@ test("价值折算：仅使用代币当量、火把期望消耗（1-保留率）
   assert.equal(vpTok.shadowSource, "estimated");
   assert.equal(vpTok.shroudDirectCost, 0);
   assert.ok(Math.abs(vpTok.torchUnitCost - 0.8 * vpTok.torchShadowPrice) < 1e-9);
-  assert.equal(vpTok.rawRewards.exit.tokens, 55);
+  assert.equal(vpTok.rawRewards.exit.tokens, 160);
+  assert.equal(vpTok.rawRewards.exit.refinementChests, 2);
+  assert.ok(Math.abs(vpTok.rawRewards.exit.purityRunes - 0.08) < 1e-12);
   assert.equal(vpTok.rawRewards.treasure.tokens, 10);
+
+  // Verify official live v1.20261223.0 floor exit reward formulas and rollout.js alignment across F5/F6/F8/F10/F15.
+  for (const [floor, tokens, chests, purityRunes] of [
+    [5, 25, 0, 0],
+    [6, 35, 1.0, 0],
+    [8, 70, 1.4, 0.02],
+    [10, 125, 1.8, 0.06],
+    [15, 350, 2.8, 0.16]
+  ]) {
+    const exitVec = valuesMod.expectedRoomRewards(rules.ROOM_TYPE.DESCEND, floor);
+    assert.equal(exitVec.tokens, tokens, `F${floor} tokens`);
+    assert.ok(Math.abs(exitVec.refinementChests - chests) < 1e-12, `F${floor} refinementChests`);
+    assert.ok(Math.abs(exitVec.purityRunes - purityRunes) < 1e-12, `F${floor} purityRunes`);
+    const rolloutVp = rolloutMod.resolveValueParams({ currentFloor: floor });
+    assert.ok(
+      Math.abs(rolloutVp.exitValue - valuesMod.valueOfRewardVector(exitVec)) < 1e-9,
+      `F${floor} rollout/values exitValue mismatch`
+    );
+  }
 
   // Passing any non-token mode still stays on token_equivalent.
   const vpForced = valuesMod.buildPlannerValueParams(obs, {

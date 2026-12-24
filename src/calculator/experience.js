@@ -189,7 +189,14 @@
             "communityActionTypeBuffsDict",
             "houseActionTypeBuffsDict",
             "achievementActionTypeBuffsDict",
-            "mooPassActionTypeBuffsDict"
+            "mooPassActionTypeBuffsDict",
+            "characterTalismanMap",
+            "characterSlottedTalismanIdMap",
+            "slottedTalismanIdMap",
+            "characterTalismanIdMapByType",
+            "noncombatStats",
+            "talismanModifierDetailDict",
+            "talismanInfo"
           ]
             .map((key) => [key, state[key]])
             .concat([

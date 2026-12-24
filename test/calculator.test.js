@@ -662,8 +662,11 @@ test("终点奖励只用当前层数，未揭示也可预览，不累计上一�
   for (const [floor, values] of [
     [1, ["5", "0", "0", "0"]],
     [4, ["20", "0.5", "0.5", "0"]],
-    [6, ["30", "1.5", "1.5", "1"]],
-    [8, ["40", "2.5", "2.5", "2"]]
+    [5, ["25", "1", "1", "0"]],
+    [6, ["35", "1.5", "1.5", "1"]],
+    [8, ["70", "2.5", "2.5", "1.4", "2.0%"]],
+    [10, ["125", "3.5", "3.5", "1.8", "6.0%"]],
+    [15, ["350", "6", "6", "2.8", "16.0%"]]
   ]) {
     const preview = ctx.buildFloorExitPreview({ characterLabyrinth: { currentFloor: floor, roomData: [] } });
     assert.equal(preview.type, "reward-only");
@@ -814,14 +817,40 @@ test("经验推荐快照隔离实时角色与升级变化，扫描使用固定�
   const { ctx } = await fixture();
   const live = {
     characterSkillMap: new Map([["/skills/milking", { level: 10 }]]),
-    characterLoadoutDict: { 1: { name: "old" } }
+    characterLoadoutDict: { 1: { name: "old" } },
+    characterTalismanMap: {
+      101: {
+        id: 101,
+        slotIndex: 1,
+        talismanTypeHrid: "/talisman_types/skilling",
+        modifiers: [{ hrid: "/talisman_modifiers/epiphany", grade: 6 }]
+      }
+    },
+    talismanModifierDetailDict: {
+      "/talisman_modifiers/epiphany": {
+        talismanTypeHrid: "/talisman_types/skilling",
+        targetHrid: "/talisman_modifier_targets/noncombat_stat",
+        groupHrid: "/talisman_modifier_groups/special",
+        keys: ["Epiphany"],
+        gradeValues: [0.01, 0.015, 0.02, 0.025, 0.03, 0.04]
+      }
+    },
+    talismanInfo: { maxGrade: 6, maxModifierCount: 4, maxSlotCount: 3 },
+    noncombatStats: { epiphany: 0.04 }
   };
   ctx.resolveLabyrinthUpgradeLevels = (options) => options?.labyrinthUpgradeLevels || { experience: 2 };
   const snapshot = ctx.createCalculationRunSnapshot(live);
   live.characterSkillMap.get("/skills/milking").level = 11;
   live.characterLoadoutDict[1].name = "new";
+  live.characterTalismanMap[101].modifiers[0].grade = 1;
+  live.talismanInfo.maxSlotCount = 1;
+  live.noncombatStats.epiphany = 0;
   assert.equal(snapshot.state.characterSkillMap.get("/skills/milking").level, 10);
   assert.equal(snapshot.state.characterLoadoutDict[1].name, "old");
+  assert.equal(snapshot.state.characterTalismanMap[101].modifiers[0].grade, 6);
+  assert.equal(snapshot.state.talismanModifierDetailDict["/talisman_modifiers/epiphany"].gradeValues[5], 0.04);
+  assert.equal(snapshot.state.talismanInfo.maxSlotCount, 3);
+  assert.equal(snapshot.state.noncombatStats.epiphany, 0.04);
   for (const data of [
     { character: { combatLevel: 83.7 } },
     { combatUnit: { combatLevel: 84.1 } },

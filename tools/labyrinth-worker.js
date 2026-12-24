@@ -17,8 +17,7 @@
   const DEFAULT_BASE_SEED = 88421001;
   const LABYRINTH_SHOP_UPGRADE_MAX_LEVEL = 12;
   const MAX_ENHANCEMENT_LEVEL = 20;
-  const LABYRINTH_MONSTER_BASE_XP = 5000;
-  const LABYRINTH_MONSTER_ENRAGE_SECONDS = 600;
+  const LABYRINTH_XP_PER_ROOM_LEVEL = 50;
   const SKILLS = ["stamina", "intelligence", "attack", "melee", "defense", "ranged", "magic"];
   const LAB_OPT_TEST_STATS = 1 << 3;
   const SPECIAL_MODIFIER_GROUP_HRID = "/talisman_modifier_groups/special";
@@ -265,7 +264,15 @@
     "armor",
     "waterResistance",
     "natureResistance",
-    "fireResistance"
+    "fireResistance",
+    "overallResistance",
+    "finisher",
+    "smite",
+    "shatter",
+    "overkill",
+    "echo",
+    "fortify",
+    "consistency"
   ];
 
   const BASE_PLAYER_EQUIPMENT_KEYS = [
@@ -343,7 +350,8 @@
     "/buff_types/cast_speed",
     "/buff_types/threat",
     "/buff_types/retaliation",
-    "/buff_types/tenacity"
+    "/buff_types/tenacity",
+    "/buff_types/overall_resistance"
   ]);
 
   const LABYRINTH_COFFEE_CRATE_SPECS = {
@@ -756,7 +764,7 @@
   let abilitiesMap = null;
   let enhancementTable = null;
   let slotReqs = null;
-  let isTestServer = false;
+  let isTestServer = true;
   let talismanModifierDetailMap = {};
   let extraTriggerConds = {};
   let blazeTemplate = null;
@@ -1393,7 +1401,7 @@
     return total;
   }
 
-  function computeXpContext(playerDto, cand, crates, shopUpgrades) {
+  function computeXpContext(playerDto, cand, crates, shopUpgrades, roomLevel) {
     let coffeeHrid = "";
     if (Array.isArray(crates)) {
       for (const h of crates) {
@@ -1440,7 +1448,8 @@
     const focusSkill = focusInStyle ? focusHrid.split("/").at(-1) : "";
 
     const combatExp = cand.stats[STAT_INDEX.get("combatExperience")] || 0;
-    const baseUnit = LABYRINTH_MONSTER_BASE_XP * (1 + wisdom + combatExp);
+    const resolvedRoomLevel = Math.max(1, Math.floor(Number(roomLevel) || 100));
+    const baseUnit = resolvedRoomLevel * LABYRINTH_XP_PER_ROOM_LEVEL * (1 + wisdom + combatExp);
     const skillRates = new Float64Array(SKILLS.length);
     for (let i = 0; i < SKILLS.length; i++) {
       const sk = SKILLS[i];
@@ -1790,7 +1799,7 @@
     const durationsSec = new Float64Array(completedTrials);
     for (let i = 0; i < completedTrials; i++, off += 8) durationsSec[i] = view.getFloat64(off, true) / 1e9;
 
-    const { baseUnit, skillRates } = computeXpContext(playerDto, cand, crates, shopUpgrades);
+    const { baseUnit, skillRates } = computeXpContext(playerDto, cand, crates, shopUpgrades, roomLevel);
     const xpTotals = new Float64Array(SKILLS.length);
 
     let successes = 0;
@@ -1812,11 +1821,8 @@
       if (isWin) {
         isWinArr[i] = 1;
         successes += 1;
-        const aliveMult =
-          1 + Math.min(Math.max(0, dur), LABYRINTH_MONSTER_ENRAGE_SECONDS) / LABYRINTH_MONSTER_ENRAGE_SECONDS;
-        const base = baseUnit * aliveMult;
         for (let s = 0; s < SKILLS.length; s++) {
-          xpTotals[s] += base * skillRates[s];
+          xpTotals[s] += baseUnit * skillRates[s];
         }
       } else if (o === OUTCOME_DEFEAT) {
         failedByDeath += 1;
@@ -2009,13 +2015,15 @@
     } else if (live.testServer === true) {
       isTestServer = true;
     } else if (hasLiveMaps) {
-      isTestServer = Boolean(
-        (live.talismanInfo && typeof live.talismanInfo === "object") || hasNonEmptyMap(live.talismanModifierDetailMap)
+      const hasLiveV2 = Boolean(
+        (live.talismanInfo && typeof live.talismanInfo === "object") ||
+        hasNonEmptyMap(live.talismanModifierDetailMap) ||
+        live.itemDetailMap?.["/items/talisman_belt"] ||
+        live.combatTriggerConditionDetailMap?.["/combat_trigger_conditions/boss_status"]
       );
+      isTestServer = hasLiveV2 || !live.itemDetailMap;
     } else {
-      isTestServer = Boolean(
-        (base.talismanInfo && typeof base.talismanInfo === "object") || hasNonEmptyMap(base.talismanModifierDetailMap)
-      );
+      isTestServer = base.testRules !== false;
     }
 
     talismanModifierDetailMap = isTestServer
@@ -2025,15 +2033,143 @@
       ? { ...(base.triggerConditions || {}), ...(live.combatTriggerConditionDetailMap || {}) }
       : {};
 
-    // Refresh LAB_MONSTERS from live initClientData if present (falls back to embedded LAB_META).
-    if (live.combatMonsterDetailMap && typeof live.combatMonsterDetailMap === "object") {
-      const mergedMonsters = { ...labMeta.LAB_MONSTERS };
-      for (const hrid of Object.keys(mergedMonsters)) {
-        const liveMon = live.combatMonsterDetailMap[hrid];
-        if (liveMon && liveMon.combatDetails) mergedMonsters[hrid] = liveMon;
+    // Upgrade embedded LAB_META defaults to live v1.20261223.0 and refresh from initClientData when present.
+    const nextMonsters = { ...(labMeta.LAB_MONSTERS || {}) };
+    if (isTestServer) {
+      if (nextMonsters["/monsters/mimic"]?.combatDetails?.combatStats) {
+        const m = nextMonsters["/monsters/mimic"];
+        const cd = m.combatDetails;
+        nextMonsters["/monsters/mimic"] = {
+          ...m,
+          combatDetails: {
+            ...cd,
+            currentHitpoints: 4400,
+            maxHitpoints: 4400,
+            attackInterval: 1428571428,
+            stabMaxDamage: 110,
+            combatStats: {
+              ...cd.combatStats,
+              attackInterval: 1500000000,
+              maxHitpointsRatio: 3,
+              stabDamage: 0
+            }
+          }
+        };
       }
-      labMeta = { ...labMeta, LAB_MONSTERS: mergedMonsters };
+      for (const hrid of ["/monsters/siren", "/monsters/salamander", "/monsters/dryad"]) {
+        const m = nextMonsters[hrid];
+        if (m?.combatDetails?.combatStats && m.combatDetails.combatStats.autoAttackDamage == null) {
+          nextMonsters[hrid] = {
+            ...m,
+            combatDetails: {
+              ...m.combatDetails,
+              combatStats: {
+                ...m.combatDetails.combatStats,
+                autoAttackDamage: -0.5
+              }
+            }
+          };
+        }
+      }
     }
+    if (live.combatMonsterDetailMap && typeof live.combatMonsterDetailMap === "object") {
+      for (const hrid of Object.keys(nextMonsters)) {
+        const liveMon = live.combatMonsterDetailMap[hrid];
+        if (liveMon && liveMon.combatDetails) nextMonsters[hrid] = liveMon;
+      }
+    }
+
+    const nextAchTiers = {};
+    for (const [tierHrid, tierDef] of Object.entries(labMeta.ACH_TIERS || {})) {
+      nextAchTiers[tierHrid] = {
+        buff: tierDef?.buff ? { ...tierDef.buff } : null,
+        requirements: Array.isArray(tierDef?.requirements) ? tierDef.requirements.slice() : []
+      };
+    }
+    const appendAchReqs = (tierHrid, reqs) => {
+      const tier = nextAchTiers[tierHrid];
+      if (!tier) return;
+      const set = new Set(tier.requirements);
+      for (const r of reqs) set.add(r);
+      tier.requirements = [...set].sort();
+    };
+    if (isTestServer) {
+      appendAchReqs("/achievement_tiers/elite", [
+        "/achievements/create_talisman",
+        "/achievements/equip_belt",
+        "/achievements/gather_level_100_resource"
+      ]);
+      appendAchReqs("/achievement_tiers/champion", [
+        "/achievements/clear_constellation_temple",
+        "/achievements/defeat_elder_dragon",
+        "/achievements/equip_explorers_equipment",
+        "/achievements/upgrade_talisman_to_4_modifiers"
+      ]);
+    }
+    if (hasNonEmptyMap(live.achievementDetailMap) || hasNonEmptyMap(live.achievementTierDetailMap)) {
+      const byTier = new Map();
+      if (hasNonEmptyMap(live.achievementDetailMap)) {
+        for (const ach of Object.values(live.achievementDetailMap)) {
+          if (!ach?.hrid || !ach?.tierHrid) continue;
+          if (!byTier.has(ach.tierHrid)) byTier.set(ach.tierHrid, []);
+          byTier.get(ach.tierHrid).push(ach.hrid);
+        }
+      }
+      const tierHrids = new Set([
+        ...Object.keys(nextAchTiers),
+        ...Object.keys(live.achievementTierDetailMap || {}),
+        ...byTier.keys()
+      ]);
+      for (const tierHrid of tierHrids) {
+        const liveTier = live.achievementTierDetailMap?.[tierHrid];
+        const prevTier = nextAchTiers[tierHrid];
+        const reqs = byTier.has(tierHrid) ? [...new Set(byTier.get(tierHrid))].sort() : prevTier?.requirements || [];
+        const buff = liveTier?.buff || prevTier?.buff || null;
+        if (buff) {
+          nextAchTiers[tierHrid] = { buff, requirements: reqs };
+        }
+      }
+    }
+
+    const nextGuildBuffs = { ...(labMeta.GUILD_BUFFS || {}) };
+    if (isTestServer && nextGuildBuffs["/guild_buffs/rarity_combat"]?.buffs?.length) {
+      nextGuildBuffs["/guild_buffs/rarity_combat"] = {
+        ...nextGuildBuffs["/guild_buffs/rarity_combat"],
+        buffs: nextGuildBuffs["/guild_buffs/rarity_combat"].buffs.map((b) => ({
+          ...b,
+          flatBoost: 0.015,
+          flatBoostLevelBonus: 0.015
+        }))
+      };
+    }
+
+    const nextConds = { ...(labMeta.TRIGGER_META?.conds || {}) };
+    if (isTestServer) {
+      const stateAllowed = ["/combat_trigger_comparators/is_active", "/combat_trigger_comparators/is_inactive"];
+      for (const hrid of [
+        "/combat_trigger_conditions/boss_status",
+        "/combat_trigger_conditions/charging_status",
+        "/combat_trigger_conditions/dragon_scale_coffee"
+      ]) {
+        if (!nextConds[hrid]) {
+          nextConds[hrid] = { isSingleTarget: true, isMultiTarget: false, allowed: stateAllowed };
+        }
+      }
+    }
+
+    const nextStyleExpMap = Array.isArray(labMeta.COMBAT_STYLE_EXP_MAP) ? labMeta.COMBAT_STYLE_EXP_MAP.slice() : [];
+    if (!nextStyleExpMap.some(([k]) => k === "/combat_styles/dragonbreath")) {
+      nextStyleExpMap.push(["/combat_styles/dragonbreath", []]);
+    }
+
+    labMeta = {
+      ...labMeta,
+      LAB_MONSTERS: nextMonsters,
+      ACH_TIERS: nextAchTiers,
+      GUILD_BUFFS: nextGuildBuffs,
+      TRIGGER_META: { ...(labMeta.TRIGGER_META || {}), conds: nextConds },
+      COMBAT_STYLE_EXP_MAP: nextStyleExpMap
+    };
     baseAbilityCache.clear();
     itemSparseStatsCache.clear();
     preparedScenes.clear();

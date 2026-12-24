@@ -111,14 +111,16 @@
   }
 
   function defaultRewardValues(floor) {
-    // Default token-equivalent values (aligned with official guide formulas; Phase 6 values.js overrides with full pricing).
+    // Default token-equivalent values (aligned with official live v1.20261223.0 formulas; Phase 6 values.js overrides with full pricing).
     const f = Math.max(1, Math.floor(Number(floor) || 1));
     const boxEq = 20;
     const chestEq = 40;
+    const exitTokens = 5 * f + (f >= 6 ? (5 * (f - 5) * (f - 4)) / 2 : 0);
+    const exitRefinementChests = f >= 6 ? 1 + (f - 6) / 5 : 0;
     return {
       challenge: Math.min(f * 0.05, 0.5) + Math.min(f * 0.01, 0.1) * boxEq,
       treasure: Math.min(f, 10) + Math.min(f * 0.05, 0.5) * 2 * boxEq,
-      exit: 5 * f + (f >= 4 ? (f - 3) * boxEq : 0) + (f >= 6 ? ((f - 4) / 2) * chestEq : 0)
+      exit: exitTokens + (f >= 4 ? (f - 3) * boxEq : 0) + exitRefinementChests * chestEq
     };
   }
 

@@ -1,6 +1,6 @@
 {
   "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "522ccaadae601eaedc1921b65bb4343999c6208fde6f0988c9781e6f2d03cce7",
+  "wasmSha256": "facc5036b073755c6c9ca9d659f02e15459af24c218a4339a9f25eeb9c67e044",
   "cases": [
     {
       "params": {
@@ -36,10 +36,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 9,
+        "successes": 8,
         "failedByDeath": 0,
-        "failedByTimeout": 8,
-        "totalSpentSeconds": 1677.1428571428573
+        "failedByTimeout": 9,
+        "totalSpentSeconds": 1740
       }
     },
     {
@@ -79,7 +79,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1098.4390243902449
+        "totalSpentSeconds": 1086.5365853658545
       }
     },
     {
@@ -116,10 +116,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 10,
+        "successes": 12,
         "failedByDeath": 0,
-        "failedByTimeout": 7,
-        "totalSpentSeconds": 1711.4285714285713
+        "failedByTimeout": 5,
+        "totalSpentSeconds": 1708.5714285714287
       }
     },
     {
@@ -159,7 +159,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 993.4634146341466
+        "totalSpentSeconds": 1035.7073170731708
       }
     },
     {
@@ -199,7 +199,7 @@
         "successes": 10,
         "failedByDeath": 0,
         "failedByTimeout": 7,
-        "totalSpentSeconds": 1705.7142857142858
+        "totalSpentSeconds": 1571.4285714285716
       }
     },
     {
@@ -239,7 +239,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1132.8780487804877
+        "totalSpentSeconds": 1176.2926829268295
       }
     },
     {
@@ -279,7 +279,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 320
+        "totalSpentSeconds": 319.99999999999994
       }
     },
     {
@@ -317,9 +317,9 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1182.8292682926833
+        "failedByDeath": 16,
+        "failedByTimeout": 1,
+        "totalSpentSeconds": 1454.4390243902444
       }
     },
     {
@@ -359,7 +359,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 320
+        "totalSpentSeconds": 328.5714285714286
       }
     },
     {
@@ -399,7 +399,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1039.7317073170734
+        "totalSpentSeconds": 1171.4390243902444
       }
     },
     {
@@ -439,7 +439,7 @@
         "successes": 17,
         "failedByDeath": 0,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 331.42857142857144
+        "totalSpentSeconds": 317.14285714285717
       }
     },
     {
@@ -477,9 +477,9 @@
       "expected": {
         "trials": 17,
         "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1174.0487804878053
+        "failedByDeath": 16,
+        "failedByTimeout": 1,
+        "totalSpentSeconds": 1319.2195121951224
       }
     },
     {
@@ -509,86 +509,6 @@
           "magicLevel": 100
         },
         "monsterHrid": "/monsters/giant_scorpion",
-        "mazeDifficulty": 1,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 17,
-        "failedByDeath": 0,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1228.5714285714287
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/giant_scorpion",
-        "mazeDifficulty": 50,
-        "trials": 17,
-        "seed": 123,
-        "mazeCrateItemHrids": []
-      },
-      "expected": {
-        "trials": 17,
-        "successes": 0,
-        "failedByDeath": 17,
-        "failedByTimeout": 0,
-        "totalSpentSeconds": 1033.8536585365857
-      }
-    },
-    {
-      "params": {
-        "playerDto": {
-          "hrid": "player1",
-          "equipment": {
-            "/equipment_types/two_hand": {
-              "hrid": "/items/wooden_bow",
-              "enhancementLevel": 5
-            }
-          },
-          "food": [],
-          "drinks": [],
-          "abilities": [null, null, null, null, null],
-          "houseRooms": {},
-          "achievements": {},
-          "guildBuffs": {},
-          "labyrinthUpgrades": {},
-          "debuffOnLevelGap": 0,
-          "staminaLevel": 100,
-          "intelligenceLevel": 100,
-          "attackLevel": 100,
-          "meleeLevel": 100,
-          "defenseLevel": 100,
-          "rangedLevel": 100,
-          "magicLevel": 100
-        },
-        "monsterHrid": "/monsters/giant_mantis",
         "mazeDifficulty": 1,
         "trials": 17,
         "seed": 123,
@@ -599,7 +519,87 @@
         "successes": 14,
         "failedByDeath": 0,
         "failedByTimeout": 3,
-        "totalSpentSeconds": 1262.8571428571431
+        "totalSpentSeconds": 1345.7142857142856
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_scorpion",
+        "mazeDifficulty": 50,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 0,
+        "failedByDeath": 17,
+        "failedByTimeout": 0,
+        "totalSpentSeconds": 1124.29268292683
+      }
+    },
+    {
+      "params": {
+        "playerDto": {
+          "hrid": "player1",
+          "equipment": {
+            "/equipment_types/two_hand": {
+              "hrid": "/items/wooden_bow",
+              "enhancementLevel": 5
+            }
+          },
+          "food": [],
+          "drinks": [],
+          "abilities": [null, null, null, null, null],
+          "houseRooms": {},
+          "achievements": {},
+          "guildBuffs": {},
+          "labyrinthUpgrades": {},
+          "debuffOnLevelGap": 0,
+          "staminaLevel": 100,
+          "intelligenceLevel": 100,
+          "attackLevel": 100,
+          "meleeLevel": 100,
+          "defenseLevel": 100,
+          "rangedLevel": 100,
+          "magicLevel": 100
+        },
+        "monsterHrid": "/monsters/giant_mantis",
+        "mazeDifficulty": 1,
+        "trials": 17,
+        "seed": 123,
+        "mazeCrateItemHrids": []
+      },
+      "expected": {
+        "trials": 17,
+        "successes": 16,
+        "failedByDeath": 0,
+        "failedByTimeout": 1,
+        "totalSpentSeconds": 1257.142857142857
       }
     },
     {
@@ -639,7 +639,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1085.1463414634152
+        "totalSpentSeconds": 1186.5609756097567
       }
     },
     {
@@ -676,10 +676,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 13,
+        "successes": 15,
         "failedByDeath": 0,
-        "failedByTimeout": 4,
-        "totalSpentSeconds": 1462.857142857143
+        "failedByTimeout": 2,
+        "totalSpentSeconds": 1413.6761619190404
       }
     },
     {
@@ -719,7 +719,7 @@
         "successes": 0,
         "failedByDeath": 16,
         "failedByTimeout": 1,
-        "totalSpentSeconds": 1550.8292682926835
+        "totalSpentSeconds": 1513.9512195121958
       }
     },
     {
@@ -756,10 +756,10 @@
       },
       "expected": {
         "trials": 17,
-        "successes": 15,
+        "successes": 9,
         "failedByDeath": 0,
-        "failedByTimeout": 2,
-        "totalSpentSeconds": 1702.8571428571424
+        "failedByTimeout": 8,
+        "totalSpentSeconds": 1828.5714285714284
       }
     },
     {
@@ -799,7 +799,7 @@
         "successes": 0,
         "failedByDeath": 17,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1392.139793451992
+        "totalSpentSeconds": 1427.1357964090969
       }
     },
     {
@@ -851,7 +851,7 @@
         "successes": 0,
         "failedByDeath": 40,
         "failedByTimeout": 0,
-        "totalSpentSeconds": 1008.0952380952381
+        "totalSpentSeconds": 1138.5714285714284
       }
     }
   ],

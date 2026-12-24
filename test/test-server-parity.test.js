@@ -283,23 +283,36 @@ test("战斗 WASM/Worker 正确应用测试服腰带、战斗符石（槽位上�
   assert.equal(talRes.resume.successes, talRes.run.successes);
   assert.equal(talRes.resume.totalSpentSeconds, talRes.run.totalSpentSeconds);
 
-  // Live-server compatibility: initClientData without talismanInfo/talismanModifierDetailMap disables testRules
-  const liveInit = {
-    itemDetailMap: dataObj.originalMaps.itemDetailMap,
+  // Live v1.20261223.0 compatibility: initClientData with belt items auto-enables testRules;
+  // explicit legacy pre-belt initClientData without talisman/belt disables testRules.
+  const legacyItemDetailMap = { ...dataObj.originalMaps.itemDetailMap };
+  delete legacyItemDetailMap["/items/talisman_belt"];
+  delete legacyItemDetailMap["/items/dragon_belt"];
+  delete legacyItemDetailMap["/items/orions_belt"];
+  delete legacyItemDetailMap["/items/orions_belt_refined"];
+  const legacyInit = {
+    itemDetailMap: legacyItemDetailMap,
     abilityDetailMap: dataObj.originalMaps.abilityDetailMap,
     combatMonsterDetailMap: dataObj.originalMaps.LAB_META.LAB_MONSTERS,
     enhancementLevelTotalBonusMultiplierTable: dataObj.originalMaps.enhancementLevelTotalBonusMultiplierTable,
     abilitySlotsLevelRequirementList: dataObj.originalMaps.abilitySlotsLevelRequirementList
   };
-  const liveRun = await runWorker(workerSource, wasmBytes, liveInit, dataObj.originalMaps, [cases[0]]);
-  assert.equal(liveRun.ready.capabilities.testRules, false);
+  const legacyRun = await runWorker(workerSource, wasmBytes, legacyInit, dataObj.originalMaps, [cases[0]]);
+  assert.equal(legacyRun.ready.capabilities.testRules, false);
+
+  const liveBeltInit = {
+    ...legacyInit,
+    itemDetailMap: dataObj.originalMaps.itemDetailMap
+  };
+  const liveRun = await runWorker(workerSource, wasmBytes, liveBeltInit, dataObj.originalMaps, [cases[0]]);
+  assert.equal(liveRun.ready.capabilities.testRules, true);
 });
 
 test("生活与强化房测试服口径：70% 基础成功率、挑战成功率加成、腰带与生活符石、强化等级差加速与毫秒取整", async () => {
   const { dataObj } = unpackEmbeddedData();
   const testInit = dataObj.originalMaps;
 
-  // Live server (hostname www, no talismanInfo) -> 0.8 base rate
+  // Live v1.20261223.0 (hostname www, absent initClientData) defaults to 0.7 base rate
   const { ctx: liveCtx } = await createCalcFixture({ hostname: "www.milkywayidle.com" });
   const bareState = {
     character: { id: 42 },
@@ -312,8 +325,17 @@ test("生活与强化房测试服口径：70% 基础成功率、挑战成功率�
     skillHrid: "/skills/milking",
     recommendedLevel: 100
   };
-  const liveRes = liveCtx.computeRoomClearChance(bareState, {}, milkRoom100, {});
-  assert.ok(Math.abs(liveRes.skillingPreview.successChance - 0.8) < 1e-12);
+  const liveDefaultRes = liveCtx.computeRoomClearChance(bareState, {}, milkRoom100, {});
+  assert.ok(Math.abs(liveDefaultRes.skillingPreview.successChance - 0.7) < 1e-12);
+
+  // Explicit pre-talisman initClientData fixture preserves legacy 0.8 base rate
+  const legacyPreTalismanInit = {
+    itemDetailMap: { "/items/cheese_brush": { hrid: "/items/cheese_brush", equipmentDetail: {} } }
+  };
+  const legacyRes = liveCtx.computeRoomClearChance(bareState, legacyPreTalismanInit, milkRoom100, {});
+  assert.ok(Math.abs(legacyRes.skillingPreview.successChance - 0.8) < 1e-12);
+  const explicitFalseRes = liveCtx.computeRoomClearChance(bareState, { testRules: false }, milkRoom100, {});
+  assert.ok(Math.abs(explicitFalseRes.skillingPreview.successChance - 0.8) < 1e-12);
 
   // Test server -> 0.7 base rate
   const { ctx: testCtx } = await createCalcFixture({ hostname: "test.milkywayidle.com" });
@@ -459,4 +481,114 @@ test("生活与强化房测试服口径：70% 基础成功率、挑战成功率�
   combatMut.characterTalismanMap[103].modifiers[0].grade = 3;
   const cProfB = testCtx.extractCombatProfile(combatMut, testInit, "/monsters/shadow_archer", {});
   assert.notEqual(cProfA.profileHash, cProfB.profileHash);
+});
+
+test("正式服 ActionExperience 独立乘区、快照保留符石与综合抗性传播", async () => {
+  const { ctx } = await createCalcFixture({ hostname: "www.milkywayidle.com" });
+
+  // 1. P0-8: buildSkillingEquipmentBuffsFromTotals emits /buff_types/action_experience (ratioBoost)
+  // separately from /buff_types/wisdom (flatBoost), and XP multiplier is (1 + Wisdom) * (1 + ActionExperience) * (1 + Epiphany).
+  const eqBuffs = ctx.buildSkillingEquipmentBuffsFromTotals("milking", {
+    wisdom: 0.1,
+    skillingExperience: 0.05,
+    milkingExperience: 0.2
+  });
+  const wisdomBuff = eqBuffs.find((b) => b.typeHrid === "/buff_types/wisdom");
+  const actionExpBuff = eqBuffs.find((b) => b.typeHrid === "/buff_types/action_experience");
+  assert.ok(wisdomBuff && Math.abs(wisdomBuff.flatBoost - 0.15) < 1e-12);
+  assert.ok(actionExpBuff && Math.abs(actionExpBuff.ratioBoost - 0.2) < 1e-12);
+
+  const xpState = {
+    skillingActionTypeBuffsDict: {
+      "/action_types/milking": [
+        { typeHrid: "/buff_types/wisdom", flatBoost: 0.55 },
+        { typeHrid: "/buff_types/action_experience", ratioBoost: 0.35 }
+      ]
+    },
+    equipmentActionTypeBuffsDict: {
+      "/action_types/milking": [
+        { typeHrid: "/buff_types/wisdom", flatBoost: 0.25 },
+        { typeHrid: "/buff_types/action_experience", ratioBoost: 0.25 }
+      ]
+    },
+    consumableActionTypeBuffsDict: {
+      "/action_types/milking": [{ typeHrid: "/buff_types/wisdom", flatBoost: 0.1 }]
+    }
+  };
+  // Global = total - equipment - consumable => wisdom=0.20, actionExperience=0.10
+  // Room loadout buffs => wisdom=0.15, actionExperience=0.20
+  // Crate => wisdom=0.10, Labyrinth upgrade => wisdom=0.05, Epiphany => 0.04
+  // Total Wisdom = 0.50, Total ActionExperience = 0.30, Epiphany = 0.04
+  const roomLoadoutMetrics = ctx.getSkillingBuffMetrics("milking", eqBuffs);
+  const crateMetrics = ctx.getSkillingBuffMetrics("milking", [{ typeHrid: "/buff_types/wisdom", flatBoost: 0.1 }]);
+  const detail = ctx.computeSkillingExperienceBonusForRoom(
+    xpState,
+    "milking",
+    "/action_types/milking",
+    roomLoadoutMetrics,
+    crateMetrics,
+    false,
+    0.05,
+    0.04
+  );
+  const expectedMult = 1.5 * 1.3 * 1.04;
+  assert.ok(Math.abs(detail.genericBonus - 0.5) < 1e-12);
+  assert.ok(Math.abs(detail.actionExperienceBonus - 0.3) < 1e-12);
+  assert.ok(Math.abs(detail.epiphanyBonus - 0.04) < 1e-12);
+  assert.ok(Math.abs(detail.multiplier - expectedMult) < 1e-12);
+  assert.ok(Math.abs(detail.totalBonus - (expectedMult - 1)) < 1e-12);
+
+  // 2. P1-6: createCalculationRunSnapshot preserves characterTalismanMap & talismanModifierDetailDict
+  const snap = ctx.createCalculationRunSnapshot({
+    characterTalismanMap: {
+      1: {
+        id: 1,
+        slotIndex: 1,
+        talismanTypeHrid: "/talisman_types/combat",
+        modifiers: [{ hrid: "/talisman_modifiers/echo", grade: 6 }]
+      }
+    },
+    talismanModifierDetailDict: { "/talisman_modifiers/echo": { gradeValues: [0.01, 0.015, 0.02, 0.025, 0.03, 0.04] } },
+    talismanInfo: { maxGrade: 6, maxModifierCount: 4, maxSlotCount: 3 }
+  });
+  assert.equal(snap.state.characterTalismanMap[1].modifiers[0].hrid, "/talisman_modifiers/echo");
+  assert.equal(snap.state.talismanModifierDetailDict["/talisman_modifiers/echo"].gradeValues[5], 0.04);
+  assert.equal(snap.state.talismanInfo.maxSlotCount, 3);
+
+  // 3. combat.js overallResistance propagation = ((water + nature + fire) / 3 + armor) / 2
+  const playerDetails = ctx.buildPlayerDetailsFromCombatProfile({
+    levels: { attack: 100, melee: 100, defense: 100, ranged: 100, magic: 100, stamina: 100, intelligence: 100 },
+    combatStats: {
+      ...ctx.createEmptyCombatStats(),
+      armor: 100,
+      waterResistance: 40,
+      natureResistance: 70,
+      fireResistance: 130
+    }
+  });
+  // defense=100 -> +20 each: armor=120, water=60, nature=90, fire=150 -> elemAvg=100 -> overall=(100+120)/2=110
+  assert.ok(Math.abs(playerDetails.totalOverallResistance - 110) < 1e-12);
+  assert.ok(Math.abs(playerDetails.combatStats.overallResistance - 110) < 1e-12);
+
+  const monsterDetails = ctx.buildMazeMonsterDetailsForRoom(
+    {
+      combatLevel: 100,
+      staminaLevel: 100,
+      intelligenceLevel: 100,
+      attackLevel: 100,
+      meleeLevel: 100,
+      defenseLevel: 100,
+      rangedLevel: 0,
+      magicLevel: 0,
+      totalArmor: 200,
+      totalWaterResistance: 80,
+      totalNatureResistance: 110,
+      totalFireResistance: 170,
+      combatStats: { combatStyleHrids: ["/combat_styles/smash"], damageType: "/damage_types/physical" }
+    },
+    50
+  );
+  // 50% scale: armor=100, water=40, nature=55, fire=85 -> elemAvg=60 -> overall=(60+100)/2=80
+  assert.ok(Math.abs(monsterDetails.totalOverallResistance - 80) < 1e-12);
+  assert.ok(Math.abs(monsterDetails.combatStats.overallResistance - 80) < 1e-12);
 });

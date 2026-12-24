@@ -31,6 +31,7 @@
     skillingBox: 20,
     combatBox: 20,
     refinementChest: 40,
+    purityRune: 0,
     xpPerThousand: 0
   });
 
@@ -68,7 +69,7 @@
     };
   }
 
-  // Official guide expected reward vector for one room clear (game-readable.js L15032).
+  // Official live v1.20261223.0 expected reward vector for one room clear.
   function expectedRoomRewards(roomType, floor) {
     const f = Math.max(1, Math.floor(Number(floor) || 1));
     if (roomType === ROOM_TYPE.TREASURE) {
@@ -78,16 +79,18 @@
         skillingBoxes: boxChance,
         combatBoxes: boxChance,
         refinementChests: 0,
+        purityRunes: 0,
         points: f,
         xp: 0
       };
     }
     if (roomType === ROOM_TYPE.DESCEND) {
       return {
-        tokens: 5 * f,
+        tokens: 5 * f + (f >= 6 ? (5 * (f - 5) * (f - 4)) / 2 : 0),
         skillingBoxes: f >= 4 ? (f - 3) / 2 : 0,
         combatBoxes: f >= 4 ? (f - 3) / 2 : 0,
-        refinementChests: f >= 6 ? (f - 4) / 2 : 0,
+        refinementChests: f >= 6 ? 1 + (f - 6) / 5 : 0,
+        purityRunes: f >= 8 ? Math.min(1, (f - 7) * 0.02) : 0,
         points: f,
         xp: 0
       };
@@ -100,11 +103,12 @@
         skillingBoxes: roomType === ROOM_TYPE.SKILLING ? boxChance : 0,
         combatBoxes: roomType === ROOM_TYPE.COMBAT ? boxChance : 0,
         refinementChests: 0,
+        purityRunes: 0,
         points: f,
         xp: 0
       };
     }
-    return { tokens: 0, skillingBoxes: 0, combatBoxes: 0, refinementChests: 0, points: 0, xp: 0 };
+    return { tokens: 0, skillingBoxes: 0, combatBoxes: 0, refinementChests: 0, purityRunes: 0, points: 0, xp: 0 };
   }
 
   function valueOfRewardVector(vec, pricingInput = {}) {
@@ -116,6 +120,7 @@
       (Number(vec.skillingBoxes) || 0) * (Number(w.skillingBox) || 0) +
       (Number(vec.combatBoxes) || 0) * (Number(w.combatBox) || 0) +
       (Number(vec.refinementChests) || 0) * (Number(w.refinementChest) || 0) +
+      (Number(vec.purityRunes) || 0) * (Number(w.purityRune) || 0) +
       ((Number(vec.xp) || 0) / 1000) * (Number(w.xpPerThousand) || 0)
     );
   }

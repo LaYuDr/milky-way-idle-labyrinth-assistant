@@ -1218,15 +1218,15 @@
       const skillingExperience = ctx.finiteNumber(totals.skillingExperience, 0);
       const skillExperience = ctx.finiteNumber(totals[`${skillId}Experience`], 0);
       const wisdom = ctx.finiteNumber(totals.wisdom, 0);
-      // Runtime state folds equipment skilling/skill EXP stats into generic EXP (wisdom/experience).
-      // Keep reconstruction aligned with actual in-game actionType buff buckets.
-      const genericExperience = wisdom + skillingExperience + skillExperience;
+      // Live client (calcActionExperienceMultiplier) multiplies Wisdom (flatBoost) with ActionExperience (ratioBoost).
+      const genericExperience = wisdom + skillingExperience;
 
       ctx.addFlatBuff(buffs, "/buff_types/action_speed", actionSpeed);
       ctx.addFlatBuff(buffs, "/buff_types/efficiency", efficiency);
       ctx.addFlatBuff(buffs, "/buff_types/gathering", gathering);
       ctx.addRatioBuff(buffs, `/buff_types/${skillId}_success`, success);
-      ctx.addRatioBuff(buffs, "/buff_types/wisdom", genericExperience);
+      ctx.addFlatBuff(buffs, "/buff_types/wisdom", genericExperience);
+      ctx.addRatioBuff(buffs, "/buff_types/action_experience", skillExperience);
 
       return buffs;
     };
@@ -1294,11 +1294,13 @@
         includePersonalBuffs: false
       });
       let genericBonus = 0;
+      let actionExperienceBonus = 0;
       let skillingBonus = 0;
       let skillBonus = 0;
 
       const appendExperienceBuckets = (metrics) => {
         genericBonus += ctx.finiteNumber(metrics?.genericExperienceBonus, 0);
+        actionExperienceBonus += ctx.finiteNumber(metrics?.actionExperienceBonus, 0);
         skillingBonus += ctx.finiteNumber(metrics?.skillingExperienceBonus, 0);
         skillBonus += ctx.finiteNumber(metrics?.skillExperienceBonus, 0);
       };
@@ -1319,13 +1321,16 @@
       }
 
       const genericMultiplier = Math.max(0, 1 + genericBonus);
+      const actionExperienceMultiplier = Math.max(0, 1 + actionExperienceBonus);
       const skillingMultiplier = Math.max(0, 1 + skillingBonus);
       const skillMultiplier = Math.max(0, 1 + skillBonus);
       const epiphanyMultiplier = Math.max(0, 1 + ctx.finiteNumber(epiphanyBonus, 0));
-      const multiplier = genericMultiplier * skillingMultiplier * skillMultiplier * epiphanyMultiplier;
+      const multiplier =
+        genericMultiplier * actionExperienceMultiplier * skillingMultiplier * skillMultiplier * epiphanyMultiplier;
 
       return {
         genericBonus,
+        actionExperienceBonus,
         skillingBonus,
         skillBonus,
         epiphanyBonus: ctx.finiteNumber(epiphanyBonus, 0),

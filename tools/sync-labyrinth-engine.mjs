@@ -95,12 +95,40 @@ function buildLiveInitMaps(engineMod) {
       equipmentItems[hrid] = { hrid: item.hrid || hrid, equipmentDetail: item.equipmentDetail };
     }
   }
+  const zoneMetaPath = path.join(dataDir, "zone-meta.json");
+  const zoneMeta = fs.existsSync(zoneMetaPath) ? readJson(zoneMetaPath) : null;
+  const monstersPath = path.join(dataDir, "monsters.json");
+  const allMonsters = zoneMeta?.monsters || (fs.existsSync(monstersPath) ? readJson(monstersPath) : null);
+  const labMonsters = {};
+  for (const hrid of Object.keys(engineMod.LAB_META.LAB_MONSTERS)) {
+    labMonsters[hrid] = allMonsters?.[hrid] || engineMod.LAB_META.LAB_MONSTERS[hrid];
+  }
+  const talismanInfoPath = path.join(dataDir, "talisman-info.json");
+  const talismanInfoRaw =
+    zoneMeta?.talismanInfo || (fs.existsSync(talismanInfoPath) ? readJson(talismanInfoPath) : null);
+  const talismanModPath = path.join(dataDir, "talisman-modifiers.json");
+  const talismanModifierDetailMap =
+    zoneMeta?.talismanModifierDetailMap || (fs.existsSync(talismanModPath) ? readJson(talismanModPath) : null);
+  const trigPath = path.join(dataDir, "trigger-conditions.json");
+  const triggerConditions = zoneMeta?.triggerConditions || (fs.existsSync(trigPath) ? readJson(trigPath) : null);
+
   return {
     itemDetailMap: equipmentItems,
     abilityDetailMap: readJson(path.join(dataDir, "abilities.json")),
-    combatMonsterDetailMap: engineMod.LAB_META.LAB_MONSTERS,
+    combatMonsterDetailMap: labMonsters,
     enhancementLevelTotalBonusMultiplierTable: readJson(path.join(dataDir, "enhancement.json")),
-    abilitySlotsLevelRequirementList: readJson(path.join(dataDir, "slots.json"))
+    abilitySlotsLevelRequirementList: readJson(path.join(dataDir, "slots.json")),
+    ...(talismanInfoRaw
+      ? {
+          talismanInfo: {
+            maxGrade: Number(talismanInfoRaw.maxGrade || 6),
+            maxModifierCount: Number(talismanInfoRaw.maxModifierCount || 4),
+            maxSlotCount: Number(talismanInfoRaw.maxSlotCount || 3)
+          }
+        }
+      : {}),
+    ...(talismanModifierDetailMap ? { talismanModifierDetailMap } : {}),
+    ...(triggerConditions ? { triggerConditions } : {})
   };
 }
 
@@ -326,11 +354,23 @@ async function main() {
     }
   }
 
-  const workerPath = fs.existsSync(LOCAL_WORKER) ? LOCAL_WORKER : PLANNER_WORKER;
+  const isCompleteWorker = (filePath) => {
+    if (!fs.existsSync(filePath)) return false;
+    const src = fs.readFileSync(filePath, "utf8");
+    return src.includes("LAB_OPT_TEST_STATS") && src.includes("talismanModifierDetailMap");
+  };
+  const workerPath = isCompleteWorker(PLANNER_WORKER)
+    ? PLANNER_WORKER
+    : fs.existsSync(LOCAL_WORKER)
+      ? LOCAL_WORKER
+      : PLANNER_WORKER;
   if (!fs.existsSync(workerPath)) {
     throw new Error(`找不到统一战斗 Worker：${workerPath}`);
   }
   const workerSource = fs.readFileSync(workerPath, "utf8");
+  if (workerPath === PLANNER_WORKER) {
+    fs.writeFileSync(LOCAL_WORKER, workerSource);
+  }
   const dataObj = buildCompactData(engineMod, testServerMod);
   const dataJson = JSON.stringify(dataObj);
 
@@ -474,7 +514,7 @@ async function main() {
   );
   verifyAgainstNativeEngine(engineMod, testPlannerEngine, extraTestCases, extraResults, "test-server-talisman");
 
-  // Cross-verify live-server compatibility (when game page supplies pre-update live initClientData)
+  // Cross-verify live-server data (规划助手/data/ now runs live v1.20261223.0 with testRules === true)
   const liveMaps = buildLiveInitMaps(engineMod);
   const liveWorkerResults = await runWorkerCases(
     workerSource,
@@ -483,14 +523,14 @@ async function main() {
     dataObj.originalMaps,
     fixture.cases
   );
-  if (liveWorkerResults[0]?.ready?.capabilities?.testRules !== false) {
-    throw new Error("正式服兼容初始化误激活了 testRules");
+  if (liveWorkerResults[0]?.ready?.capabilities?.testRules !== true) {
+    throw new Error("正式服静态数据初始化未激活 testRules");
   }
   const livePlannerEngine = engineMod.createLabyrinthEngine({
     dataDir: path.join(PLANNER_ROOT, "data"),
     forceBackend: "native"
   });
-  verifyAgainstNativeEngine(engineMod, livePlannerEngine, fixture.cases, liveWorkerResults, "live-compat");
+  verifyAgainstNativeEngine(engineMod, livePlannerEngine, fixture.cases, liveWorkerResults, "live-v1");
 
   for (let i = 0; i < fixture.cases.length; i++) {
     const wRes = testWorkerResults[i].run;
@@ -510,14 +550,16 @@ async function main() {
 
   const prettierBin = path.join(ROOT, "node_modules/.bin/prettier");
   if (fs.existsSync(prettierBin)) {
-    execFileSync(prettierBin, ["--write", workerPath, target, fixturePath], { cwd: ROOT, stdio: "ignore" });
+    const prettierTargets = [target, fixturePath];
+    if (fs.existsSync(LOCAL_WORKER)) prettierTargets.unshift(LOCAL_WORKER);
+    execFileSync(prettierBin, ["--write", ...prettierTargets], { cwd: ROOT, stdio: "ignore" });
   }
 
   console.log(
     `Synced unified test-server labyrinth engine! wasm=${wasmHash.slice(0, 12)} (b64=${wasmGzB64.length}) worker=${workerHash.slice(0, 12)} (b64=${workerGzB64.length}) data=${dataHash.slice(0, 12)} (b64=${dataGzB64.length}) totalB64=${wasmGzB64.length + workerGzB64.length + dataGzB64.length}`
   );
   console.log(
-    `All ${fixture.cases.length}/${fixture.cases.length} reference cases verified 0-diff in BOTH test-server (incl. belt/talisman/shield_bash) & live-compat modes!`
+    `All ${fixture.cases.length}/${fixture.cases.length} reference cases verified 0-diff in BOTH test-server (incl. belt/talisman/shield_bash) & live-v1 modes!`
   );
 }
 

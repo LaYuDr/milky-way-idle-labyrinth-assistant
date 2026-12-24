@@ -236,7 +236,7 @@
         actionSpeedBonus,
         progressPerSuccess
       } = profile;
-      const baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.8);
+      const baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.7);
       let prevP = NaN;
       let prevUnits = -1;
       let prevAttempts = -1;
@@ -441,7 +441,7 @@
         experienceBonus = profile.experienceBonus;
         doubleChance = profile.doubleChance;
         effectiveSkillLevel = profile.effectiveSkillLevel;
-        baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.8);
+        baseSuccessRate = ctx.finiteNumber(profile.baseSuccessRate, 0.7);
         experienceMultiplier = profile.experienceMultiplier;
       } else {
         skillId = ctx.skillHridToSkillId(room.skillHrid);
@@ -506,7 +506,7 @@
         baseSuccessRate =
           typeof ctx.getLabyrinthSkillingBaseSuccessRate === "function"
             ? ctx.getLabyrinthSkillingBaseSuccessRate(initClientData, state)
-            : 0.8;
+            : 0.7;
         experienceMultiplier = Math.max(0, ctx.finiteNumber(experienceBonusDetail?.multiplier, 1));
       }
 
@@ -850,6 +850,7 @@
             : "",
           `exp+${(experienceBonus * 100).toFixed(1)}%`,
           `exp(wisdom)=${(ctx.finiteNumber(experienceBonusDetail?.genericBonus, 0) * 100).toFixed(1)}%`,
+          `exp(action)=${(ctx.finiteNumber(experienceBonusDetail?.actionExperienceBonus, 0) * 100).toFixed(1)}%`,
           `exp(skilling)=${(ctx.finiteNumber(experienceBonusDetail?.skillingBonus, 0) * 100).toFixed(1)}%`,
           `exp(skill)=${(ctx.finiteNumber(experienceBonusDetail?.skillBonus, 0) * 100).toFixed(1)}%`,
           labyrinthExperienceBonus > 0 ? `labExp+${(labyrinthExperienceBonus * 100).toFixed(1)}%` : "",

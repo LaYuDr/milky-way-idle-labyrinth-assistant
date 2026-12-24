@@ -147,7 +147,7 @@
       const baseSuccessRate =
         typeof ctx.getLabyrinthSkillingBaseSuccessRate === "function"
           ? ctx.getLabyrinthSkillingBaseSuccessRate(initClientData, state)
-          : 0.8;
+          : 0.7;
 
       const baseTiming =
         typeof ctx.computeSkillingRoomTiming === "function"
