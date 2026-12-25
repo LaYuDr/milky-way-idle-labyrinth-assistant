@@ -1,7 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { LABYRINTH_SKILLING_ROOM_TYPE } = require("../src/core/config.js");
-const { buildSkillingRoomBridgePayload, openRoomInOptimizer } = require("../src/features/external-bridge.js");
+const {
+  buildSkillingRoomBridgePayload,
+  createPlannerHostNetwork,
+  createPlannerSidebarController,
+  openRoomInOptimizer
+} = require("../src/features/external-bridge.js");
 const { createRoomPreviewTooltip } = require("../src/ui/tooltip.js");
 const { createAutomationView } = require("../src/ui/automation-view.js");
 
@@ -362,4 +367,99 @@ test("right-clicking a skilling row in automation table opens planner at that ro
   // effectiveLevel (101) + skipThreshold (95) - 1 = 195
   assert.equal(opened[0].roomLevel, 195);
   view.destroy();
+});
+
+test("hostNetwork resolves stale origin immediately on click and sidebar pre-warms even when another plugin owns sidebar", async () => {
+  let probeCalls = 0;
+  let resolveSecondProbe;
+  const fakeWin = {
+    Image: class FakeImage {
+      set src(_v) {
+        probeCalls += 1;
+        if (probeCalls === 1) {
+          queueMicrotask(() => this.onerror?.());
+        } else {
+          resolveSecondProbe = () => {
+            this.naturalWidth = 16;
+            this.onload?.();
+          };
+        }
+      }
+      removeAttribute() {}
+    },
+    setTimeout: () => 1,
+    clearTimeout() {}
+  };
+
+  const net = createPlannerHostNetwork(fakeWin, {
+    primary: "https://layu.love",
+    backup: "https://layu.shapez.ltd"
+  });
+  assert.equal(await net.resolve(), "https://layu.shapez.ltd");
+  assert.equal(probeCalls, 1);
+
+  // Expire cache and call with allowStale: true -> must return backup immediately without waiting for slow probe
+  net.invalidate();
+  const fastOrigin = await net.resolve({ allowStale: true });
+  assert.equal(fastOrigin, "https://layu.shapez.ltd");
+  assert.equal(probeCalls, 2, "must trigger background refresh");
+  resolveSecondProbe();
+  await new Promise((r) => {
+    setTimeout(r, 5);
+  });
+  assert.equal(net.current(), "https://layu.love");
+
+  // Sidebar controller must still warm hostNetwork even if another plugin already claimed SIDEBAR_CLIP_FALLBACK_ATTR
+  let warmed = 0;
+  const rootEl = createMockElement("html");
+  rootEl.setAttribute("data-layu-planner-clip-fallback", "");
+  rootEl.setAttribute("data-layu-planner-sidebar-owner", "");
+  const doc = { documentElement: rootEl, addEventListener() {}, removeEventListener() {} };
+  const ctrlWin = {
+    location: { protocol: "https:", hostname: "www.milkywayidlecn.com" },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  ctrlWin.top = ctrlWin;
+  ctrlWin.self = ctrlWin;
+  const ctrl = createPlannerSidebarController({
+    hostNetwork: {
+      watch: () => () => {},
+      resolve: () => {
+        warmed += 1;
+        return Promise.resolve("https://layu.shapez.ltd");
+      },
+      invalidate() {},
+      current: () => "https://layu.shapez.ltd",
+      isFresh: () => true
+    },
+    doc,
+    win: ctrlWin
+  });
+  ctrl.start();
+  assert.equal(warmed, 1, "sidebar start must warm hostNetwork even when another plugin owns sidebar");
+  ctrl.destroy();
+});
+
+test("openRoomInOptimizer appends roomType query hint on target URL", async () => {
+  const state = makeCookingState();
+  const { win, openedTab } = createFakeWindowForHandoff();
+  const ok = openRoomInOptimizer(
+    {
+      state,
+      initClientData: {},
+      room: { roomType: LABYRINTH_SKILLING_ROOM_TYPE, skillHrid: "/skills/cooking", recommendedLevel: 173 }
+    },
+    {
+      hostNetwork: { resolve: () => Promise.resolve("https://layu.shapez.ltd") },
+      win
+    }
+  );
+  assert.equal(ok, true);
+  await new Promise((r) => {
+    setTimeout(r, 10);
+  });
+  const parsed = new URL(openedTab.href);
+  assert.equal(parsed.searchParams.get("roomType"), "skilling");
+  assert.equal(parsed.hash, "#labyrinth");
 });

@@ -110,6 +110,7 @@ export function createPlannerHostNetwork(
   const requested = String(preferred || primary).replace(/\/+$/, "");
   const custom = requested !== primary && requested !== backup;
   let selected = custom ? requested : primary;
+  let hasResolved = custom;
   let expiresAt = 0;
   let pending = null;
   const listeners = new Set();
@@ -151,12 +152,12 @@ export function createPlannerHostNetwork(
     });
   }
 
-  function resolve() {
-    if (custom || Date.now() < expiresAt) return Promise.resolve(selected);
+  function startProbe() {
     if (pending) return pending;
     pending = probePrimary().then((ok) => {
       selected = ok ? primary : backup;
-      expiresAt = Date.now() + (ok ? 60000 : 15000);
+      hasResolved = true;
+      expiresAt = Date.now() + (ok ? 180000 : 120000);
       pending = null;
       for (const listener of listeners) {
         try {
@@ -168,6 +169,15 @@ export function createPlannerHostNetwork(
       return selected;
     });
     return pending;
+  }
+
+  function resolve({ allowStale = false } = {}) {
+    if (custom || Date.now() < expiresAt) return Promise.resolve(selected);
+    if (allowStale && hasResolved) {
+      void startProbe();
+      return Promise.resolve(selected);
+    }
+    return startProbe();
   }
 
   return Object.freeze({
@@ -861,7 +871,12 @@ export function copyTextSync(text, { doc = globalThis.document, win = globalThis
   return copied;
 }
 
-export function openPlannerTab(route, kind, readPayload, { hostNetwork, win = globalThis.window || globalThis } = {}) {
+export function openPlannerTab(
+  route,
+  kind,
+  readPayload,
+  { hostNetwork, roomType = "", win = globalThis.window || globalThis } = {}
+) {
   if (!win || typeof win.open !== "function") return false;
   const id =
     typeof win.crypto?.randomUUID === "function"
@@ -883,6 +898,16 @@ export function openPlannerTab(route, kind, readPayload, { hostNetwork, win = gl
   function stop() {
     win.clearInterval?.(timer);
     win.removeEventListener?.("message", onReady);
+  }
+
+  function sendOffer() {
+    if (tab.closed || Date.now() > deadline) return stop();
+    if (!target) return;
+    try {
+      tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
+    } catch {
+      stop();
+    }
   }
 
   async function onReady(event) {
@@ -907,27 +932,22 @@ export function openPlannerTab(route, kind, readPayload, { hostNetwork, win = gl
   }
 
   const deadline = Date.now() + 60000;
-  const timer = win.setInterval(() => {
-    if (tab.closed || Date.now() > deadline) return stop();
-    if (target) {
-      try {
-        tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
-      } catch {
-        stop();
-      }
-    }
-  }, 300);
+  const timer = win.setInterval(sendOffer, 120);
 
   win.addEventListener?.("message", onReady);
-  const resolveOrigin = hostNetwork ? hostNetwork.resolve() : Promise.resolve(PLANNER_PRIMARY_ORIGIN);
+  const resolveOrigin = hostNetwork
+    ? hostNetwork.resolve({ allowStale: true })
+    : Promise.resolve(PLANNER_PRIMARY_ORIGIN);
   resolveOrigin
     .then((origin) => {
       if (tab.closed) return stop();
       target = new URL(origin);
       target.hash = route;
       if (kind === "bundle") target.searchParams.set("mwi_entry", route);
+      if (roomType === "combat" || roomType === "skilling") target.searchParams.set("roomType", roomType);
       target.searchParams.set("handoff", id);
       tab.location.replace(target.href);
+      sendOffer();
     })
     .catch(() => stop());
   return true;
@@ -947,7 +967,11 @@ export function openRoomInOptimizer(roomSpec, deps = {}) {
 
   if (!roomSpec || typeof roomSpec !== "object") return false;
   if (roomSpec.source === SIMULATOR_BRIDGE_SOURCE && (roomSpec.importSet || roomSpec.roomType === "skilling")) {
-    return openPlannerTab(route, "room", () => roomSpec, { hostNetwork, win });
+    const prebuiltType =
+      roomSpec.roomType === "skilling" || (Boolean(roomSpec.skillHrid) && !roomSpec.monsterHrid)
+        ? "skilling"
+        : "combat";
+    return openPlannerTab(route, "room", () => roomSpec, { hostNetwork, roomType: prebuiltType, win });
   }
   if (roomSpec.skipped) {
     notifyError(t("skippedCannotExport"));
@@ -966,21 +990,24 @@ export function openRoomInOptimizer(roomSpec, deps = {}) {
   const opts = { hostname: win?.location?.hostname || "", storage };
 
   let payload = null;
+  let roomType = "";
   if (room.roomType === LABYRINTH_COMBAT_ROOM_TYPE && room.monsterHrid) {
     payload = buildCombatRoomBridgePayload(state, initClientData, room, maxEnh, opts);
     if (!payload?.importSet) {
       notifyError(t("simulatorExportNoLoadout"));
       return false;
     }
+    roomType = "combat";
   } else if (room.roomType === LABYRINTH_SKILLING_ROOM_TYPE && room.skillHrid) {
     payload = buildSkillingRoomBridgePayload(state, initClientData, room, maxEnh, opts);
+    roomType = "skilling";
   } else {
     notifyError(t("exportableCombatRoomNotFound"));
     return false;
   }
 
   if (!payload) return false;
-  return openPlannerTab(route, "room", () => payload, { hostNetwork, win });
+  return openPlannerTab(route, "room", () => payload, { hostNetwork, roomType, win });
 }
 
 // ---------- 配套工具设置、GreasyFork 探活与自动化场景提示 ----------
@@ -1231,6 +1258,7 @@ export function createPlannerSidebarController({
   let entries = [];
   let ownsSidebar = false;
   let ownsClickHandler = false;
+  let ownsNetListeners = false;
 
   function readLocale() {
     try {
@@ -1373,14 +1401,19 @@ export function createPlannerSidebarController({
 
     const rootEl = doc.documentElement;
     unwatchNetwork = network.watch(updateLinkOrigins);
+    // Always pre-warm hostNetwork (even when another companion plugin owns the sidebar click handler)
+    // so right-clicking a labyrinth room resolves the active origin immediately without a 2.5s stall.
+    void network.resolve();
+    if (!ownsNetListeners) {
+      ownsNetListeners = true;
+      win.addEventListener?.("online", onOnline);
+      win.addEventListener?.("focus", onFocus);
+    }
 
     if (!rootEl.hasAttribute(SIDEBAR_CLIP_FALLBACK_ATTR)) {
       rootEl.setAttribute(SIDEBAR_CLIP_FALLBACK_ATTR, "");
       if (!rootEl.hasAttribute(SIDEBAR_HANDOFF_ATTR)) rootEl.setAttribute(SIDEBAR_HANDOFF_ATTR, "");
       ownsClickHandler = true;
-      void network.resolve();
-      win.addEventListener?.("online", onOnline);
-      win.addEventListener?.("focus", onFocus);
       doc.addEventListener("click", onLinkClick, true);
       doc.addEventListener("auxclick", onLinkClick, true);
     }
@@ -1490,9 +1523,12 @@ export function createPlannerSidebarController({
     localeObserver = null;
     for (const el of entries) el.remove();
     entries = [];
-    if (ownsClickHandler) {
+    if (ownsNetListeners) {
+      ownsNetListeners = false;
       win?.removeEventListener?.("online", onOnline);
       win?.removeEventListener?.("focus", onFocus);
+    }
+    if (ownsClickHandler) {
       doc?.removeEventListener?.("click", onLinkClick, true);
       doc?.removeEventListener?.("auxclick", onLinkClick, true);
       doc?.documentElement?.removeAttribute?.(SIDEBAR_CLIP_FALLBACK_ATTR);

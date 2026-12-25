@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.13.0
+// @version      0.13.1
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -22869,6 +22869,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     const requested = String(preferred || primary).replace(/\/+$/, "");
     const custom = requested !== primary && requested !== backup;
     let selected = custom ? requested : primary;
+    let hasResolved = custom;
     let expiresAt = 0;
     let pending = null;
     const listeners = new Set();
@@ -22910,12 +22911,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       });
     }
 
-    function resolve() {
-      if (custom || Date.now() < expiresAt) return Promise.resolve(selected);
+    function startProbe() {
       if (pending) return pending;
       pending = probePrimary().then((ok) => {
         selected = ok ? primary : backup;
-        expiresAt = Date.now() + (ok ? 60000 : 15000);
+        hasResolved = true;
+        expiresAt = Date.now() + (ok ? 180000 : 120000);
         pending = null;
         for (const listener of listeners) {
           try {
@@ -22927,6 +22928,15 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         return selected;
       });
       return pending;
+    }
+
+    function resolve({ allowStale = false } = {}) {
+      if (custom || Date.now() < expiresAt) return Promise.resolve(selected);
+      if (allowStale && hasResolved) {
+        void startProbe();
+        return Promise.resolve(selected);
+      }
+      return startProbe();
     }
 
     return Object.freeze({
@@ -23620,7 +23630,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     return copied;
   }
 
-  function openPlannerTab(route, kind, readPayload, { hostNetwork, win = globalThis.window || globalThis } = {}) {
+  function openPlannerTab(
+    route,
+    kind,
+    readPayload,
+    { hostNetwork, roomType = "", win = globalThis.window || globalThis } = {}
+  ) {
     if (!win || typeof win.open !== "function") return false;
     const id =
       typeof win.crypto?.randomUUID === "function"
@@ -23642,6 +23657,16 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     function stop() {
       win.clearInterval?.(timer);
       win.removeEventListener?.("message", onReady);
+    }
+
+    function sendOffer() {
+      if (tab.closed || Date.now() > deadline) return stop();
+      if (!target) return;
+      try {
+        tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
+      } catch {
+        stop();
+      }
     }
 
     async function onReady(event) {
@@ -23666,27 +23691,22 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
 
     const deadline = Date.now() + 60000;
-    const timer = win.setInterval(() => {
-      if (tab.closed || Date.now() > deadline) return stop();
-      if (target) {
-        try {
-          tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
-        } catch {
-          stop();
-        }
-      }
-    }, 300);
+    const timer = win.setInterval(sendOffer, 120);
 
     win.addEventListener?.("message", onReady);
-    const resolveOrigin = hostNetwork ? hostNetwork.resolve() : Promise.resolve(PLANNER_PRIMARY_ORIGIN);
+    const resolveOrigin = hostNetwork
+      ? hostNetwork.resolve({ allowStale: true })
+      : Promise.resolve(PLANNER_PRIMARY_ORIGIN);
     resolveOrigin
       .then((origin) => {
         if (tab.closed) return stop();
         target = new URL(origin);
         target.hash = route;
         if (kind === "bundle") target.searchParams.set("mwi_entry", route);
+        if (roomType === "combat" || roomType === "skilling") target.searchParams.set("roomType", roomType);
         target.searchParams.set("handoff", id);
         tab.location.replace(target.href);
+        sendOffer();
       })
       .catch(() => stop());
     return true;
@@ -23706,7 +23726,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
     if (!roomSpec || typeof roomSpec !== "object") return false;
     if (roomSpec.source === SIMULATOR_BRIDGE_SOURCE && (roomSpec.importSet || roomSpec.roomType === "skilling")) {
-      return openPlannerTab(route, "room", () => roomSpec, { hostNetwork, win });
+      const prebuiltType =
+        roomSpec.roomType === "skilling" || (Boolean(roomSpec.skillHrid) && !roomSpec.monsterHrid)
+          ? "skilling"
+          : "combat";
+      return openPlannerTab(route, "room", () => roomSpec, { hostNetwork, roomType: prebuiltType, win });
     }
     if (roomSpec.skipped) {
       notifyError(t("skippedCannotExport"));
@@ -23725,21 +23749,24 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     const opts = { hostname: win?.location?.hostname || "", storage };
 
     let payload = null;
+    let roomType = "";
     if (room.roomType === LABYRINTH_COMBAT_ROOM_TYPE && room.monsterHrid) {
       payload = buildCombatRoomBridgePayload(state, initClientData, room, maxEnh, opts);
       if (!payload?.importSet) {
         notifyError(t("simulatorExportNoLoadout"));
         return false;
       }
+      roomType = "combat";
     } else if (room.roomType === LABYRINTH_SKILLING_ROOM_TYPE && room.skillHrid) {
       payload = buildSkillingRoomBridgePayload(state, initClientData, room, maxEnh, opts);
+      roomType = "skilling";
     } else {
       notifyError(t("exportableCombatRoomNotFound"));
       return false;
     }
 
     if (!payload) return false;
-    return openPlannerTab(route, "room", () => payload, { hostNetwork, win });
+    return openPlannerTab(route, "room", () => payload, { hostNetwork, roomType, win });
   }
 
   // ---------- 配套工具设置、GreasyFork 探活与自动化场景提示 ----------
@@ -23990,6 +24017,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     let entries = [];
     let ownsSidebar = false;
     let ownsClickHandler = false;
+    let ownsNetListeners = false;
 
     function readLocale() {
       try {
@@ -24132,14 +24160,19 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
       const rootEl = doc.documentElement;
       unwatchNetwork = network.watch(updateLinkOrigins);
+      // Always pre-warm hostNetwork (even when another companion plugin owns the sidebar click handler)
+      // so right-clicking a labyrinth room resolves the active origin immediately without a 2.5s stall.
+      void network.resolve();
+      if (!ownsNetListeners) {
+        ownsNetListeners = true;
+        win.addEventListener?.("online", onOnline);
+        win.addEventListener?.("focus", onFocus);
+      }
 
       if (!rootEl.hasAttribute(SIDEBAR_CLIP_FALLBACK_ATTR)) {
         rootEl.setAttribute(SIDEBAR_CLIP_FALLBACK_ATTR, "");
         if (!rootEl.hasAttribute(SIDEBAR_HANDOFF_ATTR)) rootEl.setAttribute(SIDEBAR_HANDOFF_ATTR, "");
         ownsClickHandler = true;
-        void network.resolve();
-        win.addEventListener?.("online", onOnline);
-        win.addEventListener?.("focus", onFocus);
         doc.addEventListener("click", onLinkClick, true);
         doc.addEventListener("auxclick", onLinkClick, true);
       }
@@ -24249,9 +24282,12 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
       localeObserver = null;
       for (const el of entries) el.remove();
       entries = [];
-      if (ownsClickHandler) {
+      if (ownsNetListeners) {
+        ownsNetListeners = false;
         win?.removeEventListener?.("online", onOnline);
         win?.removeEventListener?.("focus", onFocus);
+      }
+      if (ownsClickHandler) {
         doc?.removeEventListener?.("click", onLinkClick, true);
         doc?.removeEventListener?.("auxclick", onLinkClick, true);
         doc?.documentElement?.removeAttribute?.(SIDEBAR_CLIP_FALLBACK_ATTR);
@@ -38583,7 +38619,7 @@ table[class*="LabyrinthPanel_automationTable"] :is(thead th,tbody td):nth-child(
     }
 
     const publicHandle = Object.freeze({
-      version: "0.13.0",
+      version: "0.13.1",
       status: "ready",
       plan: plan,
       refresh: () => refreshAll(null),
