@@ -1,6 +1,8 @@
 (function (root, factory) {
   const api = factory(
-    typeof module === "object" && module.exports ? require("../../../src/core.js") : root.MwiLabyrinthCore
+    typeof module === "object" && module.exports
+      ? require("../../../src/planner/path-solver.js")
+      : root.MwiLabyrinthCore
   );
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.MwiRouteLab = api;

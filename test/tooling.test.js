@@ -9,8 +9,17 @@ const root = path.resolve(__dirname, "..");
 async function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mwi-labyrinth-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const name of ["src", "tools", "package.json", "package-lock.json", "release.config.json", "CHANGELOG.md"])
+  for (const name of [
+    "src",
+    "tools",
+    "package.json",
+    "package-lock.json",
+    "release.config.json",
+    "CHANGELOG.md",
+    ".gitignore"
+  ])
     fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true });
+  fs.symlinkSync(path.join(root, "node_modules"), path.join(dir, "node_modules"), "dir");
   // 测试版本和历史独立于实际发布进度。
   for (const name of ["package.json", "package-lock.json"]) {
     change(dir, name, (text) => {
@@ -34,7 +43,7 @@ async function fixture(t) {
     })
   );
   const { build } = await import("../tools/build.mjs");
-  build(dir);
+  await build(dir);
   return dir;
 }
 function change(dir, file, callback) {
@@ -49,38 +58,46 @@ function git(dir, ...args) {
 function snapshot(dir) {
   return fs
     .readdirSync(dir, { recursive: true })
-    .filter((f) => fs.statSync(path.join(dir, f)).isFile())
+    .filter((f) => {
+      const rel = String(f);
+      if (rel === "node_modules" || rel.startsWith(`node_modules${path.sep}`)) return false;
+      return fs.lstatSync(path.join(dir, rel)).isFile();
+    })
     .sort()
     .map((f) => [f, fs.readFileSync(path.join(dir, f)).toString("base64")]);
 }
 test("运行时重复加载不创建第二实例，销毁后可重启", async () => {
   const { outputs } = await import("../tools/build.mjs");
-  const code = outputs()["runtime.js"];
-  const context = vm.createContext({});
+  const code = (await outputs())["runtime.js"];
+  const context = vm.createContext({ document: null });
   vm.runInContext(code, context);
   const first = context.__mwiLabyrinthAssistant;
+  assert.ok(first);
   vm.runInContext(code, context);
   assert.equal(context.__mwiLabyrinthAssistant, first);
   first.destroy();
   assert.equal(context.__mwiLabyrinthAssistant, undefined);
   vm.runInContext(code, context);
   first.destroy();
-  assert.ok(context.__mwiLabyrinthAssistant);
-  assert.notEqual(context.__mwiLabyrinthAssistant, first);
+  const second = context.__mwiLabyrinthAssistant;
+  assert.ok(second);
+  assert.notEqual(second, first);
+  second.destroy();
 });
 test("确定性构建、不归档，正式脚本不含本机权限或旧身份", async (t) => {
   const dir = await fixture(t);
   const { build } = await import("../tools/build.mjs");
-  const a = build(dir);
-  assert.deepEqual(build(dir), a);
+  const a = await build(dir);
+  assert.deepEqual(await build(dir), a);
   const bundle = a["milky-way-idle-labyrinth-assistant.user.js"];
-  // The shared link reader may open the invite history database by its exact name.
-  const identities = bundle.replace('const dbName = "mwi-guild-invite-tracker";', "");
+  // validateCompanionUrl 需识别本机环回主机名，其余位置不得出现本地开发地址或旧项目身份。
+  const identities = bundle.replace('return h === "localhost" || h === "[::1]" || h === "127.0.0.1";', "");
   assert.doesNotMatch(identities, /127\.0\.0\.1|586873|mwi-guild-|__mwiGuildAssistant/);
   assert.match(bundle, /@sandbox +raw/);
   assert.match(bundle, /@author +dakonglong, 柆雨/);
   assert.match(bundle, /Copyright \(c\) 2026 wow121/);
-  assert.match(bundle, /Rust dependency: serde 1\.0\.229/);
+  assert.match(bundle, /Embedded WASM runtime Rust dependencies/);
+  assert.match(bundle, /serde 1\.0\.229/);
   assert.doesNotMatch(bundle, /GM_xmlhttpRequest|@connect\s|@antifeature\s+tracking|LAYU_USAGE_START|rainapp/);
   assert.doesNotMatch(a["runtime.js"], /LAYU_USAGE_START|USAGE_BOOTSTRAP/);
   assert.doesNotMatch(a["milky-way-idle-labyrinth-dev-loader.user.js"], /rainapp|LAYU_USAGE_START/);
@@ -88,32 +105,56 @@ test("确定性构建、不归档，正式脚本不含本机权限或旧身份",
   new vm.Script(bundle);
   new vm.Script(a["milky-way-idle-labyrinth-dev-loader.user.js"]);
 });
-test("仓库检查识别旧产物、缺失模块和锁文件错误", async (t) => {
+test("仓库检查识别旧产物、孤儿源码、锁文件错误、Greasy Fork 2 MiB 硬上限与压缩代码门禁", async (t) => {
   const dir = await fixture(t);
-  const { verify } = await import("../tools/verify-repository.mjs");
-  verify(dir);
+  const { verify, GREASYFORK_MAX_CODE_LENGTH } = await import("../tools/verify-repository.mjs");
+  const { build } = await import("../tools/build.mjs");
+  await verify(dir);
+
+  // 1. 产物过期检查
   const artifact = "dist/runtime.js";
   change(dir, artifact, (s) => s + "\n// stale");
-  assert.throws(() => verify(dir), /产物过期/);
-  const { build } = await import("../tools/build.mjs");
-  build(dir);
+  await assert.rejects(() => verify(dir), /产物过期/);
+  await build(dir);
+
+  // 2. 孤儿源码检查
   fs.writeFileSync(path.join(dir, "src/missing.js"), "// missing");
-  assert.throws(() => verify(dir), /源码未全部/);
+  await assert.rejects(() => verify(dir), /孤儿源码/);
   fs.unlinkSync(path.join(dir, "src/missing.js"));
+
+  // 3. Greasy Fork code_appears_minified 门禁（单行 > 5000 字符且含 function）
+  const noticesPath = path.join(dir, "src/vendor/notices.js");
+  const originalNotices = fs.readFileSync(noticesPath, "utf8");
+  fs.writeFileSync(noticesPath, `${originalNotices}\n// function ${"a".repeat(5050)}\n`);
+  await build(dir);
+  await assert.rejects(() => verify(dir), /Greasy Fork 压缩代码拦截/);
+  fs.writeFileSync(noticesPath, originalNotices);
+
+  // 4. Greasy Fork 2 MiB 硬上限门禁
+  const paddingLine = `// ${"x".repeat(1000)}\n`;
+  const linesNeeded = Math.ceil((GREASYFORK_MAX_CODE_LENGTH + 4096) / paddingLine.length);
+  fs.writeFileSync(noticesPath, `${originalNotices}\n${paddingLine.repeat(linesNeeded)}`);
+  await build(dir);
+  await assert.rejects(() => verify(dir), /Greasy Fork 2 MiB/);
+  fs.writeFileSync(noticesPath, originalNotices);
+  await build(dir);
+  await verify(dir);
+
+  // 5. 锁文件版本不一致检查
   change(dir, "package-lock.json", (s) => s.replace('"version": "0.1.0"', '"version": "9.0.0"'));
-  assert.throws(() => verify(dir), /锁文件/);
+  await assert.rejects(() => verify(dir), /锁文件/);
 });
 test("历史归档校验哈希且拒绝覆盖", async (t) => {
   const dir = await fixture(t);
   const { archive } = await import("../tools/release-current-version.mjs");
   const { verify } = await import("../tools/verify-repository.mjs");
   archive(dir);
-  verify(dir);
+  await verify(dir);
   const before = snapshot(path.join(dir, "releases"));
   assert.throws(() => archive(dir), /不能覆盖/);
   assert.deepEqual(snapshot(path.join(dir, "releases")), before);
   change(dir, "releases/v0.1/迷宫助手-v0.1.0.user.js", (s) => s + "broken");
-  assert.throws(() => verify(dir), /历史归档损坏/);
+  await assert.rejects(() => verify(dir), /历史归档损坏/);
 });
 test("渠道未配置或误用旧项目时拒绝发布", async (t) => {
   const dir = await fixture(t);
@@ -147,7 +188,8 @@ test("白名单拒绝草稿、参考插件和历史修改", async () => {
   ])
     assert.equal(allowed(file), false, file);
   for (const file of [
-    "src/userscript.js",
+    "src/main.js",
+    "src/package.json",
     "tools/build.mjs",
     "docs/RELEASING.md",
     "test/calculator.test.js",
@@ -169,6 +211,7 @@ test("发布预演只读；分支、暂存和未知文件会阻止发布", async
     })
   );
   git(dir, "init", "-b", "main");
+  fs.appendFileSync(path.join(dir, ".git/info/exclude"), "node_modules\n");
   git(dir, "config", "user.name", "Fixture");
   git(dir, "config", "user.email", "fixture@example.invalid");
   git(
@@ -182,12 +225,13 @@ test("发布预演只读；分支、暂存和未知文件会阻止发布", async
     "package.json",
     "package-lock.json",
     "release.config.json",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    ".gitignore"
   );
   git(dir, "commit", "-m", "fixture baseline");
   git(dir, "remote", "add", "origin", "https://github.com/test/labyrinth.git");
   git(dir, "update-ref", "refs/remotes/origin/main", "HEAD");
-  change(dir, "src/userscript.js", (s) => s + "\n// fixture change\n");
+  change(dir, "src/main.js", (s) => s + "\n// fixture change\n");
   const before = snapshot(dir);
   const result = spawnSync(process.execPath, ["tools/release-current-version.mjs", "--dry-run"], {
     cwd: dir,
@@ -200,7 +244,7 @@ test("发布预演只读；分支、暂存和未知文件会阻止发布", async
   fs.writeFileSync(path.join(dir, "private.txt"), "draft");
   assert.throws(() => preflight(dir), /发布范围外/);
   fs.unlinkSync(path.join(dir, "private.txt"));
-  git(dir, "add", "--", "src/userscript.js");
+  git(dir, "add", "--", "src/main.js");
   assert.throws(() => preflight(dir), /暂存区/);
   git(dir, "reset");
   git(dir, "checkout", "-b", "feature");
@@ -228,20 +272,22 @@ test("开发服务仅提供允许文件，构建失败返回 503", async (t) => 
   assert.match(await response.text(), /^\/\/ MWI_LABYRINTH_RUNTIME/);
   assert.equal((await fetch(base + "/package.json")).status, 404);
   assert.equal((await fetch(base + "/runtime.js", { method: "POST" })).status, 405);
-  // Simulate a source-list upgrade while this exact server remains running.
-  fs.writeFileSync(path.join(dir, "src/hot-added.js"), "globalThis.__mwiLabyrinthHotAdded = true;\n");
-  change(dir, "tools/runtime-sources.mjs", (s) =>
-    s.replace('"src/userscript.js"', '"src/hot-added.js", "src/userscript.js"')
+  // Simulate adding a new ESM module & builder update while this exact server remains running.
+  fs.writeFileSync(
+    path.join(dir, "src/hot-added.js"),
+    "export function markHotAdded() { globalThis.__mwiLabyrinthHotAdded = true; }\n"
   );
+  change(dir, "src/main.js", (s) => `import { markHotAdded } from "./hot-added.js";\nmarkHotAdded();\n${s}`);
   const upgraded = await (await fetch(base + "/runtime.js")).text();
   assert.match(upgraded, /__mwiLabyrinthHotAdded = true/);
-  assert.match(upgraded, /SOURCE: src\/calculator\/lifecycle\.js/);
-  assert.ok(upgraded.indexOf("SOURCE: src/calculator/lifecycle.js") < upgraded.indexOf("SOURCE: src/userscript.js"));
   change(dir, "tools/build.mjs", (s) =>
-    s.replace('"// MWI_LABYRINTH_RUNTIME\\n"', '"// MWI_LABYRINTH_RUNTIME\\n// builder-updated\\n"')
+    s.replace(
+      "`// MWI_LABYRINTH_RUNTIME\\n${notices}\\n`",
+      "`// MWI_LABYRINTH_RUNTIME\\n// builder-updated\\n${notices}\\n`"
+    )
   );
   assert.match(await (await fetch(base + "/runtime.js")).text(), /builder-updated/);
-  fs.unlinkSync(path.join(dir, "src/userscript.js"));
+  fs.writeFileSync(path.join(dir, "src/main.js"), "import {;\n");
   t.mock.method(console, "error", () => {});
   assert.equal((await fetch(base + "/runtime.js")).status, 503);
 });

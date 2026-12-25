@@ -1,8 +1,12 @@
 // Pure challenge-archive floor replayer for rule consistency verification (S7).
 (function (root, factory) {
   const api = factory(
-    typeof module === "object" && module.exports ? require("../../../src/core.js") : root.MwiLabyrinthCore,
-    typeof module === "object" && module.exports ? require("../../../src/planner/rules.js") : root.MwiLabyrinthRules
+    typeof module === "object" && module.exports
+      ? require("../../../src/planner/path-solver.js")
+      : root.MwiLabyrinthCore,
+    typeof module === "object" && module.exports
+      ? { ...require("../../../src/planner/rules.js"), ...require("./rules-ext.js") }
+      : root.MwiLabyrinthRules
   );
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.MwiLabyrinthReplay = api;

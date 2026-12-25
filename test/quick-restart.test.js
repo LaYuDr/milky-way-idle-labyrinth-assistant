@@ -1,24 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-
-function loadQuickRestart() {
-  const sandbox = vm.createContext({
-    Date,
-    Number,
-    Array,
-    Boolean,
-    String,
-    JSON,
-    Error
-  });
-  vm.runInContext(fs.readFileSync(`${__dirname}/../src/calculator/quick-restart.js`, "utf8"), sandbox);
-  return {
-    api: sandbox.MwiLabyrinthQuickRestart,
-    register: sandbox.MwiLabyrinthCalculatorModules["quick-restart"]
-  };
-}
+const { planQuickRestart, createQuickRestartController } = require("../src/live/quick-restart.js");
 
 function makeRoomState(overrides = {}) {
   return {
@@ -55,23 +37,20 @@ function makeRoomState(overrides = {}) {
 }
 
 function createRuntimeHarness(initialState, handlers = {}) {
-  const { register } = loadQuickRestart();
   let state = initialState;
   let nextTimerId = 1;
   const intervals = new Map();
   const timeouts = new Map();
   let renders = 0;
 
-  const ctx = {
-    destroyed: false,
-    restartAdviceEnabled: true,
-    latestLiveRoomEstimate: {
-      isCombat: false,
-      roomName: "挤奶",
-      roomLevel: 120,
-      restart: { decision: "restart", commitSaving: 12, saving: 12 }
-    },
-    getRestartAdviceState: () => "restart",
+  const latestEstimate = {
+    isCombat: false,
+    roomName: "挤奶",
+    roomLevel: 120,
+    restart: { decision: "restart", commitSaving: 12, saving: 12 }
+  };
+
+  const controller = createQuickRestartController({
     getGameState: () => state,
     getGamePageInstance: () => ({
       state,
@@ -80,29 +59,34 @@ function createRuntimeHarness(initialState, handlers = {}) {
       handleMoveCharacterActionToFront: handlers.promote
     }),
     getLabyrinthPanelInstance: () => null,
-    renderQuickRestartUi: () => {
+    getLatestEstimate: () => latestEstimate,
+    getAdviceState: () => "restart",
+    isEnabled: () => true,
+    onRender: () => {
       renders += 1;
     },
-    setInterval(fn, ms) {
-      const id = nextTimerId++;
-      intervals.set(id, { fn, ms });
-      return id;
-    },
-    clearInterval(id) {
-      intervals.delete(id);
-    },
-    setTimeout(fn, ms) {
-      const id = nextTimerId++;
-      timeouts.set(id, { fn, ms });
-      return id;
-    },
-    clearTimeout(id) {
-      timeouts.delete(id);
+    timers: {
+      setInterval(fn, ms) {
+        const id = nextTimerId++;
+        intervals.set(id, { fn, ms });
+        return id;
+      },
+      clearInterval(id) {
+        intervals.delete(id);
+      },
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        timeouts.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout(id) {
+        timeouts.delete(id);
+      }
     }
-  };
-  register(ctx);
+  });
+
   return {
-    ctx,
+    ctrl: controller,
     setState(next) {
       state = next;
     },
@@ -122,10 +106,9 @@ function createRuntimeHarness(initialState, handlers = {}) {
 }
 
 test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, multi-action queue, mismatch, done", () => {
-  const { api } = loadQuickRestart();
   const base = makeRoomState();
 
-  const ready = api.planQuickRestart(base, {
+  const ready = planQuickRestart(base, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -143,7 +126,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     characterLabyrinth: { ...base.characterLabyrinth, torchCount: 0 }
   });
   assert.equal(
-    api.planQuickRestart(zeroTorchEntered, { enabled: true, adviceState: "restart", canCancel: true, canStart: true })
+    planQuickRestart(zeroTorchEntered, { enabled: true, adviceState: "restart", canCancel: true, canStart: true })
       .status,
     "ready"
   );
@@ -156,7 +139,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
       roomData: [[{ ...base.characterLabyrinth.roomData[0][0], entryCount: 0 }]]
     }
   });
-  const blockedTorch = api.planQuickRestart(zeroTorchFresh, {
+  const blockedTorch = planQuickRestart(zeroTorchFresh, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -175,7 +158,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     characterSetting: { insertToFrontOnStartNow: false },
     characterInfo: { actionQueueCap: 13 }
   });
-  const blockedQueue = api.planQuickRestart(multiQueue, {
+  const blockedQueue = planQuickRestart(multiQueue, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -185,7 +168,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
   assert.match(blockedQueue.hint, /排队动作/);
 
   // With promote available and free queue capacity, Step 1 enqueues explore instead of blocking.
-  const enqueueFirst = api.planQuickRestart(multiQueue, {
+  const enqueueFirst = planQuickRestart(multiQueue, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -203,7 +186,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     ...multiQueue,
     characterInfo: { actionQueueCap: 3 }
   });
-  const stopThenEnqueue = api.planQuickRestart(fullMultiQueue, {
+  const stopThenEnqueue = planQuickRestart(fullMultiQueue, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -221,7 +204,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     ...multiQueue,
     characterInfo: { actionQueueCap: 2 }
   });
-  const blockedOverCap = api.planQuickRestart(overCapQueue, {
+  const blockedOverCap = planQuickRestart(overCapQueue, {
     enabled: true,
     adviceState: "restart",
     canCancel: true,
@@ -238,7 +221,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     characterInfo: { actionQueueCap: 3 }
   });
   assert.equal(
-    api.planQuickRestart(insertFrontState, { enabled: true, adviceState: "restart", canCancel: true, canStart: true })
+    planQuickRestart(insertFrontState, { enabled: true, adviceState: "restart", canCancel: true, canStart: true })
       .status,
     "ready"
   );
@@ -253,7 +236,7 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
     characterSetting: { insertToFrontOnStartNow: true },
     characterInfo: { actionQueueCap: 2 }
   });
-  const blockedFull = api.planQuickRestart(queueFullAwait, {
+  const blockedFull = planQuickRestart(queueFullAwait, {
     enabled: true,
     session: { phase: "await_start", runKey: "run-1|2", roomKey: "0,0", roomTitle: "挤奶 Lv.120" },
     canCancel: true,
@@ -264,15 +247,15 @@ test("planQuickRestart enforces preconditions: torches, entryCount, queue cap, m
 
   // Mismatch blocks; done hides; disabled hides.
   assert.equal(
-    api.planQuickRestart(base, { enabled: true, adviceState: "mismatch", canCancel: true, canStart: true }).status,
+    planQuickRestart(base, { enabled: true, adviceState: "mismatch", canCancel: true, canStart: true }).status,
     "blocked"
   );
   assert.equal(
-    api.planQuickRestart(base, { enabled: true, adviceState: "done", canCancel: true, canStart: true }).visible,
+    planQuickRestart(base, { enabled: true, adviceState: "done", canCancel: true, canStart: true }).visible,
     false
   );
   assert.equal(
-    api.planQuickRestart(base, { enabled: false, adviceState: "restart", canCancel: true, canStart: true }).visible,
+    planQuickRestart(base, { enabled: false, adviceState: "restart", canCancel: true, canStart: true }).visible,
     false
   );
 });
@@ -290,12 +273,12 @@ test("two-click execution calls native handlers once per click, polls for confir
   });
 
   // Click 1: dispatches cancel only, enters pending, ignores duplicate clicks.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls, [["cancel", 101]]);
-  assert.equal(h.ctx.triggerQuickRestart(), false);
+  assert.equal(h.ctrl.trigger(), false);
   assert.equal(calls.length, 1);
 
-  const pendingStop = h.ctx.getQuickRestartView();
+  const pendingStop = h.ctrl.getView();
   assert.equal(pendingStop.status, "pending");
   assert.equal(pendingStop.inFlight, true);
   assert.equal(pendingStop.buttonLabel, "撤离中…");
@@ -313,7 +296,7 @@ test("two-click execution calls native handlers once per click, polls for confir
   assert.equal(h.intervals.size, 0);
   assert.equal(h.timeouts.size, 0);
 
-  const awaitStart = h.ctx.getQuickRestartView(null, null);
+  const awaitStart = h.ctrl.getView(null, null);
   assert.equal(awaitStart.visible, true);
   assert.equal(awaitStart.phase, "await_start");
   assert.equal(awaitStart.status, "ready");
@@ -322,11 +305,11 @@ test("two-click execution calls native handlers once per click, polls for confir
   assert.equal(awaitStart.canDismiss, true);
 
   // Click 2: dispatches start with official LabyrinthPanel parameters.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.equal(calls.length, 2);
   assert.deepEqual(calls[1], ["start", ["/actions/labyrinth/explore", 0, false, 0, "", "", 0, 0, 0, true]]);
 
-  const pendingStart = h.ctx.getQuickRestartView(null, null);
+  const pendingStart = h.ctrl.getView(null, null);
   assert.equal(pendingStart.status, "pending");
   assert.equal(pendingStart.buttonLabel, "重开中…");
 
@@ -338,14 +321,14 @@ test("two-click execution calls native handlers once per click, polls for confir
     })
   );
   h.tickIntervals();
-  const reentering = h.ctx.getQuickRestartView(null, null);
+  const reentering = h.ctrl.getView(null, null);
   assert.equal(reentering.visible, true);
   assert.equal(reentering.phase, "reentering");
   assert.equal(reentering.inFlight, true);
   assert.equal(reentering.nextStep, null);
   assert.match(reentering.buttonLabel, /重返房间中…/);
   // Accidental 3rd click during travel must NOT cancel the newly started explore action.
-  assert.equal(h.ctx.triggerQuickRestart(), false);
+  assert.equal(h.ctrl.trigger(), false);
   assert.equal(calls.length, 2);
 
   // New room progress arrives -> reentering unlocks seamlessly into next round Step 1!
@@ -361,16 +344,17 @@ test("two-click execution calls native handlers once per click, polls for confir
       }
     })
   );
-  h.ctx.notifyQuickRestartActionPacket();
+  h.ctrl.notifyActionPacket();
   h.fireTimeouts();
-  assert.equal(h.ctx.hasActiveQuickRestartSession(), false);
-  const nextRound = h.ctx.getQuickRestartView();
+  assert.equal(h.ctrl.hasActiveSession(), false);
+  const nextRound = h.ctrl.getView();
   assert.equal(nextRound.phase, "in_room");
   assert.equal(nextRound.status, "ready");
   assert.equal(nextRound.nextStep.kind, "stop");
   assert.equal(nextRound.nextStep.actionId, 102);
   assert.equal(h.intervals.size, 0);
   assert.equal(h.timeouts.size, 0);
+  h.ctrl.destroy();
 });
 
 test("promotes already-queued labyrinth explore via handleMoveCharacterActionToFront even when queue is full", () => {
@@ -391,7 +375,7 @@ test("promotes already-queued labyrinth explore via handleMoveCharacterActionToF
   });
 
   // Step 1 stops action 201 even though remaining queue is at cap (2 === 2), because 203 can be promoted.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls, [["cancel", 201]]);
 
   h.setState(
@@ -407,18 +391,18 @@ test("promotes already-queued labyrinth explore via handleMoveCharacterActionToF
   );
   h.tickIntervals();
 
-  const step2 = h.ctx.getQuickRestartView(null, null);
+  const step2 = h.ctrl.getView(null, null);
   assert.equal(step2.status, "ready");
   assert.equal(step2.buttonLabel, "置顶重进（2/2）");
   assert.equal(step2.nextStep.kind, "promote");
   assert.equal(step2.nextStep.actionId, 203);
 
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls, [
     ["cancel", 201],
     ["promote", 203]
   ]);
-  h.ctx.disposeQuickRestart();
+  h.ctrl.destroy();
 });
 
 test("aborts Step 2 when room clears before Step 1 settles, handles timeout, and supports manual cancel", () => {
@@ -434,17 +418,17 @@ test("aborts Step 2 when room clears before Step 1 settles, handles timeout, and
   });
 
   // Scenario A: timeout when server never replies.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.equal(h.timeouts.size, 1);
   h.fireTimeouts();
   assert.equal(h.intervals.size, 0);
-  const afterTimeout = h.ctx.getQuickRestartView();
+  const afterTimeout = h.ctrl.getView();
   assert.equal(afterTimeout.status, "ready");
   assert.equal(afterTimeout.isWarn, true);
   assert.match(afterTimeout.hint, /操作未生效/);
 
   // Scenario B: room clears while Step 1 is in flight -> does NOT offer Step 2.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   const clearedLab = {
     ...state.characterLabyrinth,
     roomData: [[{ ...state.characterLabyrinth.roomData[0][0], isCleared: true }]]
@@ -457,26 +441,22 @@ test("aborts Step 2 when room clears before Step 1 settles, handles timeout, and
     })
   );
   h.tickIntervals();
-  const afterCleared = h.ctx.getQuickRestartView(null, null);
+  const afterCleared = h.ctrl.getView(null, null);
   assert.equal(afterCleared.phase, "notice");
   assert.equal(afterCleared.nextStep, null);
   assert.match(afterCleared.hint, /已通关/);
 
   // Scenario C: cancel dismisses notice/session cleanly.
-  assert.equal(h.ctx.cancelQuickRestart(), true);
-  assert.equal(h.ctx.hasActiveQuickRestartSession(), false);
-  assert.equal(h.ctx.getQuickRestartView(null, null).visible, false);
+  assert.equal(h.ctrl.cancel(), true);
+  assert.equal(h.ctrl.hasActiveSession(), false);
+  assert.equal(h.ctrl.getView(null, null).visible, false);
+  h.ctrl.destroy();
 });
 
 test("falls back to LabyrinthPanel props handlers when GamePage methods are unavailable", () => {
-  const { register } = loadQuickRestart();
   const called = [];
   const state = makeRoomState();
-  const ctx = {
-    destroyed: false,
-    restartAdviceEnabled: true,
-    latestLiveRoomEstimate: null,
-    getRestartAdviceState: () => "restart",
+  const ctrl = createQuickRestartController({
     getGameState: () => state,
     getGamePageInstance: () => ({ state }),
     getLabyrinthPanelInstance: () => ({
@@ -485,16 +465,18 @@ test("falls back to LabyrinthPanel props handlers when GamePage methods are unav
         newCharacterActionHandler: (...args) => called.push(["panel-start", args[0], args[9]])
       }
     }),
-    renderQuickRestartUi: () => {},
-    setInterval: () => 1,
-    clearInterval: () => {},
-    setTimeout: () => 2,
-    clearTimeout: () => {}
-  };
-  register(ctx);
-  assert.equal(ctx.triggerQuickRestart(), true);
+    getLatestEstimate: () => null,
+    getAdviceState: () => "restart",
+    timers: {
+      setInterval: () => 1,
+      clearInterval() {},
+      setTimeout: () => 2,
+      clearTimeout() {}
+    }
+  });
+  assert.equal(ctrl.trigger(), true);
   assert.deepEqual(called, [["panel-cancel", 101]]);
-  ctx.disposeQuickRestart();
+  ctrl.destroy();
 });
 
 test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existing queue and loops cleanly", () => {
@@ -515,15 +497,15 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
   });
 
   // Initial view: ready with Step 1/3 enqueue.
-  const initial = h.ctx.getQuickRestartView();
+  const initial = h.ctrl.getView();
   assert.equal(initial.status, "ready");
   assert.equal(initial.buttonLabel, "添加队列（1/3）");
   assert.equal(initial.nextStep.kind, "enqueue");
 
   // Click 1: dispatches add-to-queue (isStartNow = false).
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls, [["start", ["/actions/labyrinth/explore", 0, false, 0, "", "", 0, 0, 0, false]]]);
-  assert.equal(h.ctx.getQuickRestartView().buttonLabel, "添加队列中…");
+  assert.equal(h.ctrl.getView().buttonLabel, "添加队列中…");
 
   // Server appends explore #304 to queue -> Step 2/3 stop.
   h.setState(
@@ -540,7 +522,7 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
   );
   h.tickIntervals();
 
-  const step2 = h.ctx.getQuickRestartView();
+  const step2 = h.ctrl.getView();
   assert.equal(step2.status, "ready");
   assert.equal(step2.phase, "in_room");
   assert.equal(step2.buttonLabel, "撤离重开（2/3）");
@@ -548,7 +530,7 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
   assert.equal(step2.nextStep.actionId, 301);
 
   // Click 2: cancels active explore #301.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls[1], ["cancel", 301]);
 
   h.setState(
@@ -565,7 +547,7 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
   );
   h.tickIntervals();
 
-  const step3 = h.ctx.getQuickRestartView(null, null);
+  const step3 = h.ctrl.getView(null, null);
   assert.equal(step3.status, "ready");
   assert.equal(step3.phase, "await_start");
   assert.equal(step3.buttonLabel, "置顶重进（3/3）");
@@ -573,7 +555,7 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
   assert.equal(step3.nextStep.actionId, 304);
 
   // Click 3: promotes #304 to front without clearing #302 and #303.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls[2], ["promote", 304]);
 
   // Server confirms #304 moved to front -> reentering lock -> room progress arrives -> back to Step 1/3!
@@ -590,7 +572,7 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
     })
   );
   h.tickIntervals();
-  assert.equal(h.ctx.getQuickRestartView(null, null).phase, "reentering");
+  assert.equal(h.ctrl.getView(null, null).phase, "reentering");
 
   h.setState(
     makeRoomState({
@@ -603,15 +585,15 @@ test("three-click multi-queue cycle: enqueue -> stop -> promote preserves existi
       characterInfo: { actionQueueCap: 13 }
     })
   );
-  h.ctx.notifyQuickRestartActionPacket();
+  h.ctrl.notifyActionPacket();
   h.fireTimeouts();
-  assert.equal(h.ctx.hasActiveQuickRestartSession(), false);
-  const nextRound = h.ctx.getQuickRestartView();
+  assert.equal(h.ctrl.hasActiveSession(), false);
+  const nextRound = h.ctrl.getView();
   assert.equal(nextRound.phase, "in_room");
   assert.equal(nextRound.status, "ready");
   assert.equal(nextRound.buttonLabel, "添加队列（1/3）");
   assert.equal(nextRound.nextStep.kind, "enqueue");
-  h.ctx.disposeQuickRestart();
+  h.ctrl.destroy();
 });
 
 test("three-click full-queue fallback: stop -> enqueue -> promote when queue is at cap before canceling", () => {
@@ -632,8 +614,8 @@ test("three-click full-queue fallback: stop -> enqueue -> promote when queue is 
   });
 
   // Click 1: stops #401 first to free 1 slot in the 3/3 queue.
-  assert.equal(h.ctx.getQuickRestartView().buttonLabel, "撤离重开（1/3）");
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.getView().buttonLabel, "撤离重开（1/3）");
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls[0], ["cancel", 401]);
 
   h.setState(
@@ -650,11 +632,11 @@ test("three-click full-queue fallback: stop -> enqueue -> promote when queue is 
   h.tickIntervals();
 
   // Click 2: enqueues #404 into the freed slot (2/3 -> 3/3).
-  const step2 = h.ctx.getQuickRestartView(null, null);
+  const step2 = h.ctrl.getView(null, null);
   assert.equal(step2.phase, "await_start");
   assert.equal(step2.buttonLabel, "添加队列（2/3）");
   assert.equal(step2.nextStep.kind, "enqueue");
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls[1], ["start", ["/actions/labyrinth/explore", 0, false, 0, "", "", 0, 0, 0, false]]);
 
   h.setState(
@@ -672,14 +654,14 @@ test("three-click full-queue fallback: stop -> enqueue -> promote when queue is 
   h.tickIntervals();
 
   // Click 3: promotes #404 to front.
-  const step3 = h.ctx.getQuickRestartView(null, null);
+  const step3 = h.ctrl.getView(null, null);
   assert.equal(step3.phase, "await_start");
   assert.equal(step3.buttonLabel, "置顶重进（3/3）");
   assert.equal(step3.nextStep.kind, "promote");
   assert.equal(step3.nextStep.actionId, 404);
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   assert.deepEqual(calls[2], ["promote", 404]);
-  h.ctx.disposeQuickRestart();
+  h.ctrl.destroy();
 });
 
 test("cleans up enqueued session if queued explore is removed manually or room clears during enqueue", () => {
@@ -700,7 +682,7 @@ test("cleans up enqueued session if queued explore is removed manually or room c
   });
 
   // Enqueue succeeds -> enters enqueued session (Step 2/3).
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   h.setState(
     makeRoomState({
       characterActions: [
@@ -714,16 +696,16 @@ test("cleans up enqueued session if queued explore is removed manually or room c
     })
   );
   h.tickIntervals();
-  assert.equal(h.ctx.getQuickRestartView().buttonLabel, "撤离重开（2/3）");
+  assert.equal(h.ctrl.getView().buttonLabel, "撤离重开（2/3）");
 
   // User manually removes #504 from queue -> enqueued session clears and returns to Step 1/3.
   h.setState(multiQueueState);
-  h.ctx.syncQuickRestartOnState();
-  assert.equal(h.ctx.hasActiveQuickRestartSession(), false);
-  assert.equal(h.ctx.getQuickRestartView().buttonLabel, "添加队列（1/3）");
+  h.ctrl.syncOnState();
+  assert.equal(h.ctrl.hasActiveSession(), false);
+  assert.equal(h.ctrl.getView().buttonLabel, "添加队列（1/3）");
 
   // Room clears while enqueue is in flight -> clears pending and shows cleared notice.
-  assert.equal(h.ctx.triggerQuickRestart(), true);
+  assert.equal(h.ctrl.trigger(), true);
   h.setState(
     makeRoomState({
       characterActions: [
@@ -738,8 +720,8 @@ test("cleans up enqueued session if queued explore is removed manually or room c
     })
   );
   h.tickIntervals();
-  const afterCleared = h.ctx.getQuickRestartView(null, null);
+  const afterCleared = h.ctrl.getView(null, null);
   assert.equal(afterCleared.phase, "notice");
   assert.match(afterCleared.hint, /已通关/);
-  h.ctx.disposeQuickRestart();
+  h.ctrl.destroy();
 });

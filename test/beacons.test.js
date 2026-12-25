@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { recommend, apply } = require("../src/runtime/beacons.js");
+const { recommend, apply, analyze, plan } = require("../src/planner/beacons.js");
 const item = (tier) => `/items/${tier}_beacon`;
 const board = (size) => ({
   size,
@@ -103,7 +103,6 @@ test("只读取道具和余量，不读取隐藏房间；未知道具不猜测�
   assert.equal(recommend(map, item("unknown")), null);
 });
 
-const { analyze, bestPair } = require("../src/runtime/beacons.js");
 test("范围构成相加等于灯的完整范围，路线外收益按整条路线揭示并集计算", () => {
   const map = board(5);
   map.cells[6].revealed = true;
@@ -159,13 +158,15 @@ test("两盏联合规划与独立穷举一致，不相加重复覆盖，不只�
         let maximum = 0;
         for (const a of independent)
           for (const b of independent) maximum = Math.max(maximum, new Set([...a, ...b]).size);
-        const pair = bestPair(result);
-        assert.equal(pair?.total ?? result.maxNew, maximum);
-        if (pair) {
-          assert.equal(pair.first + pair.second, pair.total);
-          assert.equal(new Set(pair.targets).size, pair.total);
-          assert.equal(result.candidates[pair.b].count - pair.overlap, pair.second);
-        }
+        const pair = plan(result, 2);
+        assert.equal(pair.total, maximum);
+        assert.equal(pair.exact, true);
+        assert.ok(pair.points.length <= 2);
+        assert.equal(
+          pair.points.reduce((sum, p) => sum + p.added, 0),
+          pair.total
+        );
+        assert.equal(new Set(pair.targets).size, pair.total);
       }
     }
 });
@@ -175,16 +176,18 @@ test("空地图和只需一盏时不推荐多用，最大尺寸仍返回精确�
   map.cells.forEach((c) => {
     c.revealed = true;
   });
-  assert.equal(bestPair(analyze(map, item("expert"))), null);
+  assert.equal(plan(analyze(map, item("expert")), 2).total, 0);
+  assert.equal(plan(analyze(map, item("expert")), 2).points.length, 0);
   map.cells[12].revealed = false;
-  assert.equal(bestPair(analyze(map, item("basic"))), null);
+  const single = plan(analyze(map, item("basic")), 2);
+  assert.equal(single.total, 1);
+  assert.equal(single.points.length, 1);
   const large = analyze(board(20), item("expert"));
-  assert.equal(bestPair(large).total, 26);
-  assert.equal(bestPair(null), null);
+  assert.equal(plan(large, 2).total, 26);
+  assert.equal(plan(null, 2).total, 0);
 });
 
 test("一至三盏联合规划与穷举一致，重复覆盖只计一次", () => {
-  const { analyze, plan } = require("../src/runtime/beacons.js");
   for (let seed = 1; seed <= 12; seed++) {
     const map = board(4);
     map.cells.forEach((c, i) => {
@@ -220,7 +223,6 @@ test("一至三盏联合规划与穷举一致，重复覆盖只计一次", () =>
 });
 
 test("数量允许零与三盏以上，大库存不重复使用无收益点位", () => {
-  const { analyze, plan } = require("../src/runtime/beacons.js");
   const analysis = analyze(board(8), item("expert"));
   assert.equal(plan(analysis, 0).points.length, 0);
   for (const count of [4, 5, 8, 999]) {
@@ -252,7 +254,6 @@ const freshFloor = (size) => ({
 });
 
 test("常规 6×6 至 8×8 各档位多盏联合规划达到精确最优且无冗余灯", () => {
-  const { analyze, plan } = require("../src/runtime/beacons.js");
   // 8×8 专家灯（60 未知格）：6 盏 57 格，7 盏即全亮 60 格，8 盏以上不多用灯
   const exp8 = analyze(freshFloor(8), item("expert"));
   const p8e6 = plan(exp8, 6);
@@ -310,7 +311,6 @@ test("常规 6×6 至 8×8 各档位多盏联合规划达到精确最优且无�
 });
 
 test("随机小图四至五盏与独立穷举一致（含最少用灯数）", () => {
-  const { analyze, plan } = require("../src/runtime/beacons.js");
   let seed = 97;
   const next = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -352,7 +352,6 @@ test("随机小图四至五盏与独立穷举一致（含最少用灯数）", ()
 });
 
 test("方案满足单调性、无事后冗余灯、边际收益降序编号且返回值与缓存隔离", () => {
-  const { analyze, plan } = require("../src/runtime/beacons.js");
   for (const size of [6, 7, 8, 10]) {
     for (const tier of ["basic", "advanced", "expert"]) {
       const analysis = analyze(freshFloor(size), item(tier));

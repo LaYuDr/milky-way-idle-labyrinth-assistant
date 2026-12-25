@@ -54,9 +54,10 @@ export default [
     files: ["src/**/*.js"],
     languageOptions: {
       ecmaVersion: "latest",
-      sourceType: "script",
+      sourceType: "module",
       globals: {
         ...globals.browser,
+        ...globals.worker,
         ...globals.node,
         unsafeWindow: "readonly",
         GM_addElement: "readonly",
@@ -75,13 +76,14 @@ export default [
     rules: correctnessRules
   },
   {
-    files: ["tools/**/*.mjs"],
+    files: ["tools/**/*.mjs", "tools/harness/sandbox/rules-ext.js"],
     languageOptions: {
       sourceType: "module"
     }
   },
   {
     files: ["tools/harness/**/*.js"],
+    ignores: ["tools/harness/sandbox/rules-ext.js"],
     languageOptions: {
       sourceType: "script",
       globals: globals.browser

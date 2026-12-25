@@ -64,7 +64,8 @@ function buildCompactData(engineMod, testServerMod) {
     LAB_MONSTERS: labMonsters
   };
 
-  return {
+  // src/engine/combat-assets.js 仅内嵌 4 张引擎专有元表；与游戏 initClientData 重复的完整字典另存测试夹具
+  const embeddedData = {
     fallbackData: {},
     originalMaps: {
       LAB_META: updatedLabMeta,
@@ -75,15 +76,23 @@ function buildCompactData(engineMod, testServerMod) {
         MONSTER_OPTIONAL_STATS: Array.from(MONSTER_OPTIONAL_STATS)
       },
       talismanInfo,
-      talismanModifierDetailMap,
-      triggerConditions,
-      itemDetailMap: equipmentItems,
-      abilityDetailMap: abilities,
-      combatMonsterDetailMap: labMonsters,
-      enhancementLevelTotalBonusMultiplierTable: enhancement,
-      abilitySlotsLevelRequirementList: slots
+      triggerConditions
     }
   };
+
+  const gameDataFixture = {
+    testRules: true,
+    itemDetailMap: equipmentItems,
+    abilityDetailMap: abilities,
+    combatMonsterDetailMap: labMonsters,
+    talismanInfo,
+    talismanModifierDetailMap,
+    combatTriggerConditionDetailMap: triggerConditions,
+    enhancementLevelTotalBonusMultiplierTable: enhancement,
+    abilitySlotsLevelRequirementList: slots
+  };
+
+  return { embeddedData, gameDataFixture };
 }
 
 function buildLiveInitMaps(engineMod) {
@@ -333,11 +342,10 @@ async function main() {
   const engineMod = await import(pathToFileURL(path.join(PLANNER_ROOT, "src/labyrinth-v2/engine.mjs")).href);
   const testServerMod = await import(pathToFileURL(path.join(PLANNER_ROOT, "src/test-server-data.mjs")).href);
   const policyMod = await import(pathToFileURL(path.join(PLANNER_ROOT, "web/labyrinth-policy.js")).href);
-  // Cross-verify shared Wilson-95 lower bound formula matches 迷宫助手 combat-stats.js
-  const statsSandbox = {};
-  statsSandbox.globalThis = statsSandbox;
-  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "src/calculator/combat-stats.js"), "utf8"), statsSandbox);
-  const pluginWilsonLower = statsSandbox.MwiLabyrinthCombatStats.wilsonLower;
+  // Cross-verify shared Wilson-95 lower bound formula matches 迷宫助手 src/engine/combat-stats.js
+  const { wilsonLower: pluginWilsonLower } = await import(
+    pathToFileURL(path.join(ROOT, "src/engine/combat-stats.js")).href
+  );
   for (const [w, n] of [
     [0, 100],
     [20, 100],
@@ -371,8 +379,8 @@ async function main() {
   if (workerPath === PLANNER_WORKER) {
     fs.writeFileSync(LOCAL_WORKER, workerSource);
   }
-  const dataObj = buildCompactData(engineMod, testServerMod);
-  const dataJson = JSON.stringify(dataObj);
+  const { embeddedData, gameDataFixture } = buildCompactData(engineMod, testServerMod);
+  const dataJson = JSON.stringify(embeddedData);
 
   const wasmHash = sha(wasmBytes);
   const workerHash = sha(workerSource);
@@ -383,22 +391,22 @@ async function main() {
   const dataGzB64 = gzipSync(dataJson, { level: 9, mtime: 0 }).toString("base64");
 
   const engineTag = `mwi-labyrinth-unified:v3-test+wasm:${wasmHash.slice(0, 12)}`;
-  const code = [
-    `ctx.MWISIM_ENGINE_TAG = ${JSON.stringify(engineTag)};`,
-    `ctx.MWISIM_WASM_SHA256 = ${JSON.stringify(wasmHash)};`,
-    `ctx.MWISIM_WORKER_GZ_BASE64 = ${JSON.stringify(workerGzB64)};`,
-    `ctx.MWISIM_WASM_GZ_BASE64 = ${JSON.stringify(wasmGzB64)};`,
-    `ctx.MWISIM_DATA_GZ_BASE64 = ${JSON.stringify(dataGzB64)};`
-  ].join("\n    ");
+  const assetsTarget = path.join(ROOT, "src/engine/combat-assets.js");
+  const assetsSource = [
+    "// 内置统一战斗模拟引擎固定资产（WASM + Worker + 仅引擎专有元表；与游戏 initClientData 重复的目录已剥离）",
+    "// Engine authors & licenses: docs/THIRD_PARTY.md",
+    "",
+    `export const MWISIM_ENGINE_TAG = ${JSON.stringify(engineTag)};`,
+    `export const MWISIM_WASM_SHA256 = ${JSON.stringify(wasmHash)};`,
+    `export const MWISIM_WORKER_GZ_BASE64 = ${JSON.stringify(workerGzB64)};`,
+    `export const MWISIM_WASM_GZ_BASE64 = ${JSON.stringify(wasmGzB64)};`,
+    `export const MWISIM_DATA_GZ_BASE64 = ${JSON.stringify(dataGzB64)};`,
+    ""
+  ].join("\n");
+  fs.writeFileSync(assetsTarget, assetsSource);
 
-  const target = path.join(ROOT, "src/calculator/combat-engine.js");
-  const current = fs.readFileSync(target, "utf8");
-  const marker = /\/\/ BEGIN PINNED COMBAT ASSETS[\s\S]*?\/\/ END PINNED COMBAT ASSETS/;
-  if (!marker.test(current)) throw new Error("目标文件缺少资源标记");
-  fs.writeFileSync(
-    target,
-    current.replace(marker, `// BEGIN PINNED COMBAT ASSETS\n    ${code}\n    // END PINNED COMBAT ASSETS`)
-  );
+  const gameDataFixturePath = path.join(ROOT, "test/fixtures/combat-game-data.json");
+  fs.writeFileSync(gameDataFixturePath, JSON.stringify(gameDataFixture));
 
   // Update references/combat-engine.json
   const refPath = path.join(ROOT, "references/combat-engine.json");
@@ -431,8 +439,8 @@ async function main() {
   const testWorkerResults = await runWorkerCases(
     workerSource,
     wasmBytes,
-    dataObj.originalMaps,
-    dataObj.originalMaps,
+    gameDataFixture,
+    embeddedData.originalMaps,
     fixture.cases
   );
   if (testWorkerResults[0]?.ready?.capabilities?.testRules !== true) {
@@ -508,8 +516,8 @@ async function main() {
   const extraResults = await runWorkerCases(
     workerSource,
     wasmBytes,
-    dataObj.originalMaps,
-    dataObj.originalMaps,
+    gameDataFixture,
+    embeddedData.originalMaps,
     extraTestCases
   );
   verifyAgainstNativeEngine(engineMod, testPlannerEngine, extraTestCases, extraResults, "test-server-talisman");
@@ -520,7 +528,7 @@ async function main() {
     workerSource,
     wasmBytes,
     liveMaps,
-    dataObj.originalMaps,
+    embeddedData.originalMaps,
     fixture.cases
   );
   if (liveWorkerResults[0]?.ready?.capabilities?.testRules !== true) {
@@ -550,7 +558,7 @@ async function main() {
 
   const prettierBin = path.join(ROOT, "node_modules/.bin/prettier");
   if (fs.existsSync(prettierBin)) {
-    const prettierTargets = [target, fixturePath];
+    const prettierTargets = [assetsTarget, fixturePath];
     if (fs.existsSync(LOCAL_WORKER)) prettierTargets.unshift(LOCAL_WORKER);
     execFileSync(prettierBin, ["--write", ...prettierTargets], { cwd: ROOT, stdio: "ignore" });
   }

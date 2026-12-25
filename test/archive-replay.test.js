@@ -2,17 +2,39 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const S = require("../tools/harness/sandbox/engine.js");
-const R = require("../tools/harness/sandbox/replay.js");
+const pathSolver = require("../src/planner/path-solver.js");
+const beacons = require("../src/planner/beacons.js");
 const rules = require("../src/planner/rules.js");
+const rulesExt = require("../tools/harness/sandbox/rules-ext.js");
+const {
+  createArchiveSnapshot,
+  parseArchiveCommand,
+  reduceArchive,
+  encodeArchiveAppend,
+  decodeArchiveFloor
+} = require("../src/live/archive.js");
 
-function loadArchiveModel() {
-  const ctx = vm.createContext({});
-  for (const name of ["vendor/compression", "calculator/archive-model"]) {
-    vm.runInContext(fs.readFileSync(`${__dirname}/../src/${name}.js`, "utf8"), ctx);
+function loadHarnessModule(relPath, globalKey) {
+  try {
+    return require(relPath);
+  } catch {
+    const mergedRules = { ...rules, ...rulesExt };
+    const ctx = vm.createContext({
+      MwiLabyrinthCore: pathSolver,
+      MwiLabyrinthBeacons: beacons,
+      MwiLabyrinthShrouds: {
+        apply: rules.applyShrouds,
+        successRate: rules.shroudSuccessRate
+      },
+      MwiLabyrinthRules: mergedRules
+    });
+    vm.runInContext(fs.readFileSync(require.resolve(relPath), "utf8"), ctx, { filename: relPath });
+    return ctx[globalKey];
   }
-  return ctx.MwiLabyrinthArchiveModel;
 }
+
+const S = loadHarnessModule("../tools/harness/sandbox/engine.js", "MwiLabyrinthSandbox");
+const R = loadHarnessModule("../tools/harness/sandbox/replay.js", "MwiLabyrinthReplay");
 
 function toArchiveLabyrinth(run, startedAt = "2026-12-13T00:00:00Z") {
   const view = S.toClientView(run);
@@ -28,8 +50,7 @@ function toArchiveLabyrinth(run, startedAt = "2026-12-13T00:00:00Z") {
   };
 }
 
-test("档案回放器：通过 archive-model 录制的完整单层轨迹（进入/通关/探照灯/斗篷/队列孤岛）达到 100% 一致", () => {
-  const archiveModel = loadArchiveModel();
+test("档案回放器：通过 src/live/archive.js 录制的完整单层轨迹（进入/通关/探照灯/斗篷/队列孤岛）达到 100% 一致", async () => {
   const profile = S.createDefaultProfile("balanced");
   const run = S.createRun({
     startFloor: 5,
@@ -51,12 +72,12 @@ test("档案回放器：通过 archive-model 录制的完整单层轨迹（进�
 
   let t = 1000;
   let seqId = 0;
-  let state = archiveModel.reduce(null, null, archiveModel.snapshot(toArchiveLabyrinth(run), "char-1", t++, "server"));
+  let state = reduceArchive(null, null, createArchiveSnapshot(toArchiveLabyrinth(run), "char-1", t++, "server"));
 
   const recordCommand = (msg) => {
-    const cmd = archiveModel.command(msg, {});
+    const cmd = parseArchiveCommand(msg, {});
     assert.ok(cmd);
-    state = archiveModel.reduce(state.run, state.floor, {
+    state = reduceArchive(state.run, state.floor, {
       identity: "char-1",
       startedAt: "2026-12-13T00:00:00Z",
       floor: run.currentFloor,
@@ -68,10 +89,10 @@ test("档案回放器：通过 archive-model 录制的完整单层轨迹（进�
     });
   };
   const recordSnapshot = () => {
-    const next = archiveModel.reduce(
+    const next = reduceArchive(
       state.run,
       state.floor,
-      archiveModel.snapshot(toArchiveLabyrinth(run), "char-1", t++, "server")
+      createArchiveSnapshot(toArchiveLabyrinth(run), "char-1", t++, "server")
     );
     if (next) state = next;
   };
@@ -106,9 +127,9 @@ test("档案回放器：通过 archive-model 录制的完整单层轨迹（进�
   assert.equal(S.useShroud(run, remoteChallenge.id).succeeded, true);
   recordSnapshot();
 
-  // Replay decoded floor archive!
-  const packed = archiveModel.encodeAppend(state.floor);
-  const decodedFloor = archiveModel.decode(packed);
+  // Replay decoded floor archive (gzip-chunks-v2 round-trip)!
+  const packed = await encodeArchiveAppend(state.floor);
+  const decodedFloor = await decodeArchiveFloor(packed);
   const report = R.replayFloorArchive(decodedFloor, {
     torchItemHrid: "/items/basic_torch",
     shroudItemHrid: "/items/expert_shroud",
@@ -129,7 +150,6 @@ test("档案回放器：通过 archive-model 录制的完整单层轨迹（进�
 });
 
 test("档案回放器：能准确检出揭示集合、斗篷变体、火把消耗与非法排队的差异明细", () => {
-  const archiveModel = loadArchiveModel();
   const run = S.createRun({
     startFloor: 5,
     seed: 99,
@@ -148,10 +168,10 @@ test("档案回放器：能准确检出揭示集合、斗篷变体、火把消�
   r10.recommendedLevel = 100;
 
   let t = 500;
-  let state = archiveModel.reduce(null, null, archiveModel.snapshot(toArchiveLabyrinth(run), "char-2", t++, "server"));
+  let state = reduceArchive(null, null, createArchiveSnapshot(toArchiveLabyrinth(run), "char-2", t++, "server"));
 
   // Send an illegal path queue to disconnected (3,3).
-  state = archiveModel.reduce(state.run, state.floor, {
+  state = reduceArchive(state.run, state.floor, {
     identity: "char-2",
     startedAt: "2026-12-13T00:00:00Z",
     floor: 5,
@@ -163,7 +183,7 @@ test("档案回放器：能准确检出揭示集合、斗篷变体、火把消�
   });
 
   // Shroud (1,0) -> reveals (2,0) and (1,1), consumes 1 shroud.
-  state = archiveModel.reduce(state.run, state.floor, {
+  state = reduceArchive(state.run, state.floor, {
     identity: "char-2",
     startedAt: "2026-12-13T00:00:00Z",
     floor: 5,
@@ -176,10 +196,10 @@ test("档案回放器：能准确检出揭示集合、斗篷变体、火把消�
   S.useShroud(run, r10.id);
   // Corrupt torch count by -2 to simulate an unexpected torch discrepancy.
   run.supplies.torchCount -= 2;
-  state = archiveModel.reduce(
+  state = reduceArchive(
     state.run,
     state.floor,
-    archiveModel.snapshot(toArchiveLabyrinth(run), "char-2", t++, "server")
+    createArchiveSnapshot(toArchiveLabyrinth(run), "char-2", t++, "server")
   );
 
   // Replay with variant shroudRevealsNeighbors=false -> MUST flag reveal mismatch, torch mismatch, and pathability mismatch!
@@ -198,7 +218,6 @@ test("档案回放器：能准确检出揭示集合、斗篷变体、火把消�
 });
 
 test("档案回放器：专家火把触发保留（消耗 0）时判定一致并统计保留率", () => {
-  const archiveModel = loadArchiveModel();
   const run = S.createRun({
     startFloor: 1,
     seed: 1,
@@ -210,16 +229,16 @@ test("档案回放器：专家火把触发保留（消耗 0）时判定一致并
   delete S.roomAt(run, 1, 0).monsterHrid;
 
   let t = 10;
-  let state = archiveModel.reduce(null, null, archiveModel.snapshot(toArchiveLabyrinth(run), "char-3", t++, "server"));
+  let state = reduceArchive(null, null, createArchiveSnapshot(toArchiveLabyrinth(run), "char-3", t++, "server"));
 
   const beforeTorch = run.supplies.torchCount;
   S.enterRoom(run, 1);
   // Force preserved outcome (0 torches spent on first entry).
   run.supplies.torchCount = beforeTorch;
-  state = archiveModel.reduce(
+  state = reduceArchive(
     state.run,
     state.floor,
-    archiveModel.snapshot(toArchiveLabyrinth(run), "char-3", t++, "server")
+    createArchiveSnapshot(toArchiveLabyrinth(run), "char-3", t++, "server")
   );
 
   const report = R.replayFloorArchive(state.floor, {

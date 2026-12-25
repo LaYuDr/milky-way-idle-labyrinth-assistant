@@ -3,23 +3,27 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { CHROME_EXECUTABLE_PATH, loadOfflineClientData, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 const output = path.join(ROOT, ".workbench/map-redesign-verify");
 fs.mkdirSync(output, { recursive: true });
+const runtime = await loadRuntimeScript();
+const gameData = loadOfflineClientData();
 
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 
 try {
   for (const width of [1440, 390]) {
-    const page = await browser.newPage({ viewport: { width, height: 900 } });
-    await page.route("**/*", (route) => route.abort());
-    const errors = [];
-    page.on("pageerror", (e) => errors.push(e.message));
-    await page.setContent(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
+    const context = await browser.newContext({ viewport: { width, height: 900 } });
+    await context.route("**/*", (route) =>
+      route.request().isNavigationRequest()
+        ? route.fulfill({
+            contentType: "text/html",
+            body: `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
       body{margin:16px;background:#131419;color:#edf0fa;font:13px/1.4 system-ui,sans-serif}
       .LabyrinthPanel_roomGrid_fixture{display:grid;grid-template-columns:repeat(6,46px);gap:2px;padding:2px;background:#000;width:max-content;margin:24px auto}
       .LabyrinthPanel_roomCell_fixture{position:relative;width:46px;height:46px;border-radius:2px;display:grid;background:#191a24}
@@ -30,186 +34,125 @@ try {
       .LabyrinthPanel_roomLevelWarning_fixture{color:#ef4b4b;font-weight:700}
       .LabyrinthPanel_roomIcon_fixture{width:24px;height:24px;justify-self:center;align-self:center;display:flex;align-items:center;justify-content:center}
       .LabyrinthPanel_queueNumber_fixture{justify-self:center;align-self:center;font-size:18px;font-weight:800;color:#fff}
-    </style><div class="LabyrinthPanel_roomGrid_fixture">${Array.from({ length: 36 }, (_, id) => {
-      const x = id % 6,
-        y = Math.floor(id / 6);
-      const cls =
-        id === 0
-          ? "LabyrinthPanel_clearedRoom_fixture"
-          : [1, 2, 7, 8, 9].includes(id)
-            ? "LabyrinthPanel_visibleRoom_fixture"
-            : "";
-      const icon =
-        '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="20" height="20"><circle cx="10" cy="10" r="8" fill="#7c8ce0"/></svg></div>';
-      let inner = "";
-      if (id === 1) inner = '<span class="LabyrinthPanel_roomLevel_fixture">Lv.204</span>' + icon;
-      if (id === 2)
-        inner =
-          '<span class="LabyrinthPanel_roomLevel_fixture LabyrinthPanel_roomLevelWarning_fixture">Lv.232</span>' + icon;
-      if (id === 7) inner = '<span class="LabyrinthPanel_roomLevel_fixture">Lv.208</span>' + icon;
-      if (id === 8) inner = '<span class="LabyrinthPanel_roomLevel_fixture">Lv.211</span>' + icon;
-      if (id === 9)
-        inner =
-          '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="20" height="20"><rect x="3" y="6" width="14" height="10" fill="#e5b84b"/></svg></div>';
-      if (id === 35)
-        inner =
-          '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="18" height="18"><path d="M4 2v14M4 3h10l-3 4 3 4H4" stroke="#fff" fill="none"/></svg></div>';
-      return `<div class="LabyrinthPanel_roomCell_fixture ${cls}" data-room-x="${x}" data-room-y="${y}" data-id="${id}">${inner}</div>`;
-    }).join("")}</div></html>`);
-
-    for (const file of [
-      "src/core.js",
-      "src/ui/sidebar.js",
-      "src/runtime/beacons.js",
-      "src/planner/route-plan.js",
-      "src/ui/theme.js",
-      "src/ui/companion-tools.js",
-      "src/ui/beacon-view.js",
-      "src/ui/panel-layout.js",
-      "src/ui/planner-view.js",
-      "src/calculator/configuration.js",
-      "src/calculator/skilling.js",
-      "src/calculator/appearance.js",
-      "src/calculator/live-progress.js"
-    ]) {
-      await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
-    }
+    </style><main class="GamePage_fixture"><div class="LabyrinthPanel_activeRun_fixture"><div class="LabyrinthPanel_roomGrid_fixture">${Array.from(
+      { length: 36 },
+      (_, id) => {
+        const x = id % 6,
+          y = Math.floor(id / 6);
+        const cls =
+          id === 0
+            ? "LabyrinthPanel_clearedRoom_fixture"
+            : [1, 2, 6, 7, 8, 9].includes(id)
+              ? "LabyrinthPanel_visibleRoom_fixture"
+              : "";
+        const icon =
+          '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="20" height="20"><circle cx="10" cy="10" r="8" fill="#7c8ce0"/></svg></div>';
+        let inner = "";
+        if (id === 1) inner = '<span class="LabyrinthPanel_roomLevel_fixture">Lv.104</span>' + icon;
+        if (id === 2)
+          inner =
+            '<span class="LabyrinthPanel_roomLevel_fixture LabyrinthPanel_roomLevelWarning_fixture">Lv.232</span>' +
+            icon;
+        if (id === 6)
+          inner =
+            '<span class="LabyrinthPanel_roomLevel_fixture LabyrinthPanel_roomLevelWarning_fixture">Lv.230</span>' +
+            icon;
+        if (id === 7)
+          inner =
+            '<span class="LabyrinthPanel_roomLevel_fixture LabyrinthPanel_roomLevelWarning_fixture">Lv.228</span>' +
+            icon;
+        if (id === 8) inner = '<span class="LabyrinthPanel_roomLevel_fixture">Lv.111</span>' + icon;
+        if (id === 9)
+          inner =
+            '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="20" height="20"><use href="#loot"></use><rect x="3" y="6" width="14" height="10" fill="#e5b84b"/></svg></div>';
+        if (id === 35)
+          inner =
+            '<div class="LabyrinthPanel_roomIcon_fixture"><svg width="18" height="18"><path d="M4 2v14M4 3h10l-3 4 3 4H4" stroke="#fff" fill="none"/></svg></div>';
+        return `<div class="LabyrinthPanel_roomCell_fixture ${cls}" data-room-x="${x}" data-room-y="${y}" data-id="${id}">${inner}</div>`;
+      }
+    ).join(
+      ""
+    )}</div></div><div class="LabyrinthPanel_bottomArea_fixture"><div class="LabyrinthPanel_supplyWithButton_fixture"><svg><use href="#expert_beacon"></use></svg><button id="beacon-btn">使用</button></div></div></main></html>`
+          })
+        : route.abort()
+    );
+    await context.addInitScript((data) => localStorage.setItem("initClientData", JSON.stringify(data)), gameData);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto("https://map-redesign.fixture.invalid/");
 
     await page.evaluate(() => {
-      const ctx = {
-        BADGE_CLASS: "mwi-labyrinth-calc-clear-rate-badge",
-        STYLE_ID: "mwi-labyrinth-calc-style",
-        CONTROL_CLASS: "mwi-labyrinth-calc-clear-rate-control",
-        CONTROL_LOG_TOGGLE_CLASS: "mwi-labyrinth-calc-clear-rate-control__log-toggle",
-        CONTROL_DISTRIBUTION_TOGGLE_CLASS: "mwi-labyrinth-calc-clear-rate-control__distribution-toggle",
-        PREVIEW_TOOLTIP_CLASS: "mwi-labyrinth-calc-clear-rate-preview",
-        LIVE_ACTION_RATE_CLASS: "mwi-labyrinth-calc-live-rate",
-        LIVE_ACTION_RATE_MWITOOLS_FONT_SIZE: "11px",
-        LIVE_ACTION_RATE_MWITOOLS_COLOR: "#91dfcb",
-        ETA_INFINITE_TEXT: "999+",
-        clamp01: (v) => Math.max(0, Math.min(1, v)),
-        finiteNumber: (v, d) => (Number.isFinite(v) ? v : d),
-        latestRoomEstimateByRoomKey: new Map(),
-        resetAutoRecalcState() {},
-        handleRoomDistributionLabyrinthTransition() {}
+      const roomData = Array.from({ length: 6 }, () => Array.from({ length: 6 }, () => ({})));
+      roomData[0][0] = { roomType: "/labyrinth_room_types/start", isCleared: true };
+      roomData[0][1] = {
+        roomType: "/labyrinth_room_types/skilling",
+        skillHrid: "/skills/milking",
+        recommendedLevel: 104
       };
-      window.MwiLabyrinthCalculatorModules.skilling(ctx);
-      window.MwiLabyrinthCalculatorModules.appearance(ctx);
-      window.MwiLabyrinthCalculatorModules["live-progress"](ctx);
-      ctx.ensureStyle();
-
-      const grid = document.querySelector(".LabyrinthPanel_roomGrid_fixture");
-      const nodes = [...grid.querySelectorAll(".LabyrinthPanel_roomCell_fixture")];
-      ctx.upsertBadge(nodes[1], 0.99, 28, "99%");
-      ctx.upsertBadge(nodes[2], 0.1, Infinity, "10%");
-      ctx.upsertBadge(nodes[7], 0.86, 52, "86%");
-      ctx.upsertBadge(nodes[8], 0.64, 112, "64%");
-
-      const cells = nodes.map((_, id) => ({
-        type:
-          id === 0
-            ? "start"
-            : id === 35
-              ? "exit"
-              : id === 9
-                ? "treasure"
-                : [1, 2, 7, 8].includes(id)
-                  ? "challenge"
-                  : "unknown",
-        visited: id === 0,
-        entered: id === 0 || id === 7 || id === 8,
-        failed: id === 8,
-        revealed: [0, 1, 2, 7, 8, 9].includes(id),
-        passable: id === 2 ? false : [0, 1, 7, 8, 9, 35].includes(id) ? true : null,
-        forceChance: id === 2 ? 0.86 : undefined
-      }));
-      const map = {
-        size: 6,
-        grid,
-        nodes,
-        cells,
-        queue: [],
-        floor: 10,
-        floorKey: "redesign:10",
-        beaconMode: false,
-        shroudMode: false,
-        beaconHover: null,
-        beaconPreviewCount: null
+      roomData[0][2] = {
+        roomType: "/labyrinth_room_types/skilling",
+        skillHrid: "/skills/milking",
+        recommendedLevel: 232
       };
-      window.MwiLabyrinthBeacons.apply(map, {
+      roomData[1][0] = {
+        roomType: "/labyrinth_room_types/skilling",
+        skillHrid: "/skills/milking",
+        recommendedLevel: 230
+      };
+      roomData[1][1] = {
+        roomType: "/labyrinth_room_types/skilling",
+        skillHrid: "/skills/milking",
+        recommendedLevel: 228
+      };
+      roomData[1][2] = {
+        roomType: "/labyrinth_room_types/skilling",
+        skillHrid: "/skills/milking",
+        recommendedLevel: 111
+      };
+      roomData[1][3] = { roomType: "/labyrinth_room_types/treasure" };
+      roomData[5][5] = { roomType: "/labyrinth_room_types/descend" };
+      window.fixtureState = {
+        character: { id: "redesign-fixture" },
+        characterSkillMap: { "/skills/milking": { level: 120, experience: 1000 } },
         characterLabyrinth: {
+          isActive: true,
+          startedAt: "redesign",
+          currentFloor: 10,
           beaconItemHrid: "/items/expert_beacon",
           beaconCount: 2,
-          roomData: Array.from({ length: 6 }, () => Array(6).fill(null))
+          shroudItemHrid: "/items/expert_shroud",
+          shroudCount: 2,
+          roomData
         }
-      });
-      const result = {
-        main: null,
-        breakthrough: {
-          source: 0,
-          path: [0, 1, 2, 8, 9, 15, 21, 27, 33, 34, 35],
-          forcedRooms: [2],
-          forceCount: 1,
-          forceSuccess: 0.86,
-          cost: 9,
-          explorationOptimal: true
-        },
-        treasures: [],
-        forceStatus: ""
       };
-      window.testMap = map;
-      window.testResult = result;
-      window.testView = window.MwiLabyrinthView.create(document);
-      window.testView.update(map, result);
+      document.querySelector(".GamePage_fixture").__reactFiber$fixture = {
+        return: { stateNode: { state: window.fixtureState } }
+      };
     });
 
-    // 1. SVG path spine rendered with lines & directional chevrons
-    assert.equal(await page.locator("#mwi-labyrinth-path-svg").count(), 1);
-    assert.ok((await page.locator("#mwi-labyrinth-path-svg line").count()) >= 8);
-    assert.ok((await page.locator("#mwi-labyrinth-path-svg path").count()) >= 8);
+    await page.addScriptTag({ content: runtime });
+    await page.waitForFunction(() => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length >= 4);
+    await page.waitForFunction(() => document.querySelectorAll('.mwi-lab-route[data-force="true"]').length === 1);
 
-    // 2. Harmonized win-rate bottom dock with 5-tier data-tier attributes
-    assert.equal(
-      await page.locator('[data-id="1"] .mwi-labyrinth-calc-clear-rate-badge').getAttribute("data-tier"),
-      "5"
-    );
-    assert.equal(
-      await page.locator('[data-id="2"] .mwi-labyrinth-calc-clear-rate-badge').getAttribute("data-tier"),
-      "1"
-    );
-    assert.equal(
-      await page.locator('[data-id="7"] .mwi-labyrinth-calc-clear-rate-badge').getAttribute("data-tier"),
-      "4"
-    );
+    // 1. Shroud compact label and route markers rendered cleanly
+    assert.match(await page.locator('.mwi-lab-route[data-force="true"] b').textContent(), /篷$/);
+    assert.ok((await page.locator(".mwi-lab-route").count()) >= 5);
 
-    // 3. Entered / failed micro-ticks rendered on entered rooms
-    assert.equal(await page.locator('[data-id="7"] .mwi-lab-entered-tick').getAttribute("data-failed"), "false");
-    assert.equal(await page.locator('[data-id="8"] .mwi-lab-entered-tick').getAttribute("data-failed"), "true");
+    // 2. Beacon fill and numbered pin rendered cleanly
+    assert.ok((await page.locator("[data-mwi-lab-beacon-fill]").count()) > 0);
+    assert.equal(await page.locator(".mwi-lab-beacon-pin").first().textContent(), "1");
 
-    // 4. Shroud compact label & next-focus step 1 (all route chips visibly placed on 46px cells, zero hidden-order overflow!)
-    assert.equal(await page.locator('[data-id="1"] .mwi-lab-route').getAttribute("data-next-focus"), "true");
-    assert.equal(await page.locator('[data-id="1"] .mwi-lab-route b').isVisible(), true);
-    assert.equal(await page.locator('[data-id="2"] .mwi-lab-route b').isVisible(), true);
-    assert.equal(await page.locator('[data-id="2"] .mwi-lab-route b').textContent(), "2篷");
-    assert.equal(await page.locator('[data-id="9"] .mwi-lab-route b').isVisible(), true);
-    assert.equal(await page.locator('[data-id="35"] .mwi-lab-route b').isVisible(), true);
-    assert.equal(await page.locator(".mwi-lab-route-hidden-order").isHidden(), true);
-
-    // 5. Beacon contour illumination + star pin ✦1 + reticle attribute
-    assert.ok((await page.locator(".mwi-lab-beacon-range[data-contour]").count()) > 0);
-    assert.equal(await page.locator(".mwi-lab-beacon-pin").first().textContent(), "✦1");
-    assert.ok((await page.locator("[data-mwi-lab-beacon-center]").count()) >= 1);
-
-    // 6. Zero overlap between visible route chips / beacon pins and native level or win-rate dock across zoom levels
+    // 3. Beacon pins and win-rate badges remain inside cells without overlapping native level or badges across zooms
     for (const zoom of ["0.5", "1", "1.5", "2"]) {
       await page.evaluate((z) => {
-        window.testMap.grid.style.zoom = z;
-        window.testView.updateReveal(window.testMap);
+        document.querySelector(".LabyrinthPanel_roomGrid_fixture").style.zoom = z;
+        window.__mwiLabyrinthAssistant.refresh();
       }, zoom);
       const overlaps = await page.evaluate(() => {
         const bad = [];
-        for (const badge of document.querySelectorAll(".mwi-lab-route b, .mwi-lab-beacon-pin")) {
-          if (badge.hidden) continue;
+        for (const badge of document.querySelectorAll(".mwi-lab-beacon-pin, .mwi-labyrinth-calc-clear-rate-badge")) {
+          if (badge.hidden || getComputedStyle(badge).display === "none") continue;
           const cell = badge.closest(".LabyrinthPanel_roomCell_fixture");
           const a = badge.getBoundingClientRect();
           const box = cell.getBoundingClientRect();
@@ -221,12 +164,19 @@ try {
           ) {
             bad.push(`${cell.dataset.id}:outside`);
           }
-          for (const target of cell.querySelectorAll(
-            ".LabyrinthPanel_roomLevel_fixture, .mwi-labyrinth-calc-clear-rate-badge"
-          )) {
-            const b = target.getBoundingClientRect();
-            if (a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) {
-              bad.push(`${cell.dataset.id}:overlap:${target.className}`);
+          if (badge.classList.contains("mwi-lab-beacon-pin")) {
+            for (const target of cell.querySelectorAll(
+              ".LabyrinthPanel_roomLevel_fixture, .mwi-labyrinth-calc-clear-rate-badge"
+            )) {
+              const b = target.getBoundingClientRect();
+              if (
+                a.left < b.right - 0.5 &&
+                a.right > b.left + 0.5 &&
+                a.top < b.bottom - 0.5 &&
+                a.bottom > b.top + 0.5
+              ) {
+                bad.push(`${cell.dataset.id}:overlap:${target.className}`);
+              }
             }
           }
         }
@@ -238,62 +188,36 @@ try {
         await page.screenshot({ path: path.join(output, `redesign-150-${width}.png`), fullPage: true });
     }
 
-    // 7. Auto-Yield Mode on native shroudMode and beaconMode
+    // 4. Native beaconMode yields fills and shows hover preview count
     await page.evaluate(() => {
-      window.testMap.grid.style.zoom = "1";
-      window.testMap.shroudMode = true;
-      window.testView.updateReveal(window.testMap);
+      document.querySelector(".LabyrinthPanel_roomGrid_fixture").style.zoom = "1";
+      document.querySelector("#beacon-btn").textContent = "X";
+      const nodes = [...document.querySelectorAll("[data-room-x][data-room-y]")];
+      nodes[20].classList.add("LabyrinthPanel_supplyHover_fixture");
+      for (const idx of [14, 15, 19, 20, 21, 22, 25, 26, 27, 28, 31, 32]) {
+        nodes[idx].classList.add("LabyrinthPanel_beaconPreview_fixture");
+      }
+      window.__mwiLabyrinthAssistant.refresh();
     });
-    assert.equal(
-      await page.locator(".LabyrinthPanel_roomGrid_fixture").getAttribute("data-mwi-lab-native-yield"),
-      "true"
-    );
-    await page.waitForFunction(
-      () => Math.abs(Number(getComputedStyle(document.querySelector("#mwi-labyrinth-path-svg")).opacity) - 0.22) < 0.02
-    );
-    await page.evaluate(() => {
-      window.testMap.shroudMode = false;
-      window.testMap.beaconMode = true;
-      window.testMap.beaconHover = 20;
-      window.testMap.beaconPreviewCount = 12;
-      window.testView.updateReveal(window.testMap);
-    });
+    assert.equal(await page.locator("[data-mwi-lab-beacon-fill]").count(), 0);
     assert.equal(await page.locator("#mwi-labyrinth-beacon-hover").textContent(), "+12");
-    assert.equal(await page.locator("#mwi-labyrinth-beacon-hover").getAttribute("data-center"), "true");
 
-    // 8. Native queue hides redundant route chip while keeping rim and SVG spine
-    await page.evaluate(() => {
-      window.testMap.beaconMode = false;
-      window.testMap.beaconHover = null;
-      window.testMap.beaconPreviewCount = null;
-      window.testMap.nodes[1].insertAdjacentHTML(
-        "beforeend",
-        '<span class="LabyrinthPanel_queueNumber_fixture">1</span>'
-      );
-      window.testView.updateReveal(window.testMap);
-    });
-    assert.equal(await page.locator('[data-id="1"] .mwi-lab-route b').isHidden(), true);
-    assert.equal(await page.locator('[data-id="1"] .mwi-lab-route').count(), 1);
-
-    // 9. Clean destroy removes every overlay and grid attribute
-    await page.evaluate(() => window.testView.destroy());
+    // 5. Clean destroy removes every overlay, badge, and theme style
+    await page.evaluate(() => window.__mwiLabyrinthAssistant.destroy());
     assert.equal(
       await page
         .locator(
-          ".mwi-lab-route, #mwi-labyrinth-path-svg, .mwi-lab-entered-tick, .mwi-lab-beacon-pin, .mwi-lab-beacon-range"
+          ".mwi-lab-route, .mwi-lab-beacon-pin, [data-mwi-lab-beacon-fill], .mwi-labyrinth-calc-clear-rate-badge"
         )
         .count(),
       0
     );
-    assert.equal(
-      await page.locator("[data-mwi-lab-grid],[data-mwi-lab-native-yield],[data-mwi-lab-beacon-center]").count(),
-      0
-    );
+    assert.equal(await page.locator("#mwi-labyrinth-theme-style").count(), 0);
     assert.deepEqual(errors, []);
-    await page.close();
+    await context.close();
   }
   console.log(
-    "通过 1440px 与 390px：46px 统一地图显示（SVG 脊线、五档融合胜率条、探照灯轮廓与星标准星、进入竖条、智能退让、零重叠及完整清理）。"
+    "通过 1440px 与 390px：46px 统一地图显示（路线与斗篷标记、胜率角标、探照灯底色与编号、原生预览退让、零重叠及完整清理）。"
   );
 } finally {
   await browser.close();

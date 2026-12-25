@@ -1,6 +1,6 @@
 {
   "name": "milky-way-idle-labyrinth-assistant",
-  "version": "0.12.47",
+  "version": "0.13.0",
   "private": true,
   "description": "银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。",
   "engines": {
@@ -25,6 +25,7 @@
     "eslint": "10.15.0",
     "globals": "17.9.0",
     "playwright": "^1.65.0",
-    "prettier": "3.9.6"
+    "prettier": "3.9.6",
+    "rollup": "^5.2.1"
   }
 }

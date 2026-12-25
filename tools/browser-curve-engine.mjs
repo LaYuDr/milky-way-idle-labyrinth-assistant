@@ -1,31 +1,44 @@
-/* global window */
+/* global window, document */
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import {
+  CHROME_EXECUTABLE_PATH,
+  bundleEsmSnippet,
+  loadOfflineClientData,
+  loadRuntimeScript
+} from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 // Offline browser verification for the redesigned 1..300 curve engine,
-// Worker batch shim + progress throttling, IndexedDB ArrayBuffer persistence,
+// native Worker runBatch + progress throttling, IndexedDB ArrayBuffer persistence,
 // and on-demand hover combat upgrade calculation. No game/network requests.
-const reference = JSON.parse(fs.readFileSync(path.join(ROOT, "test/fixtures/combat-engine-reference.json")));
-const files = [
-  "configuration",
-  "game-data",
-  "combat-stats",
-  "curve-store",
-  "simulation-cache",
-  "combat-experience",
-  "combat-engine",
-  "loadouts",
-  "combat",
-  "profile-fingerprint",
-  "curve-engine"
-];
+await loadRuntimeScript();
+const gameData = loadOfflineClientData();
+const reference = JSON.parse(fs.readFileSync(path.join(ROOT, "test/fixtures/combat-engine-reference.json"), "utf8"));
+const curveBundle = await bundleEsmSnippet(
+  `
+  export {
+    LABYRINTH_COMBAT_ROOM_TYPE,
+    LABYRINTH_UPGRADE_KEY_COMBAT_DAMAGE,
+    LABYRINTH_UPGRADE_KEY_ATTACK_SPEED,
+    LABYRINTH_UPGRADE_KEY_CAST_SPEED,
+    LABYRINTH_UPGRADE_KEY_CRITICAL_RATE,
+    LABYRINTH_UPGRADE_KEY_LABYRINTH_EXPERIENCE
+  } from "./src/core/config.js";
+  export { createCombatWorkerPool, prepareMwisimWorkerAssets } from "./src/engine/combat-worker-pool.js";
+  export { createCurveStore } from "./src/engine/curve-store.js";
+  export { createCurveEngine } from "./src/engine/curve-engine.js";
+  export { createFingerprintTracker } from "./src/game/fingerprint.js";
+  export { createStateReader } from "./src/game/state-reader.js";
+  `,
+  "MwiBrowserCurveHarness"
+);
 
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 
 try {
@@ -44,81 +57,126 @@ try {
 
   async function boot() {
     await page.goto("https://mwi-curve.fixture.test/");
-    for (const file of files) {
-      await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, `src/calculator/${file}.js`), "utf8") });
-    }
-    return page.evaluate(async (sampleParams) => {
-      window.metrics = {
-        batchMsgs: 0,
-        singleMsgs: 0,
-        progressMsgs: 0,
-        batchProgressMsgs: 0,
-        capabilities: null,
-        workerCount: 0
-      };
-      const NativeWorker = window.Worker;
-      window.Worker = class extends NativeWorker {
-        constructor(...args) {
-          super(...args);
-          window.metrics.workerCount += 1;
-          this.addEventListener("message", ({ data }) => {
-            if (data?.type === "ready") window.metrics.capabilities = data.capabilities || null;
-            if (data?.type === "progress") window.metrics.progressMsgs += 1;
-            if (data?.type === "batchProgress") window.metrics.batchProgressMsgs += 1;
-          });
-        }
-        postMessage(message, ...args) {
-          if (message?.type === "runBatch") window.metrics.batchMsgs += 1;
-          if (message?.type === "run") window.metrics.singleMsgs += 1;
-          super.postMessage(message, ...args);
-        }
-      };
+    await page.addScriptTag({ content: curveBundle });
+    return page.evaluate(
+      async ({ sampleParams, initData }) => {
+        window.metrics = {
+          batchMsgs: 0,
+          singleMsgs: 0,
+          progressMsgs: 0,
+          batchProgressMsgs: 0,
+          capabilities: null,
+          workerCount: 0
+        };
+        const NativeWorker = window.Worker;
+        window.Worker = class extends NativeWorker {
+          constructor(...args) {
+            super(...args);
+            window.metrics.workerCount += 1;
+            this.addEventListener("message", ({ data }) => {
+              if (data?.type === "ready") window.metrics.capabilities = data.capabilities || null;
+              if (data?.type === "progress") window.metrics.progressMsgs += 1;
+              if (data?.type === "batchProgress") window.metrics.batchProgressMsgs += 1;
+            });
+          }
+          postMessage(message, ...args) {
+            if (message?.type === "runBatch") window.metrics.batchMsgs += 1;
+            if (message?.type === "run") window.metrics.singleMsgs += 1;
+            super.postMessage(message, ...args);
+          }
+        };
 
-      const ctx = (window.ctx = {
-        destroyed: false,
-        window,
-        storage: window.localStorage,
-        storageIdentity: () => "browser-char-1",
-        combatWorkerPendingRequests: new Map(),
-        combatWorkerRequestId: 0,
-        setTimeout: window.setTimeout.bind(window),
-        clearTimeout: window.clearTimeout.bind(window),
-        listen: (target, event, handler) => target.addEventListener(event, handler)
-      });
-      for (const name of [
-        "configuration",
-        "game-data",
-        "combat-engine",
-        "loadouts",
-        "combat",
-        "profile-fingerprint",
-        "curve-engine"
-      ]) {
-        window.MwiLabyrinthCalculatorModules[name](ctx);
-      }
-      const assets = await ctx.prepareMwisimWorkerAssets();
-      const data = { ...assets.data.fallbackData, ...assets.data.originalMaps };
-      ctx.prepareMwisimWorkerAssets = async () => assets;
-      ctx.getInitClientData = () => data;
-      ctx.cachedInitClientDataRaw = JSON.stringify(data);
-      ctx.buildCombatPlayerDtoForRoom = () => ({
-        playerDto: structuredClone(sampleParams.playerDto),
-        loadoutInfo: { loadoutId: 1, loadout: { name: "Bow" }, source: "room", selectedLoadoutId: 1 }
-      });
-      ctx.getCombatCrateBuffs = () => ({ combatCrateItemHrids: [], combatBuffs: [], combatCrateSignature: "" });
-      ctx.getActiveGuildCombatShrineLevels = () => ({});
-      ctx.resolveLabyrinthUpgradeLevels = () => ({
-        [ctx.LABYRINTH_UPGRADE_KEY_COMBAT_DAMAGE]: 2,
-        [ctx.LABYRINTH_UPGRADE_KEY_ATTACK_SPEED]: 12,
-        [ctx.LABYRINTH_UPGRADE_KEY_CAST_SPEED]: 12,
-        [ctx.LABYRINTH_UPGRADE_KEY_CRITICAL_RATE]: 12,
-        [ctx.LABYRINTH_UPGRADE_KEY_LABYRINTH_EXPERIENCE]: 0
-      });
-      ctx.buildCombatInputSnapshot = () => ({});
-      ctx.deriveCombatFailureReasonFromCounts = (_tot, to, d) => (d > to ? "防御不足" : "伤害不足");
-      ctx.formatEtaText = (s) => (Number.isFinite(s) ? `${Math.ceil(s)}s` : "∞");
-      return { hasWasmModule: Boolean(assets.wasmModule) };
-    }, reference.cases[0].params);
+        const H = window.MwiBrowserCurveHarness;
+        const assets = await H.prepareMwisimWorkerAssets({ cryptoObj: window.crypto });
+        const initRaw = JSON.stringify(initData);
+        const stateReader = H.createStateReader({ doc: document, win: window });
+        stateReader.setOverrideInitClientData(initData, initRaw);
+        const fingerprintTracker = H.createFingerprintTracker({
+          getCachedInitClientDataRaw: () => initRaw,
+          storage: window.localStorage
+        });
+        const upgradeLevels = {
+          [H.LABYRINTH_UPGRADE_KEY_COMBAT_DAMAGE]: 2,
+          [H.LABYRINTH_UPGRADE_KEY_ATTACK_SPEED]: 12,
+          [H.LABYRINTH_UPGRADE_KEY_CAST_SPEED]: 12,
+          [H.LABYRINTH_UPGRADE_KEY_CRITICAL_RATE]: 12,
+          [H.LABYRINTH_UPGRADE_KEY_LABYRINTH_EXPERIENCE]: 0
+        };
+        const workerPool = H.createCombatWorkerPool({
+          win: window,
+          storage: window.localStorage,
+          stateReader,
+          prepareAssets: async () => assets,
+          getIdentity: () => "browser-char-1"
+        });
+        const curveStore = H.createCurveStore({ indexedDB: window.indexedDB });
+        const curveEngine = H.createCurveEngine({
+          workerPool,
+          curveStore,
+          fingerprintTracker,
+          stateReader,
+          storage: window.localStorage,
+          win: window,
+          doc: document,
+          getIdentity: () => "browser-char-1"
+        });
+        const characterItemByLocationMap = Object.fromEntries(
+          Object.entries(sampleParams.playerDto.equipment || {})
+            .filter(([, item]) => item?.hrid)
+            .map(([eqType, item]) => [
+              eqType.replace("/equipment_types/", "/item_locations/"),
+              {
+                itemHrid: item.hrid,
+                enhancementLevel: Number(item.enhancementLevel) || 0,
+                count: 1
+              }
+            ])
+        );
+        const mockState = {
+          character: { id: "browser-char-1" },
+          characterSkillMap: Object.fromEntries(
+            Object.entries({
+              stamina: sampleParams.playerDto.staminaLevel,
+              intelligence: sampleParams.playerDto.intelligenceLevel,
+              attack: sampleParams.playerDto.attackLevel,
+              melee: sampleParams.playerDto.meleeLevel,
+              defense: sampleParams.playerDto.defenseLevel,
+              ranged: sampleParams.playerDto.rangedLevel,
+              magic: sampleParams.playerDto.magicLevel
+            }).map(([k, level]) => [`/skills/${k}`, { level: Number(level) || 100, experience: 100 }])
+          ),
+          characterInfo: {
+            labyrinthCombatDamageLevel: 2,
+            labyrinthAttackSpeedLevel: 12,
+            labyrinthCastSpeedLevel: 12,
+            labyrinthCriticalRateLevel: 12,
+            labyrinthExperienceLevel: 0
+          },
+          characterItemByLocationMap,
+          characterItemMap: characterItemByLocationMap,
+          characterSetting: {},
+          characterLabyrinth: {
+            isActive: true,
+            startedAt: "curve-run",
+            currentFloor: 1,
+            roomData: [[{}]]
+          }
+        };
+        window.harness = {
+          H,
+          initData,
+          mockState,
+          upgradeLevels,
+          workerPool,
+          curveStore,
+          curveEngine,
+          fingerprintTracker,
+          stateReader
+        };
+        return { hasWasmModule: Boolean(assets.wasmModule) };
+      },
+      { sampleParams: reference.cases[0].params, initData: gameData }
+    );
   }
 
   const initInfo = await boot();
@@ -126,10 +184,12 @@ try {
 
   // 1. Build a full 1..300 curve in real Chrome Workers with multi-core batch + adaptive transition refinement
   const buildReport = await page.evaluate(async () => {
-    const { ctx } = window;
-    await ctx.clearCurveStore();
-    const data = ctx.getInitClientData();
-    const profile = ctx.extractCombatProfile({}, data, "/monsters/shadow_archer", new Map());
+    const { H, initData, mockState, upgradeLevels, workerPool, curveEngine, fingerprintTracker } = window.harness;
+    await curveEngine.clear();
+    const profile = fingerprintTracker.extractCombatProfile(mockState, initData, "/monsters/shadow_archer", new Map(), {
+      identity: "browser-char-1",
+      labyrinthUpgradeLevels: upgradeLevels
+    });
     let maxFrameGap = 0;
     let lastTick = performance.now();
     const timer = window.setInterval(() => {
@@ -138,7 +198,7 @@ try {
       lastTick = now;
     }, 20);
     const t0 = performance.now();
-    const entry = await ctx.buildCombatCurve(profile, {
+    const entry = await curveEngine.buildCombatCurve(profile, {
       minLevel: 1,
       maxLevel: 300,
       baseTrials: 250,
@@ -147,33 +207,39 @@ try {
     });
     const buildMs = performance.now() - t0;
     window.clearInterval(timer);
-    await ctx.flushCurveStore();
+    await curveEngine.flush();
 
     // Measure 300x synchronous O(1) lookups
     const tLookup0 = performance.now();
     let totalWins = 0;
     for (let lv = 1; lv <= 300; lv++) {
-      const s = ctx.lookupCombatLevelSync(profile, lv, 1);
+      const s = curveEngine.lookupCombatLevelSync(profile, lv, 1);
       if (s) totalWins += s.successes;
     }
     const lookup300Ms = performance.now() - tLookup0;
-    const lv1 = ctx.lookupCombatLevelSync(profile, 1, 1);
-    const lv150 = ctx.lookupCombatLevelSync(profile, 150, 1);
+    const lv1 = curveEngine.lookupCombatLevelSync(profile, 1, 1);
+    const lv150 = curveEngine.lookupCombatLevelSync(profile, 150, 1);
 
     // Measure on-demand hover combat upgrades (only 1 non-maxed upgrade in fixture)
     const room = {
-      roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+      roomType: H.LABYRINTH_COMBAT_ROOM_TYPE,
       monsterHrid: "/monsters/shadow_archer",
       recommendedLevel: 1
     };
     const tHover0 = performance.now();
-    const hover1 = await ctx.ensureCombatUpgradeImpactOnHover({}, data, room, { trials: 250 });
+    const hover1 = await curveEngine.ensureCombatUpgradeImpactOnHover(mockState, initData, room, {
+      trials: 250,
+      labyrinthUpgradeLevels: upgradeLevels
+    });
     const hoverMs = performance.now() - tHover0;
     const batchesAfterHover1 = window.metrics.batchMsgs;
-    const hover2 = await ctx.ensureCombatUpgradeImpactOnHover({}, data, room, { trials: 250 });
+    const hover2 = await curveEngine.ensureCombatUpgradeImpactOnHover(mockState, initData, room, {
+      trials: 250,
+      labyrinthUpgradeLevels: upgradeLevels
+    });
     const hoverCacheHit = window.metrics.batchMsgs === batchesAfterHover1;
 
-    ctx.resetCombatSimulatorWorker();
+    workerPool.reset();
     return {
       buildMs,
       maxFrameGap,
@@ -186,13 +252,13 @@ try {
       totalWins,
       hoverMs,
       hoverCacheHit,
-      hoverDmgChance: hover1?.upgradeImpact?.[ctx.LABYRINTH_UPGRADE_KEY_COMBAT_DAMAGE]?.clearChance,
-      hoverSpdCost: hover2?.upgradeImpact?.[ctx.LABYRINTH_UPGRADE_KEY_ATTACK_SPEED]?.cost,
+      hoverDmgChance: hover1?.upgradeImpact?.[H.LABYRINTH_UPGRADE_KEY_COMBAT_DAMAGE]?.clearChance,
+      hoverSpdCost: hover2?.upgradeImpact?.[H.LABYRINTH_UPGRADE_KEY_ATTACK_SPEED]?.cost,
       metrics: window.metrics
     };
   });
 
-  assert.equal(buildReport.metrics.capabilities?.batch, true, "real Worker must activate batch shim");
+  assert.equal(buildReport.metrics.capabilities?.batch, true, "real Worker must activate batch capability");
   assert.equal(buildReport.metrics.capabilities?.throttledProgress, true);
   assert.equal(buildReport.completedLevels, 300);
   assert.equal(buildReport.refinedComplete, true);
@@ -206,18 +272,21 @@ try {
   // 2. Reload page and verify IndexedDB revives the entire 1..300 curve with 0 Worker runs!
   await boot();
   const reloadReport = await page.evaluate(async () => {
-    const { ctx } = window;
-    const data = ctx.getInitClientData();
+    const { H, initData, mockState, upgradeLevels, workerPool, curveEngine, stateReader } = window.harness;
     const room = {
-      roomType: ctx.LABYRINTH_COMBAT_ROOM_TYPE,
+      roomType: H.LABYRINTH_COMBAT_ROOM_TYPE,
       monsterHrid: "/monsters/shadow_archer",
       recommendedLevel: 1
     };
     const t0 = performance.now();
-    const result = await ctx.queryCombatRoomViaCurve({}, data, room, new Map(), null, 1000, "0,0");
+    const result = await curveEngine.queryCombatRoomViaCurve(mockState, initData, room, new Map(), null, 1000, "0,0", {
+      identity: "browser-char-1",
+      labyrinthUpgradeLevels: upgradeLevels
+    });
     const hydrateAndLookupMs = performance.now() - t0;
-    ctx.disposeCurveEngine();
-    ctx.resetCombatSimulatorWorker();
+    curveEngine.dispose();
+    workerPool.dispose();
+    stateReader.destroy();
     return {
       hydrateAndLookupMs,
       trials: result?.combatMeta?.trials,

@@ -3,35 +3,24 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { chromium } from "playwright";
-import { ARTIFACT, ROOT } from "./project.mjs";
+import { loadRuntimeScript } from "./browser-common.mjs";
 
 const workspace = process.argv[2];
-const packages = {
-  迷宫助手: path.join(ROOT, "dist", ARTIFACT)
-};
-if (workspace)
+const runtime = await loadRuntimeScript();
+
+const scripts = [["迷宫助手", runtime]];
+if (workspace) {
   for (const [name, file] of [
     ["公会助手", "dist/milky-way-idle-guild-assistant.user.js"],
     ["强化助手", "dist/mwi-layu-enhancement.user.js"],
     ["资产助手", "deliverables/mwi-layu-assets.user.js"],
     ["邀请助手", "dist/mwi-guild-invite-tracker.user.js"],
     ["配装助手", "deliverables/mwi_combat_loadout_archive.user.js"]
-  ])
-    packages[name] = path.resolve(workspace, name, file);
-
-const scripts = await Promise.all(
-  Object.entries(packages).map(async ([name, file]) => {
-    const bundle = await fs.readFile(file, "utf8");
-    function bundled(file) {
-      const marker = new RegExp("^// (?:SOURCE: |---- ).*" + file.replaceAll(".", "\\.") + "(?: ----)?\\r?$", "m");
-      const parts = bundle.split(marker);
-      assert.equal(parts.length, 2, name + " should bundle " + file + " once");
-      return parts[1].split(/^\/\/ (?:SOURCE: |---- )/m, 1)[0].trim();
-    }
-    const codec = name === "强化助手" ? bundled("lz-string.js") : "";
-    return [name, [codec, bundled("planner-game-reader.js"), bundled("planner-sidebar-link.js")].join("\n")];
-  })
-);
+  ]) {
+    const bundle = await fs.readFile(path.resolve(workspace, name, file), "utf8");
+    scripts.push([name, bundle]);
+  }
+}
 
 const destinations = [
   "https://layu.love/?mwi_entry=labyrinth#labyrinth",
@@ -52,30 +41,40 @@ const fixture = `<!doctype html><html lang="en">
     [class*="NavigationBar_minorNavigationLinks__"] { display: flex; flex-direction: column; gap: 2px; }
     .NavigationBar_minorNavigationLink__fixture { display: flex; align-items: center; gap: 8px; margin: 0 10px 4px; padding: 4px 8px; background: #26273a; font: 500 13px/1.4 system-ui; }
   </style>
+  <div class="GamePage_fixture"></div>
   <div id="root"></div></html>`;
 const gameRow = '<div class="NavigationBar_minorNavigationLink__fixture"><span>News</span></div>';
 const toolsRow = '<div class="NavigationBar_minorNavigationLink__fixture" data-mwitools-external-link="true">Q7</div>';
 
+const FAVICON_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64"
+);
+
 async function openFixture(browser, url, width = 900) {
   const context = await browser.newContext({ viewport: { width, height: 700 }, locale: "en-US" });
-  await context.route("**/*", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body:
-        new URL(route.request().url()).hostname === "layu.love"
-          ? `<!doctype html><script>
-      const id = new URL(location.href).searchParams.get('handoff');
-      addEventListener('message', e => {
-        if (e.data?.id !== id) return;
-        if (e.data.type === 'mwi-planner-offer') e.source.postMessage({type:'mwi-planner-ready',id},e.origin);
-        if (e.data.type === 'mwi-planner-delivery') {
-          window.fixtureDelivery = e.data.payload;
-          document.title = e.data.kind + ':' + e.data.payload.schema;
-        }
-      });</script>`
-          : fixture
-    })
-  );
+  await context.route("**/*", (route) => {
+    const reqUrl = new URL(route.request().url());
+    if (reqUrl.hostname === "layu.love" && reqUrl.pathname === "/favicon.ico") {
+      return route.fulfill({ contentType: "image/png", body: FAVICON_PNG });
+    }
+    if (reqUrl.hostname === "layu.love" || reqUrl.hostname === "layu.shapez.ltd") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `<!doctype html><script>
+          const id = new URL(location.href).searchParams.get('handoff');
+          addEventListener('message', e => {
+            if (e.data?.id !== id) return;
+            if (e.data.type === 'mwi-planner-offer') e.source.postMessage({type:'mwi-planner-ready',id},e.origin);
+            if (e.data.type === 'mwi-planner-delivery') {
+              window.fixtureDelivery = e.data.payload;
+              document.title = e.data.kind + ':' + e.data.payload.schema;
+            }
+          });</script>`
+      });
+    }
+    return route.fulfill({ contentType: "text/html", body: fixture });
+  });
   const page = await context.newPage();
   await page.goto(url);
   const cdp = await context.newCDPSession(page);
@@ -113,17 +112,27 @@ async function assertTopLinks(page, names, otherRows) {
   assert.deepEqual(rows, ["labyrinth", "simulator", ...otherRows]);
 }
 
+const stateSetupSnippet = `
+  (() => {
+    const state = {
+      character: { id: 51, name: "Entry QA" },
+      characterSkillMap: { "/skills/attack": { level: 5, experience: 100 } },
+      characterItemMap: {},
+      characterLabyrinth: null
+    };
+    const gamePage = document.querySelector(".GamePage_fixture");
+    if (gamePage) gamePage.__reactFiber$fixture = { return: { stateNode: { state } } };
+    globalThis.mwi = { game: { state } };
+  })();
+`;
+
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   for (const [name, source] of scripts) {
     const { context, page, run } = await openFixture(browser, gameUrl);
     try {
       // Each copy runs in its own JS world with synthetic game state and no sync userscript.
-      await run(
-        name,
-        `globalThis.mwi = {game:{state:{character:{id:51,name:"Entry QA"},characterSkillMap:{"/skills/attack":{level:5,experience:100}},characterItemMap:{}}}};` +
-          source
-      );
+      await run(name, stateSetupSnippet + source);
       assert.equal(await page.locator(selector).count(), 0);
       await mountSidebar(page, sidebar.replace("</div>", `${gameRow}</div>`));
       await assertTopLinks(page, english, ["News"]);
@@ -146,7 +155,9 @@ try {
     try {
       await page.evaluate(() => globalThis.localStorage.setItem("i18nextLng", "zh-CN"));
       // Run all copies in separate isolated worlds, alternating which one starts first.
-      for (const [name, source] of width < 900 ? scripts : [...scripts].reverse()) await run(name, source);
+      for (const [name, source] of width < 900 ? scripts : [...scripts].reverse()) {
+        await run(name, stateSetupSnippet + source);
+      }
       await mountSidebar(page, sidebar.replace("</div>", `${gameRow}</div>`));
       await assertTopLinks(page, chinese, ["News"]);
       const links = page.locator(selector);

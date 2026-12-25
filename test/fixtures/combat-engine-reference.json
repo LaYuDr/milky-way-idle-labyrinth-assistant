@@ -1,6 +1,6 @@
 {
   "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "facc5036b073755c6c9ca9d659f02e15459af24c218a4339a9f25eeb9c67e044",
+  "wasmSha256": "689736000900971042b41542e75bbd6e0b809b5af8f7342eddf7c343bb47fc85",
   "cases": [
     {
       "params": {
@@ -719,7 +719,7 @@
         "successes": 0,
         "failedByDeath": 16,
         "failedByTimeout": 1,
-        "totalSpentSeconds": 1513.9512195121958
+        "totalSpentSeconds": 1510.7317073170739
       }
     },
     {

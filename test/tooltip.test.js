@@ -1,8 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const {
+  installTooltipDelegate,
+  destroyTooltipDelegate,
+  setElementTooltip,
+  createRoomPreviewTooltip
+} = require("../src/ui/tooltip.js");
 
 function createTooltipDom() {
   const docListeners = new Map();
@@ -95,25 +98,6 @@ function createTooltipDom() {
     removeAttribute(name) {
       this.attributes.delete(name);
     }
-    matches(selector) {
-      const parts = selector.split(",").map((s) => s.trim());
-      return parts.some((sel) => {
-        if (sel.startsWith("#")) return this.id === sel.slice(1);
-        if (sel === '[id^="mwi-labyrinth-"]') return this.id.startsWith("mwi-labyrinth-");
-        if (sel === '[class*="mwi-labyrinth-"]') return this._className.includes("mwi-labyrinth-");
-        if (sel === '[class*="mwi-lab-"]') return this._className.includes("mwi-lab-");
-        if (sel === "[data-mwi-lab-tip]") return this.dataset.mwiLabTip !== undefined;
-        return false;
-      });
-    }
-    closest(selector) {
-      let cur = this;
-      while (cur) {
-        if (cur.matches(selector)) return cur;
-        cur = cur.parentElement;
-      }
-      return null;
-    }
     getBoundingClientRect() {
       return this.rect;
     }
@@ -176,31 +160,12 @@ function createTooltipDom() {
     for (const item of queue) item.fn();
   }
 
-  const sandbox = {
-    globalThis: null,
-    console,
-    Math,
-    Number,
-    Object,
-    Array,
-    Map,
-    Set,
-    WeakMap,
-    Date,
-    String,
-    Boolean
-  };
-  sandbox.globalThis = sandbox;
-  vm.createContext(sandbox);
-  const src = fs.readFileSync(path.join(__dirname, "../src/ui/tooltip.js"), "utf8");
-  vm.runInContext(src, sandbox, { filename: "src/ui/tooltip.js" });
-
-  return { Tooltip: sandbox.MwiLabyrinthTooltip, doc, win, flushTimers, MockElement };
+  return { doc, win, flushTimers };
 }
 
-test("tooltip renders structured specs, suppresses native title, and flips cleanly inside viewport", () => {
-  const { Tooltip, doc, flushTimers } = createTooltipDom();
-  const ctrl = Tooltip.install(doc);
+test("tooltip renders structured specs without closest(), suppresses native title, and flips cleanly inside viewport", () => {
+  const { doc, flushTimers } = createTooltipDom();
+  const ctrl = installTooltipDelegate(doc);
   assert.ok(ctrl);
   ctrl.element.rect = { left: 0, top: 0, right: 160, bottom: 50, width: 160, height: 50 };
 
@@ -208,12 +173,12 @@ test("tooltip renders structured specs, suppresses native title, and flips clean
   panel.id = "mwi-labyrinth-planner";
   doc.body.append(panel);
 
-  // 1. Structured rich tooltip (no native title attribute ever set).
+  // 1. Structured rich tooltip (no native title attribute ever set; zero closest() needed).
   const chip = doc.createElement("span");
-  chip.className = "mwi-lab-torch-chip";
-  chip.rect = { left: 20, top: 12, right: 52, bottom: 32, width: 32, height: 20 }; // near top edge -> should flip bottom
+  chip.className = "mwi-lab-chip";
+  chip.rect = { left: 20, top: 12, right: 52, bottom: 32, width: 32, height: 20 };
   panel.append(chip);
-  Tooltip.set(chip, {
+  setElementTooltip(chip, {
     title: "巨蝎",
     badge: "必红",
     tone: "danger",
@@ -226,11 +191,11 @@ test("tooltip renders structured specs, suppresses native title, and flips clean
   assert.equal(ctrl.element.hidden, false);
   assert.equal(ctrl.element.dataset.open, "true");
   assert.equal(ctrl.element.dataset.tone, "danger");
-  assert.equal(ctrl.element.dataset.placement, "bottom"); // flipped below because top=12 < tipH(50)+gap(8)
+  assert.equal(ctrl.element.dataset.placement, "bottom");
   assert.match(ctrl.element.textContent, /巨蝎/);
   assert.match(ctrl.element.textContent, /必红/);
   assert.match(ctrl.element.textContent, /≥ 184 级/);
-  assert.equal(ctrl.element.style.left, "8px"); // clamped to viewport margin
+  assert.equal(ctrl.element.style.left, "8px");
 
   // 2. Auto-interception of native title on assistant elements stashes and restores title cleanly.
   const btn = doc.createElement("button");
@@ -239,13 +204,11 @@ test("tooltip renders structured specs, suppresses native title, and flips clean
   panel.append(btn);
 
   doc.dispatch("pointerout", { target: chip, relatedTarget: btn });
-  // Warm transfer opens immediately without waiting for timer, and native title is stashed!
   assert.equal(btn.getAttribute("title"), null);
   assert.equal(ctrl.element.hidden, false);
   assert.equal(ctrl.element.dataset.placement, "top");
   assert.match(ctrl.element.textContent, /放大地图 10%/);
 
-  // Leaving restores native title attribute.
   doc.dispatch("pointerout", { target: btn, relatedTarget: null });
   assert.equal(ctrl.element.hidden, true);
   assert.equal(btn.getAttribute("title"), "放大地图 10%");
@@ -259,13 +222,68 @@ test("tooltip renders structured specs, suppresses native title, and flips clean
   assert.equal(nativeGameBtn.getAttribute("title"), "Native Game Hint");
   assert.equal(ctrl.element.hidden, true);
 
-  // 4. Escape dismisses an open tooltip and destroy cleans up DOM.
+  // 4. Escape dismisses an open tooltip and destroy removes tooltip DOM node.
   doc.dispatch("focusin", { target: chip });
   assert.equal(ctrl.element.hidden, false);
   doc.dispatch("keydown", { key: "Escape" });
   assert.equal(ctrl.element.hidden, true);
 
-  Tooltip.destroy(doc);
-  assert.equal(doc.getElementById(Tooltip.TOOLTIP_ID), null);
-  assert.equal(doc.getElementById(Tooltip.STYLE_ID), null);
+  destroyTooltipDelegate(doc);
+  assert.equal(doc.getElementById("mwi-labyrinth-tooltip"), null);
+});
+
+test("createRoomPreviewTooltip 直接构造生活、战斗与自动化结构化预览（无多余属性或回溯删行）", () => {
+  const { doc, win } = createTooltipDom();
+  const preview = createRoomPreviewTooltip({
+    doc,
+    win,
+    stateReader: {
+      getGameState: () => ({ characterLabyrinth: { currentFloor: 5 } }),
+      getInitClientData: () => ({})
+    },
+    resultsStore: {
+      getExperienceTargets: () => ({ milking: 100000 }),
+      getNextLevelTime: () => ({ remaining: 50000, target: 100000, hours: 0.5 })
+    }
+  });
+
+  const skillingSpec = preview.formatSkillingPreviewSpec({
+    type: "skilling",
+    skillId: "milking",
+    clearChance: 0.82,
+    expectedSecondsPerClear: 75,
+    experiencePerRoom: 5000,
+    experiencePerHour: 80000,
+    nextLevelClearChance: 0.86,
+    nextLevelExperiencePerHour: 90000,
+    efficiencyDeltaForOneLessProgressUnit: 0.08,
+    efficiencyTierClearChance: 0.9,
+    efficiencyTierExperiencePerHour: 110000,
+    speedDeltaForOneMoreAttempt: 0.05,
+    speedTierClearChance: 0.88,
+    speedTierExperiencePerHour: 105000
+  });
+  assert.equal(skillingSpec.layout, "skilling");
+  assert.equal(skillingSpec.upgradeExperience, true);
+  assert.ok(skillingSpec.sections.some((s) => s.kind === "upgrades" && s.rows.length === 3));
+
+  const combatSpec = preview.formatCombatPreviewSpec({
+    type: "combat",
+    monsterHrid: "/monsters/cyclops",
+    clearChance: 0.65,
+    expectedSecondsPerClear: 110,
+    failureReason: "伤害不足",
+    combatExperience: { experiencePerRoom: 9000, experiencePerHour: 120000 }
+  });
+  assert.equal(combatSpec.layout, "combat");
+  assert.equal(combatSpec.title, "独眼巨人");
+  const statSection = combatSpec.sections.find((s) => s.title === "战斗属性");
+  assert.ok(statSection);
+  assert.ok(statSection.rows.some((r) => r.label === "弱点" && r.value.includes("火系")));
+
+  const exitSpec = preview.formatExitPreviewSpec({ floor: 5 });
+  assert.equal(exitSpec.layout, "reward");
+  assert.match(exitSpec.title, /第 5 层/);
+
+  preview.destroy();
 });

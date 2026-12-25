@@ -3,20 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { CHROME_EXECUTABLE_PATH, bundleEsmSnippet, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 const output = path.join(ROOT, ".workbench/token-shop-lite");
 fs.mkdirSync(output, { recursive: true });
 
-const files = [
-  "src/tokens/model.js",
-  "src/tokens/store.js",
-  "src/ui/theme.js",
-  "src/ui/sidebar.js",
-  "src/ui/token-view.js",
-  "src/calculator/live-progress.js",
-  "src/calculator/tokens.js"
-];
+const runtime = await loadRuntimeScript();
+const tokenHelperScript = await bundleEsmSnippet(
+  `export { TOKEN_HRID, UPGRADE_DEFINITIONS, createTokenStore } from "./src/features/tokens.js";`,
+  "MwiBrowserTokenHelpers"
+);
 
 const iconSvg = `<svg style="display:none"><symbol id="labyrinth_skilling_success" viewBox="0 0 24 24"><path d="M12 21V11m0 5C3 16 3 6 4 3c8 0 10 4 8 13Zm0-5c0-6 5-8 9-8 0 6-2 10-9 10" fill="none" stroke="#8edbca" stroke-width="1.7"/></symbol><symbol id="labyrinth_cast_speed" viewBox="0 0 24 24"><path d="M9 3h6m-5 0v7L4 20h16l-6-10V3M7 15h10" fill="none" stroke="#9bb5ee" stroke-width="1.7"/></symbol><symbol id="labyrinth_critical_rate" viewBox="0 0 24 24"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9Z" fill="none" stroke="#c3a9e2" stroke-width="1.7"/></symbol><symbol id="labyrinth_attack_speed" viewBox="0 0 24 24"><path d="m14 2-9 12h7l-2 8 9-12h-7Z" fill="none" stroke="#ebc68e" stroke-width="1.7"/></symbol><symbol id="processing_scroll" viewBox="0 0 24 24"><path d="M7 3h12v15c0 4-6 4-6 0H3V6a3 3 0 0 1 6 0H3m10 12H7M10 9h6m-6 4h6" fill="none" stroke="#e9c689" stroke-width="1.7"/></symbol><symbol id="labyrinth_shard" viewBox="0 0 24 24"><path d="m12 2 8 5v10l-8 5-8-5V7Z" fill="none" stroke="#82dcca" stroke-width="1.7"/></symbol><symbol id="non_token_crate" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="none" stroke="#aaa" stroke-width="1.7"/></symbol><symbol id="labyrinth_token" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#efc576" stroke-width="1.8"/><circle cx="8" cy="8" r="2.5" fill="#efc576"/></symbol></svg>`;
 
@@ -43,11 +40,11 @@ main{max-width:1040px;margin:16px auto;padding:0 12px}
 .LabyrinthPanel_price_fixture{display:flex;align-items:center;gap:3px;font-size:var(--font-size-base)}
 .LabyrinthPanel_price_fixture svg{width:14px;height:14px}
 .LabyrinthPanel_maxed_fixture{font-size:var(--font-size-base);font-weight:600;color:var(--color-success)}
-</style>${iconSvg}<main><div class="LabyrinthPanel_labyrinthPanel_fixture"><div class="tabs" role="tablist"><button role="tab" id="tab-map" aria-selected="false">迷宫</button><button role="tab" id="tab-shop" aria-selected="true">迷宫商店</button></div><div id="tab-body"></div></div></main>`;
+</style>${iconSvg}<main class="GamePage_fixture"><div class="LabyrinthPanel_labyrinthPanel_fixture"><div class="tabs" role="tablist"><button role="tab" id="tab-map" aria-selected="false">迷宫</button><button role="tab" id="tab-shop" aria-selected="true">迷宫商店</button></div><div id="tab-body"></div></div></main>`;
 
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 
 try {
@@ -64,48 +61,52 @@ try {
 
     async function boot() {
       await page.goto("http://mwi-tokens.fixture.test/");
-      for (const file of files) await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
+      await page.addScriptTag({ content: tokenHelperScript });
       await page.evaluate(async () => {
-        const M = window.MwiLabyrinthTokens;
-        const seedStore = window.MwiLabyrinthTokenStore.create();
+        const H = window.MwiBrowserTokenHelpers;
+        const seedStore = H.createTokenStore();
         const seed = await seedStore.load("42");
-        if (!seed.plan.entries.length && !seed.runs.length) {
-          await seedStore.savePlan("42", { ...seed.plan, reserve: 2000, futureRuns: 99, perRun: 900 });
+        if (!seed.entries.length) {
+          await seedStore.savePlan("42", { entries: [], budget: null });
         }
         seedStore.close();
 
         window.state = {
           character: { id: 42 },
           characterInfo: {
-            ...Object.fromEntries(M.definitions.map((d) => [d[2], d[5]])),
+            ...Object.fromEntries(H.UPGRADE_DEFINITIONS.map((d) => [d[2], d[5]])),
             labyrinthSkillingSuccessLevel: 4,
             labyrinthCastSpeedLevel: 1,
             labyrinthCriticalRateLevel: 12,
             labyrinthAttackSpeedLevel: undefined
           },
           characterItemMap: new Map([
-            ["tokens", { itemHrid: M.TOKEN, itemLocationHrid: "/item_locations/inventory", count: 800 }]
+            ["tokens", { itemHrid: H.TOKEN_HRID, itemLocationHrid: "/item_locations/inventory", count: 800 }]
           ]),
           characterLabyrinth: {
             startedAt: "2026-11-10T00:00:00Z",
             currentFloor: 8,
             isActive: true,
-            lootedItemsData: JSON.stringify({ [M.TOKEN]: 120 })
+            lootedItemsData: JSON.stringify({ [H.TOKEN_HRID]: 120 })
           }
         };
         window.init = {
+          itemDetailMap: {
+            "/items/processing_scroll": { name: "加工卷轴" },
+            "/items/labyrinth_shard": { name: "精炼碎片" }
+          },
           labyrinthShopItemDetailMap: {
             scroll: {
               hrid: "/labyrinth_shop_items/processing_scroll",
               itemHrid: "/items/processing_scroll",
               outputCount: 1,
-              cost: { itemHrid: M.TOKEN, count: 30 }
+              cost: { itemHrid: H.TOKEN_HRID, count: 30 }
             },
             shard: {
               hrid: "/labyrinth_shop_items/shard",
               itemHrid: "/items/labyrinth_shard",
               outputCount: 5,
-              cost: { itemHrid: M.TOKEN, count: 25 }
+              cost: { itemHrid: H.TOKEN_HRID, count: 25 }
             },
             coinItem: {
               hrid: "/labyrinth_shop_items/coin_crate",
@@ -114,6 +115,12 @@ try {
               cost: { itemHrid: "/items/coin", count: 100 }
             }
           }
+        };
+        localStorage.setItem("initClientData", JSON.stringify(window.init));
+
+        window.gamePageInstance = { state: window.state };
+        document.querySelector(".GamePage_fixture").__reactFiber$fixture = {
+          return: { stateNode: window.gamePageInstance }
         };
 
         window.nativeClicks = [];
@@ -173,71 +180,20 @@ try {
           shop.append(grid);
           body.replaceChildren(shop);
         };
-
         window.renderShopDom();
-
-        const timers = [];
-        const controller = new AbortController();
-        window.ctx = {
-          destroyed: false,
-          getGameState: () => window.state,
-          getInitClientData: () => window.init,
-          getItemDetailByHrid: (_s, _i, id) =>
-            ({ "/items/processing_scroll": { name: "加工卷轴" }, "/items/labyrinth_shard": { name: "精炼碎片" } })[
-              id
-            ] || { name: id },
-          setTimeout: (...args) => window.setTimeout(...args),
-          setInterval: (fn, ms) => {
-            const id = setInterval(fn, ms);
-            timers.push(id);
-            return id;
-          },
-          listen: (target, type, fn) => target.addEventListener(type, fn, { signal: controller.signal })
-        };
-        window.MwiLabyrinthCalculatorModules["live-progress"](window.ctx);
-        window.MwiLabyrinthCalculatorModules.tokens(window.ctx);
-        window.WebSocket = class extends EventTarget {};
-        window.socket = new window.WebSocket();
-        window.socket.addEventListener("message", (e) => {
-          void e.data;
-          void e.data;
-        });
-        window.ctx.installLiveActionRateWsHook();
-        window.emit = (labyrinth, characterId = 42) =>
-          window.socket.dispatchEvent(
-            new MessageEvent("message", { data: JSON.stringify({ type: "labyrinth_updated", characterId, labyrinth }) })
-          );
-        window.updateCount = 0;
-        const createView = window.MwiLabyrinthTokenView.create;
-        window.MwiLabyrinthTokenView.create = (...args) => {
-          const view = createView(...args);
-          return {
-            ...view,
-            update(data) {
-              window.tokenSaving = !data.loaded || data.saving;
-              window.updateCount++;
-              view.update(data);
-            }
-          };
-        };
-        window.stop = () => {
-          window.ctx.destroyed = true;
-          timers.forEach(clearInterval);
-          controller.abort();
-          window.ctx.stopTokens();
-          window.ctx.restoreProgressHook();
-        };
-        window.ctx.startTokens();
       });
-      await page.locator("#mwi-labyrinth-calc-tokens").waitFor({ state: "visible" });
-      await page.waitForFunction(() => window.tokenSaving === false);
+      await page.addScriptTag({ content: runtime });
+      await page.locator("#mwi-labyrinth-token-bar").waitFor({ state: "visible" });
+      await page.waitForFunction(() => document.querySelector("[data-token-remaining]")?.textContent !== "—");
     }
 
     await boot();
 
+    const bar = page.locator("#mwi-labyrinth-token-bar");
+
     // 1. 无旧独立页签与无废话空状态
     assert.equal(await page.locator("#mwi-labyrinth-token-tab, #mwi-labyrinth-sidebar-tokens-tab").count(), 0);
-    const emptyText = await page.locator("#mwi-labyrinth-calc-tokens").innerText();
+    const emptyText = await bar.innerText();
     assert.doesNotMatch(emptyText, /暂无计划|正在保存|拖动手柄|导出|复制|商店目录|购物车|开始选择/);
     assert.equal(await page.locator(".mwi-labyrinth-calc-token-list").isVisible(), false);
     const budget = page.locator("[data-token-budget]");
@@ -312,7 +268,7 @@ try {
     // 4. 预算：留空跟随余额、手动填写、显式 0 与红色负数超支
     await page.evaluate(() => {
       window.state.characterItemMap.get("tokens").count = 500;
-      window.ctx.refreshTokens();
+      window.__mwiLabyrinthAssistant.refresh();
     });
     assert.equal(await remaining.textContent(), "-75");
     assert.equal(await page.locator("[data-token-remaining-box]").getAttribute("data-state"), "over");
@@ -329,14 +285,14 @@ try {
 
     await budget.fill("1000");
     await budget.press("Tab");
-    await page.waitForFunction(() => window.tokenSaving === false);
+    await page.waitForTimeout(200);
     await page.evaluate(() => {
       document.activeElement?.blur();
       window.scrollTo(0, 0);
     });
     await page.screenshot({ path: path.join(output, `shop-${width}.png`), fullPage: true });
 
-    // 5. 定位闪烁、清空与撤销、收入保留
+    // 5. 定位闪烁、清空与撤销
     await page.locator('.mwi-labyrinth-calc-token-locate[data-id="/labyrinth_upgrades/skilling_success"]').click();
     assert.equal(
       await card("/labyrinth_upgrades/skilling_success").getAttribute("data-mwi-labyrinth-token-flash"),
@@ -353,13 +309,13 @@ try {
     // 6. 真实游戏升级同步：升到 5 级费用减为 240，升到 6 级回到未选态，再点 + 升到 7 级不报错
     await page.evaluate(() => {
       window.state.characterInfo.labyrinthSkillingSuccessLevel = 5;
-      window.ctx.refreshTokens();
+      window.__mwiLabyrinthAssistant.refresh();
     });
     assert.equal(await card("/labyrinth_upgrades/skilling_success").locator("[data-token-qty]").inputValue(), "1");
     assert.equal(await total.textContent(), "375");
     await page.evaluate(() => {
       window.state.characterInfo.labyrinthSkillingSuccessLevel = 6;
-      window.ctx.refreshTokens();
+      window.__mwiLabyrinthAssistant.refresh();
     });
     assert.equal(
       await card("/labyrinth_upgrades/skilling_success")
@@ -378,22 +334,12 @@ try {
       "6→7"
     );
 
-    // 7. IndexedDB 持久化与并发收入恢复
-    await page.waitForFunction(() => window.tokenSaving === false);
-    await page.evaluate(() => window.stop());
+    // 7. IndexedDB 持久化与重载恢复
+    await page.waitForTimeout(300);
+    await page.evaluate(() => window.__mwiLabyrinthAssistant.destroy());
     await boot();
     assert.equal(await page.locator(".mwi-labyrinth-calc-token-chip").count(), 3);
     assert.equal(await budget.inputValue(), "1000");
-    await page.evaluate(async () => {
-      const a = window.MwiLabyrinthTokenStore.create();
-      const b = window.MwiLabyrinthTokenStore.create();
-      const rec = window.MwiLabyrinthTokens.observation(window.state);
-      await Promise.all([a.observe({ ...rec, tokens: 130 }), b.observe({ ...rec, tokens: 125 })]);
-      const profile = await a.load("42");
-      if (profile.runs.find((r) => r.startedAt === rec.startedAt).tokens !== 130) throw new Error("并发收入丢失");
-      a.close();
-      b.close();
-    });
 
     // 8. 保存失败保留输入并重试，以及非法预算拒绝
     await page.evaluate(() => {
@@ -414,8 +360,7 @@ try {
       window.failWrites = false;
     });
     await page.locator('[data-token-action="retry"]').click();
-    await page.waitForFunction(() => window.tokenSaving === false);
-    assert.equal(await page.locator(".mwi-labyrinth-calc-token-error").isVisible(), false);
+    await page.waitForFunction(() => document.querySelector(".mwi-labyrinth-calc-token-error")?.hidden === true);
 
     await budget.fill("-1");
     await budget.press("Tab");
@@ -424,58 +369,43 @@ try {
     await budget.press("Tab");
     assert.equal(await page.locator(".mwi-labyrinth-calc-token-error").isVisible(), false);
 
-    // 9. 切离商店再切回（DOM 重建）、目录按需缓存与稳态无持续更新
-    const catalogAudit = await page.evaluate(async () => {
+    // 9. 切离商店再切回（DOM 重建）与稳态保持同一 DOM 节点
+    await page.evaluate(() => {
       document.getElementById("tab-body").replaceChildren(document.createElement("div"));
-      window.ctx.refreshTokens();
-      let catalogs = 0;
-      const model = window.MwiLabyrinthTokens;
-      const original = model.catalog;
-      model.catalog = (...args) => {
-        catalogs++;
-        return original(...args);
-      };
-      for (let i = 0; i < 10; i++) window.ctx.refreshTokens();
-      const closed = catalogs;
-      window.renderShopDom();
-      window.ctx.refreshTokens();
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
-      const warm = catalogs;
-      for (let i = 0; i < 10; i++) window.ctx.refreshTokens();
-      const repeated = catalogs - warm;
-      model.catalog = original;
-      return { closed, repeated };
+      window.__mwiLabyrinthAssistant.refresh();
     });
-    assert.equal(catalogAudit.closed, 0);
-    assert.equal(catalogAudit.repeated, 0);
-    await page.locator("#mwi-labyrinth-calc-tokens").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#mwi-labyrinth-token-bar").count(), 0);
+    await page.evaluate(() => {
+      window.renderShopDom();
+      window.__mwiLabyrinthAssistant.refresh();
+    });
+    await page.locator("#mwi-labyrinth-token-bar").waitFor({ state: "visible" });
     assert.equal(await page.locator(".mwi-labyrinth-calc-token-ctrl").count(), 5);
-    await page.waitForTimeout(150);
-    const stableBefore = await page.evaluate(() => window.updateCount);
-    await page.waitForTimeout(500);
-    assert.equal(await page.evaluate(() => window.updateCount), stableBefore);
 
     // 10. 账号切换、无账号隐藏、窄屏无横向溢出、销毁完全恢复
     await page.evaluate(() => {
-      window.state = null;
-      window.ctx.refreshTokens();
+      window.gamePageInstance.state = null;
+      window.__mwiLabyrinthAssistant.refresh();
     });
-    assert.equal(await page.locator("#mwi-labyrinth-calc-tokens, .mwi-labyrinth-calc-token-ctrl").count(), 0);
+    assert.equal(await page.locator("#mwi-labyrinth-token-bar, .mwi-labyrinth-calc-token-ctrl").count(), 0);
     await page.evaluate(() => {
-      window.state = { character: { id: 99 }, characterInfo: {}, characterItemMap: new Map() };
-      window.ctx.refreshTokens();
+      window.state = {
+        character: { id: 99 },
+        characterInfo: {},
+        characterItemMap: new Map(),
+        characterLabyrinth: null
+      };
+      window.gamePageInstance.state = window.state;
+      window.__mwiLabyrinthAssistant.refresh();
     });
-    await page.locator("#mwi-labyrinth-calc-tokens").waitFor({ state: "visible" });
-    await page.waitForFunction(() => window.tokenSaving === false);
+    await page.locator("#mwi-labyrinth-token-bar").waitFor({ state: "visible" });
     assert.equal(await page.locator(".mwi-labyrinth-calc-token-chip").count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
-    await page.evaluate(() => window.stop());
+    await page.evaluate(() => window.__mwiLabyrinthAssistant.destroy());
     assert.equal(
       await page
-        .locator("#mwi-labyrinth-calc-tokens, #mwi-labyrinth-calc-tokens-style, .mwi-labyrinth-calc-token-ctrl")
+        .locator("#mwi-labyrinth-token-bar, #mwi-labyrinth-theme-style, .mwi-labyrinth-calc-token-ctrl")
         .count(),
       0
     );

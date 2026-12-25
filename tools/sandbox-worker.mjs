@@ -1,16 +1,63 @@
 // Worker thread for parallel Monte Carlo backtesting and offline C-layer value-table induction.
 import { parentPort } from "node:worker_threads";
 import { createRequire } from "node:module";
+import * as core from "../src/planner/path-solver.js";
+import * as rules from "../src/planner/rules.js";
+import * as steiner from "../src/planner/steiner.js";
+import * as beliefMod from "../src/planner/belief.js";
+import * as rollout from "../src/planner/rollout.js";
+import * as routePlan from "../src/planner/route-plan.js";
+import * as beaconsMod from "../src/planner/beacons.js";
+import * as rulesExt from "./harness/sandbox/rules-ext.js";
 
 const require = createRequire(import.meta.url);
-const core = require("../src/core.js");
-const rules = require("../src/planner/rules.js");
-const steiner = require("../src/planner/steiner.js");
-const beliefMod = require("../src/planner/belief.js");
-const rollout = require("../src/planner/rollout.js");
-const valuesMod = require("../src/planner/values.js");
-const beaconsMod = require("../src/runtime/beacons.js");
-const S = require("../tools/harness/sandbox/engine.js");
+const S = require("./harness/sandbox/engine.js");
+
+function buildOfflineValueParams(obs, { pricing = {}, valueTable = null } = {}) {
+  const base = routePlan.buildPlannerValueParams(obs, { pricing });
+  if (!valueTable) return base;
+  const nextFloor = Math.max(1, Math.floor(Number(obs?.currentFloor) || 1)) + 1;
+  const s = obs?.shroudCount ?? 0;
+  const b = obs?.beaconCount ?? 0;
+  const t = obs?.torchCount ?? 0;
+  if (rulesExt.lookupFloorValue(valueTable, nextFloor, s, b, t) === null) return base;
+
+  const sRef = Math.max(1, Math.round(s));
+  const bRef = Math.max(1, Math.round(b));
+  const tRef = Math.max(1, Math.round(t));
+  const rawShroud = Math.max(
+    0,
+    rulesExt.lookupFloorValue(valueTable, nextFloor, sRef, b, t) -
+      rulesExt.lookupFloorValue(valueTable, nextFloor, sRef - 1, b, t)
+  );
+  const beaconShadow = Math.max(
+    0,
+    rulesExt.lookupFloorValue(valueTable, nextFloor, s, bRef, t) -
+      rulesExt.lookupFloorValue(valueTable, nextFloor, s, bRef - 1, t)
+  );
+  const torchShadow = Math.max(
+    0,
+    rulesExt.lookupFloorValue(valueTable, nextFloor, s, b, tRef) -
+      rulesExt.lookupFloorValue(valueTable, nextFloor, s, b, tRef - 1)
+  );
+  const shroudShadow = rawShroud * base.shroudScale;
+  const shroudDelta = shroudShadow - rawShroud;
+  return {
+    ...base,
+    shadowSource: "value_table",
+    shadowEstimated: false,
+    torchShadowPrice: torchShadow,
+    shroudShadowPrice: shroudShadow,
+    beaconShadowPrice: beaconShadow,
+    torchUnitCost: base.torchExpectedConsumption * (base.torchDirectCost + torchShadow),
+    shroudUnitCost: base.shroudDirectCost + shroudShadow,
+    beaconUnitCost: base.beaconDirectCost + beaconShadow,
+    continuationValue: (ns, nb, nt) => {
+      const val = rulesExt.lookupFloorValue(valueTable, nextFloor, ns, nb, nt);
+      return Math.max(0, (val !== null ? val : 0) + ns * shroudDelta);
+    }
+  };
+}
 
 function makeDeepPolicy(profile, options = {}) {
   const pricing = options.pricing || {};
@@ -26,7 +73,7 @@ function makeDeepPolicy(profile, options = {}) {
 
   return function policy(obs, step) {
     if (!obs.isActive) return { type: "stop" };
-    const vp = valuesMod.buildPlannerValueParams(obs, { pricing, valueTable });
+    const vp = buildOfflineValueParams(obs, { pricing, valueTable });
     if (obs.currentFloor !== cachedFloor || !cachedMixture) {
       cachedFloor = obs.currentFloor;
       cachedMixture = beliefMod.buildFloorMixture({
@@ -98,19 +145,18 @@ function makeDeepPolicy(profile, options = {}) {
           maxBeaconScreen: options.maxBeaconScreen || 6
         });
         if (screened.length > 0) {
-          const particles = beliefMod.sampleParticles(
-            obs,
-            belief,
-            options.beaconParticles || 20,
-            ((obs.currentFloor * 100003) ^ (step * 7919) ^ 0x51a7) >>> 0
-          );
-          const coarse = rollout.estimateBeaconVoiCoarse(
-            obs,
-            screened,
-            particles,
-            { ...params, coarseParticles: particles.length },
-            cachedMixture
-          );
+          const coarse = rollout
+            .evaluateBeaconVoiChunk(
+              obs,
+              belief,
+              screened,
+              0,
+              options.beaconParticles || 20,
+              ((obs.currentFloor * 100003) ^ (step * 7919) ^ 0x51a7) >>> 0,
+              params,
+              cachedMixture
+            )
+            .sort((a, b) => b.coarseVoi - a.coarseVoi || b.screenScore - a.screenScore || a.id - b.id);
           // coarseVoi already includes both path/shroud savings AND newly discovered treasures!
           const bestB = coarse[0];
           if (bestB && bestB.coarseVoi > vp.beaconUnitCost) {
@@ -318,9 +364,9 @@ function evaluateSingleEpisode(task) {
   S.runPolicy(run, policy, { maxSteps: 250 });
 
   const exitCleared = rules.isRoomCleared({ roomData: run.roomData }, run.size - 1, run.size - 1);
-  const vp = valuesMod.buildPlannerValueParams(S.toClientView(run), { pricing, valueTable });
-  const directCosts = valuesMod.directSupplyCosts(pricing);
-  const realizedReward = valuesMod.valueOfRewardVector(run.loot, pricing);
+  const vp = buildOfflineValueParams(S.toClientView(run), { pricing, valueTable });
+  const directCosts = routePlan.directSupplyCosts(pricing);
+  const realizedReward = routePlan.valueOfRewardVector(run.loot, pricing);
   const directSpent =
     run.usedSupplies.torchesSpent * directCosts.torch +
     run.usedSupplies.shroudsUsed * directCosts.shroud +

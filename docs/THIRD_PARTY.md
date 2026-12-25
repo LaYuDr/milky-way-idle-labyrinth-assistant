@@ -18,22 +18,18 @@
 - WASM SHA-256：`57f444599979b2f6de7a23ccb21963acbfe6948b023c0eb40cf24a5c0b62308c`，与仓库 `comparison/assets/mwi_engine.wasm` 一致，运行时再次校验。
 - 作者链：原计算器 dakonglong，Rust 核心 wow121/mwi-fastsim，迷宫适配 Yinhr。上游 README 自述沿用原版 MIT 与 mwi-fastsim 来源，生成脚本声明 MIT；保留来源及现有内联声明。2026-11-15 发布准备时核对：固定 1.8.2 安装包头部声明 MIT；wow121/mwi-fastsim 当前 LICENSE 为 MIT（Copyright (c) 2026 wow121），原 JS 模拟器 LICENSE 为 MIT（Copyright (c) 2024 AmVoidGuy）。固定 Rust 核心提交没有单独 LICENSE 文件，因此同时记录其上层分发声明和当前上游许可证，不把当前文件称为该旧提交自带。完整附带声明保存在 `src/vendor/notices.js` 并进入安装包。
 
-重新导入：将固定提交的 `labyrinth-clear-rate-rust-embedded.user.js` 下载到本地后运行 `node tools/import-combat-engine.mjs <本地路径>`，再格式化目标文件并运行检查。导入工具核对完整脚本哈希和 WASM 哈希，拒绝其他版本，不访问网络、不执行下载内容。`src/calculator/combat-engine.js` 中资源标记以外为本项目的生命周期和协议适配代码。
-
-对照夹具 `test/fixtures/combat-engine-reference.json` 由该提交未修改的 `comparison/core.mjs`、`Game`、`WasmEngine` 和相同固定数据产生，覆盖十种迷宫怪物各两个等级、相同角色与种子；只保存合成输入和结果。120 秒边界用例改编自上游 `calculator/tests/deadline.test.mjs`。
+同步引擎资产：运行 `node tools/sync-labyrinth-engine.mjs` 从规划助手同步最新编译的统一战斗模拟 WASM/Worker 与 4 张引擎专有元表至 `src/engine/combat-assets.js`（完整离线目录夹具写入 `test/fixtures/combat-game-data.json`），自动执行 0 差异黄金用例与 Wilson-95 校验。
 
 ## lz-string
 
-内置版本 1.5.0，作者 Pieroxy，MIT。来源为 [固定版本源码](https://cdn.jsdelivr.net/npm/lz-string@1.5.0/libs/lz-string.js) 和 [许可证](https://cdn.jsdelivr.net/npm/lz-string@1.5.0/LICENSE)。完整许可证保留在 `src/vendor/compression.js` 头部。仅包裹为本项目命名空间并去除无用变量及模块加载分支，压缩算法未改变。
+内置版本 1.5.0 解压子集，作者 Pieroxy，MIT。来源为 [固定版本源码](https://cdn.jsdelivr.net/npm/lz-string@1.5.0/libs/lz-string.js) 和 [许可证](https://cdn.jsdelivr.net/npm/lz-string@1.5.0/LICENSE)。许可证声明保留在 `src/core/lz-decompress.js` 头部；仅保留 `decompressFromUTF16`/`decompressFromBase64`/`decompress` 供读取游戏 `initClientData` 与兼容历史挑战档案，新归档改用浏览器原生 `CompressionStream("gzip")`。
 
 ## 开发依赖
 
-Playwright 仅用于独立浏览器夹具测试，不进入用户脚本。测试请求由本地夹具响应或阻断，不使用真实账号数据。版本由 `package-lock.json` 固定。
+Rollup 与 Playwright 仅用于开发期可读打包与独立浏览器夹具测试，不进入用户脚本运行时依赖。测试请求由本地夹具响应或阻断，不使用真实账号数据。版本由 `package-lock.json` 固定。
 
-## Rust 编译依赖的附带声明
+## Rust 运行期依赖的附带声明
 
-根据固定迷宫适配提交中的 `comparison/engine/Cargo.lock`，下载 crates.io 对应版本源码包并逐一核对锁文件 SHA-256。将各包根目录的 LICENSE、COPYING、NOTICE 和 COPYRIGHT 文件完整保存在 `src/vendor/notices.js`，包含编译期依赖，避免漏项。游戏引擎字节未因此改变。
-
-版本：equivalent 1.0.2、hashbrown 0.17.1、indexmap 2.14.2、itoa 1.0.18、libm 0.2.16、memchr 2.8.3、proc-macro2 1.0.107、quote 1.0.47、rustc-hash 2.1.3、serde / serde_core / serde_derive 1.0.229、serde_json 1.0.151、smallvec 1.16.1、syn 3.0.6、unicode-ident 1.0.26、zmij 1.0.23。
+完整附带声明保存在 `src/vendor/notices.js` 并进入安装包（保留全部运行期依赖及完整 Apache-2.0 / MIT 正文，移除不进入 WASM 产物的编译期 proc-macro 依赖条目）。
 
 上游许可证：[mwi-fastsim](https://github.com/wow121/mwi-fastsim/blob/main/LICENSE)、[MWICombatSimulatorTest](https://github.com/shykai/MWICombatSimulatorTest/blob/main/LICENSE)。原作者名称与贡献分别保留，不将依赖作者表述为迷宫助手的日常维护者。

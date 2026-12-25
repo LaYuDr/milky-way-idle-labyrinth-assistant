@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { plan, neighbors, scoreRoute } = require("../src/core.js");
-const shrouds = require("../src/runtime/shrouds.js");
+const { plan, neighbors, scoreRoute } = require("../src/planner/path-solver.js");
+const { applyShrouds: applyShroudRules } = require("../src/planner/rules.js");
 const fixture = require("./fixtures/isolated-origin.json");
 function screenshot(fixture = require("./fixtures/isolated-origin.json")) {
   const cells = Array.from({ length: fixture.size ** 2 }, () => ({
@@ -23,7 +23,7 @@ function screenshot(fixture = require("./fixtures/isolated-origin.json")) {
   return { size: fixture.size, cells };
 }
 function applyShrouds(b, count, item = "/items/expert_shroud") {
-  shrouds.apply(b, {
+  applyShroudRules(b, {
     characterLabyrinth: {
       roomData: Array.from({ length: b.size }, () => Array(b.size).fill(null)),
       shroudItemHrid: item,
@@ -63,7 +63,7 @@ test("用户截图：道具数量和适用等级决定破局建议，不能跳�
   assert.equal(plan(b).main, null);
   assert.equal(plan(b).breakthrough, null);
   assert.equal(plan(b).forceStatus, "ineligible");
-  shrouds.apply(b, null);
+  applyShroudRules(b, null);
   assert.equal(plan(b).forceStatus, "unknown-item");
 });
 test("用户截图：连接打通才可续接，变红、取消和失败都不留下旧起点", () => {

@@ -1,162 +1,113 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const path = require("node:path");
+const { createAutomationSolver } = require("../src/features/automation-solver.js");
+const { createCombatRunner } = require("../src/engine/combat-runner.js");
+const { LABYRINTH_COMBAT_ROOM_TYPE } = require("../src/core/config.js");
 
-function fixture(count = 8, { upgrades = [] } = {}) {
-  const root = {};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/calculator/controller.js"), "utf8"), root);
-  const rooms = Array.from({ length: count }, (_, id) => ({
-    roomType: "combat",
-    id,
-    monsterHrid: `/monsters/m${id}`
-  }));
-  const state = { characterLabyrinth: { roomData: [rooms] } };
-  const cells = rooms.map(() => ({}));
-  const saved = new Map(),
-    badges = new Map(),
-    previews = new Map(),
-    statuses = [],
-    pending = [],
-    pendingUpgrades = [];
-  let completed = 0,
-    finished = 0;
-  let stale = false;
-  const activeUpgradeCount = upgrades.filter((u) => u.cost !== null).length;
-  const ctx = {
-    window: { crypto: require("node:crypto").webcrypto },
-    LABYRINTH_COMBAT_ROOM_TYPE: "combat",
-    LABYRINTH_SKILLING_ROOM_TYPE: "skill",
-    COMBAT_STAT_UPGRADES: upgrades.map((u) => ({ key: u.key, zh: u.zh || u.key, en: u.en || u.key })),
-    isChineseUi: () => true,
-    ensureStyle() {},
-    hidePreviewTooltip() {},
-    t: (key) => key,
-    getGameState: () => state,
-    getLabyrinthDisplaySignature: () => "floor",
-    findRoomGridCells: () => cells,
-    ensureControlPanel() {},
-    saveCombatSimTrialsSetting: (value) => value,
-    getSelectedCombatSimTrials: () => 3000,
-    getInitClientData: () => ({}),
-    buildMaxEnhancementByItem: () => ({}),
-    getLabyrinthUpgradeLevels: () => ({}),
-    getCombatUpgradeOptions: () => upgrades,
-    getCombatParallelism: () => 4,
-    createProgressTracker(total) {
-      assert.equal(total, count * 3000 * (1 + activeUpgradeCount));
-      return { add: (n) => (completed += n), finish: () => finished++ };
-    },
-    setControlStatus(status) {
-      statuses.push(status);
-    },
-    isRoomResultDisplayable: () => true,
-    upsertBadge(cell, clearChance) {
-      badges.set(cell, clearChance);
-    },
-    removeBadge(cell) {
-      badges.delete(cell);
-    },
-    updateRoomEstimate() {},
-    clearRoomEstimate() {},
-    clearCellSkillingPreview() {},
-    buildCombatPreview: (_state, room, _data, result) => ({
-      type: "combat",
-      monsterHrid: room.monsterHrid,
-      clearChance: result?.clearChance,
-      upgradeImpact: result?.upgradeImpact
-    }),
-    setCellCombatPreview(cell, preview) {
-      previews.set(cell, preview);
-    },
-    clearCellCombatPreview(cell) {
-      previews.delete(cell);
-    },
-    saveRoomResult: (_state, key, result) => saved.set(key, structuredClone(result)),
-    nextFrame: async () => {},
-    buildLabyrinthCalcDoneMessage: () => "done",
-    computeCombatRoomClearChance(_state, _data, room, _items, tracker, trials, key, options) {
-      assert.equal(options.parallel, true);
-      assert.equal(trials, 3000);
-      return new Promise((resolve, reject) => {
-        pending.push({
-          id: room.id,
-          key,
-          reject,
-          resolve() {
-            tracker.add(trials);
-            resolve({ clearChance: room.id / 10 });
-          }
-        });
-      });
-    },
-    computeCombatRoomUpgradeImpact(_state, _data, room, _items, tracker, trials, key, options) {
-      assert.equal(options.parallel, true);
-      assert.equal(options.tolerateUpgradeErrors, true);
-      return new Promise((resolve, reject) => {
-        pendingUpgrades.push({
-          id: room.id,
-          key,
-          reject,
-          resolve(outcome) {
-            tracker.add(trials * activeUpgradeCount);
-            resolve(
-              outcome || {
-                upgradeImpact: Object.fromEntries(
-                  upgrades.map((u) => [u.key, { level: u.level, cost: u.cost, clearChance: room.id / 10 + 0.05 }])
-                ),
-                failedUpgrades: []
-              }
-            );
-          }
-        });
-      });
-    }
-  };
-  root.MwiLabyrinthCalculatorModules.controller(ctx);
-  return {
-    ctx,
-    cells,
-    badges,
-    previews,
-    statuses,
-    pending,
-    pendingUpgrades,
-    saved,
-    snapshot: { state, isStale: () => stale },
-    cancel: () => (stale = true),
-    counts: () => ({ completed, finished })
-  };
-}
 const flush = () =>
   new Promise((resolve) => {
     setImmediate(resolve);
   });
 
-test("地图房间有界并行、乱序完成不串格，全部收齐后才结束", async () => {
-  const f = fixture();
-  const run = f.ctx.updateRoomBadges({ snapshot: f.snapshot });
+function createSolverFixture(count = 8) {
+  const entries = Array.from({ length: count }, (_, id) => ({
+    key: `m${id}`,
+    isCombat: true,
+    monsterHrid: `/monsters/m${id}`
+  }));
+  const state = {
+    character: { id: "char-floor-1", combatLevel: 100 },
+    characterLabyrinth: {
+      currentFloor: 3,
+      roomData: [
+        entries.map((e) => ({ roomType: LABYRINTH_COMBAT_ROOM_TYPE, monsterHrid: e.monsterHrid, recommendedLevel: 99 }))
+      ]
+    },
+    characterSetting: {}
+  };
+  const saved = new Map();
+  const statuses = [];
+  const pending = [];
+  let identity = "char-floor-1";
+  let inputRev = 0;
+
+  const solver = createAutomationSolver({
+    getGameState: () => state,
+    getInitClientData: () => ({ combatMonsterDetailMap: {} }),
+    getIdentity: () => identity,
+    getInputRevision: () => inputRev,
+    getCombatParallelism: () => 4,
+    getActiveWorkerCount: () => 4,
+    yieldControl: async () => {},
+    evaluateSkillingRoom: () => null,
+    evaluateCombatRoom: ({ room, trials, parallel }) => {
+      assert.equal(parallel, true);
+      assert.equal(trials, 2500);
+      const id = Number(room.monsterHrid.slice("/monsters/m".length));
+      return new Promise((resolve, reject) => {
+        pending.push({
+          id,
+          key: `m${id}`,
+          reject,
+          resolve() {
+            resolve({
+              clearChance: id / 10,
+              expectedSecondsPerClear: 60 + id,
+              combatMeta: { failureReason: "" }
+            });
+          }
+        });
+      });
+    }
+  });
+
+  return {
+    solver,
+    entries,
+    saved,
+    statuses,
+    pending,
+    setIdentity: (next) => {
+      identity = next;
+    },
+    bumpInput: () => {
+      inputRev += 1;
+    },
+    run: () =>
+      solver.runEstimate({
+        entries,
+        combatTrials: 2500,
+        onRowResult: (entry, record) => saved.set(entry.key, structuredClone(record)),
+        onStatus: (status) => statuses.push(status)
+      })
+  };
+}
+
+test("房间有界并行、乱序完成不串格，全部收齐后才结束", async () => {
+  const f = createSolverFixture(8);
+  const run = f.run();
   assert.equal(f.pending.length, 4);
   f.pending[2].resolve();
   await flush();
-  assert.equal(f.saved.get("2,0").clearChance, 0.2);
+  assert.equal(f.saved.get("m2").clearChance, 0.2);
   assert.equal(f.pending.length, 5);
-  assert.equal(f.counts().finished, 0);
+  assert.equal(f.solver.isRunning(), true);
   for (let i = 0; i < 8; i++) {
     if (i !== 2) f.pending[i].resolve();
     await flush();
   }
-  assert.equal(await run, true);
+  const outcome = await run;
+  assert.equal(outcome.started, true);
+  assert.equal(outcome.cancelled, false);
+  assert.equal(outcome.errorCount, 0);
   assert.equal(f.saved.size, 8);
-  for (let i = 0; i < 8; i++) assert.equal(f.saved.get(`${i},0`).clearChance, i / 10);
-  assert.deepEqual(f.counts(), { completed: 24000, finished: 1 });
+  for (let i = 0; i < 8; i++) assert.equal(f.saved.get(`m${i}`).clearChance, i / 10);
+  assert.equal(f.solver.isRunning(), false);
 });
 
-test("单个房间失败不拖停其余房间，其余结果正常保存并明确列出失败项，可重新计算", async (t) => {
-  t.mock.method(console, "error", () => {});
-  const f = fixture();
-  const run = f.ctx.updateRoomBadges({ snapshot: f.snapshot });
+test("单个房间失败不拖停其余房间，其余结果正常保存并明确列出失败项，可重新计算", async () => {
+  const f = createSolverFixture(8);
+  const run = f.run();
   f.pending[0].reject(new Error("test failure"));
   await flush();
   assert.equal(f.pending.length, 5, "remaining rooms continue dispatching after a single failure");
@@ -164,77 +115,112 @@ test("单个房间失败不拖停其余房间，其余结果正常保存并明�
     f.pending[i].resolve();
     await flush();
   }
-  assert.equal(await run, true);
-  assert.equal(f.saved.size, 7);
-  assert.equal(f.saved.has("0,0"), false);
-  for (let i = 1; i < 8; i++) assert.equal(f.saved.get(`${i},0`).clearChance, i / 10);
-  assert.equal(f.ctx.lastLabyrinthCalcHadFailures, true);
-  assert.equal(f.ctx.lastLabyrinthCalcFailedItems.length, 1);
-  assert.match(f.ctx.lastLabyrinthCalcDoneMessage, /m0 \(0,0\)/);
-  assert.match(f.ctx.lastLabyrinthCalcDoneMessage, /test failure/);
-  assert.equal(f.statuses.at(-1).error, true);
-  assert.deepEqual(f.counts(), { completed: 24000, finished: 1 });
+  const outcome = await run;
+  assert.equal(outcome.errorCount, 1);
+  assert.equal(f.saved.get("m0").status, "error");
+  assert.match(f.saved.get("m0").message, /test failure/);
+  for (let i = 1; i < 8; i++) {
+    assert.equal(f.saved.get(`m${i}`).status, "ready");
+    assert.equal(f.saved.get(`m${i}`).clearChance, i / 10);
+  }
+  assert.match(outcome.message, /1 项失败/);
 
-  const retry = f.ctx.updateRoomBadges({ snapshot: f.snapshot });
+  // Retry succeeds cleanly across all 8 entries
+  const retry = f.run();
   for (let i = 8; i < 16; i++) {
     f.pending[i].resolve();
     await flush();
   }
-  assert.equal(await retry, true);
-  assert.equal(f.ctx.lastLabyrinthCalcHadFailures, false);
-  assert.equal(f.saved.size, 8);
+  const retryOutcome = await retry;
+  assert.equal(retryOutcome.errorCount, 0);
+  assert.equal(f.saved.get("m0").status, "ready");
+  assert.equal(f.saved.get("m0").clearChance, 0);
 });
 
-test("先完成全图基础胜率并立即可见，再补齐战斗升级收益；单项升级失败不清空胜率并列出失败项", async (t) => {
-  t.mock.method(console, "error", () => {});
+test("战斗升级收益并发执行，单项升级失败不清空基础胜率并保留其余升级结果与进度统计", async () => {
   const upgrades = [
-    { key: "/labyrinth_upgrades/combat_damage", buff: "dmg", level: 1, cost: 80, zh: "战斗伤害" },
-    { key: "/labyrinth_upgrades/attack_speed", buff: "spd", level: 2, cost: 120, zh: "攻击速度" }
-  ];
-  const f = fixture(4, { upgrades });
-  const run = f.ctx.updateRoomBadges({ snapshot: f.snapshot });
-  assert.equal(f.pending.length, 4);
-  assert.equal(f.pendingUpgrades.length, 0, "no upgrade sims before base rooms finish");
-  // Resolve first 3 base rooms: badges and base previews appear immediately while room 4 is still running.
-  for (let i = 0; i < 3; i++) {
-    f.pending[i].resolve();
-    await flush();
-    assert.equal(f.badges.get(f.cells[i]), i / 10);
-    assert.equal(f.previews.get(f.cells[i]).upgradeImpact, undefined);
-    assert.equal(f.pendingUpgrades.length, 0, "upgrades wait until all base win rates are shown");
-  }
-  f.pending[3].resolve();
-  await flush();
-  assert.equal(f.badges.size, 4, "all base room win rates displayed before Phase 2 starts");
-  assert.equal(f.pendingUpgrades.length, 4, "Phase 2 dispatches upgrade sims after Phase 1 completes");
-  // Room 0 has one failed upgrade and one succeeded upgrade; base badge stays intact.
-  f.pendingUpgrades[0].resolve({
-    upgradeImpact: {
-      "/labyrinth_upgrades/combat_damage": { level: 1, cost: 80, clearChance: 0.15, experiencePerHour: 100 },
-      "/labyrinth_upgrades/attack_speed": { level: 2, cost: 120, clearChance: null, experiencePerHour: null }
+    {
+      key: "/labyrinth_upgrades/combat_damage",
+      buff: "/buff_uniques/labyrinth_upgrade_combat_damage",
+      level: 1,
+      cost: 80
     },
-    failedUpgrades: [{ key: "/labyrinth_upgrades/attack_speed", error: new Error("升级模拟超时") }]
+    {
+      key: "/labyrinth_upgrades/attack_speed",
+      buff: "/buff_uniques/labyrinth_upgrade_attack_speed",
+      level: 2,
+      cost: 120
+    },
+    { key: "/labyrinth_upgrades/cast_speed", buff: "/buff_uniques/labyrinth_upgrade_cast_speed", level: 12, cost: null }
+  ];
+  const pendingUpgrades = [];
+  let reportedTrials = 0;
+
+  const workerPool = {
+    runChunked: (params, tracker) =>
+      new Promise((resolve, reject) => {
+        pendingUpgrades.push({ params, tracker, resolve, reject });
+      })
+  };
+  const runner = createCombatRunner({ curveEngine: {}, workerPool });
+
+  const baseParams = {
+    playerDto: {
+      hrid: "player1",
+      labyrinthUpgrades: {
+        "/buff_uniques/labyrinth_upgrade_combat_damage": 1,
+        "/buff_uniques/labyrinth_upgrade_attack_speed": 2,
+        "/buff_uniques/labyrinth_upgrade_cast_speed": 12
+      }
+    },
+    monsterHrid: "/monsters/shadow_archer",
+    mazeDifficulty: 80,
+    mazeCrateItemHrids: [],
+    trials: 1000,
+    seed: 88421001,
+    parallel: true
+  };
+
+  const run = runner.evaluateCombatUpgradesForParams(
+    baseParams,
+    upgrades,
+    { add: (n) => (reportedTrials += n) },
+    { parallel: true, tolerateUpgradeErrors: true }
+  );
+
+  // Only the 2 non-maxed upgrades are dispatched concurrently
+  assert.equal(pendingUpgrades.length, 2);
+  pendingUpgrades[0].tracker.add(1000);
+  pendingUpgrades[0].resolve({
+    trials: 1000,
+    successes: 750,
+    failedByDeath: 0,
+    failedByTimeout: 250,
+    totalSpentSeconds: 70000,
+    xp: [1000, 0, 0, 0, 0, 0, 0]
   });
-  for (let i = 1; i < 4; i++) f.pendingUpgrades[i].resolve();
-  await flush();
-  assert.equal(await run, true);
-  assert.equal(f.badges.get(f.cells[0]), 0);
-  assert.equal(f.previews.get(f.cells[0]).upgradeImpact["/labyrinth_upgrades/combat_damage"].clearChance, 0.15);
-  assert.equal(f.saved.get("2,0").upgradeImpact["/labyrinth_upgrades/attack_speed"].clearChance, 0.25);
-  assert.equal(f.ctx.lastLabyrinthCalcHadFailures, true);
-  assert.match(f.ctx.lastLabyrinthCalcDoneMessage, /m0 \(0,0\) 升级收益\[攻击速度\]/);
-  assert.match(f.ctx.lastLabyrinthCalcDoneMessage, /升级模拟超时/);
-  assert.equal(f.counts().completed, 4 * 3000 * 3);
-  assert.equal(f.counts().finished, 1);
+  pendingUpgrades[1].tracker.add(300);
+  pendingUpgrades[1].reject(new Error("升级模拟超时"));
+
+  const outcome = await run;
+  assert.equal(outcome.upgradeImpact["/labyrinth_upgrades/combat_damage"].clearChance, 0.75);
+  assert.ok(outcome.upgradeImpact["/labyrinth_upgrades/combat_damage"].experiencePerHour > 0);
+  assert.equal(outcome.upgradeImpact["/labyrinth_upgrades/attack_speed"].clearChance, null);
+  assert.equal(outcome.upgradeImpact["/labyrinth_upgrades/cast_speed"].cost, null);
+  assert.equal(outcome.failedUpgrades.length, 1);
+  assert.equal(outcome.failedUpgrades[0].key, "/labyrinth_upgrades/attack_speed");
+  assert.match(outcome.failedUpgrades[0].error.message, /升级模拟超时/);
+  assert.equal(reportedTrials, 2000, "failed upgrade backfills remaining progress units cleanly");
 });
 
-test("换层取消时不保存旧结果、不派发剩余房间", async () => {
-  const f = fixture();
-  const run = f.ctx.updateRoomBadges({ snapshot: f.snapshot });
-  f.cancel();
+test("取消或切换角色时不保存旧结果、不派发剩余房间", async () => {
+  const f = createSolverFixture(8);
+  const run = f.run();
+  assert.equal(f.pending.length, 4);
+  f.setIdentity("char-other");
   for (const task of f.pending) task.resolve();
-  assert.equal(await run, false);
+  const outcome = await run;
+  assert.equal(outcome.cancelled, true);
   assert.equal(f.pending.length, 4);
   assert.equal(f.saved.size, 0);
-  assert.equal(f.counts().finished, 0);
 });

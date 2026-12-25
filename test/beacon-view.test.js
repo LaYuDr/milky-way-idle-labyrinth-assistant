@@ -1,24 +1,23 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const beaconsSource = fs.readFileSync(path.join(__dirname, "../src/runtime/beacons.js"), "utf8");
-const viewSource = fs.readFileSync(path.join(__dirname, "../src/ui/beacon-view.js"), "utf8");
+const beacons = require("../src/planner/beacons.js");
+const { createBeaconView } = require("../src/ui/beacon-view.js");
 
 function createMockDom() {
   const storage = new Map();
   const winListeners = new Map();
+
   class MockElement {
     constructor(tagName) {
+      this.nodeType = 1;
       this.tagName = tagName.toUpperCase();
       this.id = "";
       this.parentElement = null;
+      this.ownerDocument = null;
       this.children = [];
       this.attributes = new Map();
       this.dataset = {};
-      this.style = { zoom: "" };
+      this.style = { zoom: "", left: "", top: "", right: "" };
       this._textContent = "";
       this._className = "";
       this.hidden = false;
@@ -29,7 +28,6 @@ function createMockDom() {
       this.step = "";
       this.type = "";
       this.title = "";
-      this.htmlFor = "";
       this.offsetWidth = 60;
       this.offsetHeight = 60;
       this.clientWidth = 60;
@@ -70,6 +68,7 @@ function createMockDom() {
         if (!node) continue;
         if (node.parentElement) node.remove();
         node.parentElement = this;
+        node.ownerDocument = doc;
         this.children.push(node);
       }
     }
@@ -96,6 +95,9 @@ function createMockDom() {
       if (!this.listeners.has(type)) this.listeners.set(type, new Set());
       this.listeners.get(type).add(fn);
     }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
     dispatch(type, event = {}) {
       for (const fn of this.listeners.get(type) || []) fn(event);
     }
@@ -117,7 +119,7 @@ function createMockDom() {
       return out;
     }
     getBoundingClientRect() {
-      this.rectReads++;
+      this.rectReads += 1;
       if (this.tagName === "SPAN" && this.id === "mwi-labyrinth-beacon-hover") {
         return { left: 0, top: 0, right: 32, bottom: 20, width: 32, height: 20 };
       }
@@ -132,12 +134,31 @@ function createMockDom() {
     }
   }
 
+  const win = {
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v))
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    emit(type) {
+      for (const fn of winListeners.get(type) || []) fn();
+    }
+  };
+
   const doc = {
     head: new MockElement("head"),
     body: new MockElement("body"),
     activeElement: null,
+    defaultView: win,
     createElement(tag) {
       const node = new MockElement(tag);
+      node.ownerDocument = doc;
       if (tag === "span") {
         node.offsetWidth = 32;
         node.offsetHeight = 20;
@@ -159,33 +180,17 @@ function createMockDom() {
           return [];
         }
       };
-    },
-    defaultView: {
-      localStorage: {
-        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
-        setItem: (k, v) => storage.set(k, String(v))
-      },
-      addEventListener(type, fn) {
-        if (!winListeners.has(type)) winListeners.set(type, new Set());
-        winListeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) {
-        winListeners.get(type)?.delete(fn);
-      },
-      emit(type) {
-        for (const fn of winListeners.get(type) || []) fn();
-      }
     }
   };
-  return { doc, MockElement };
+
+  return { doc, win, MockElement };
 }
 
 function createFixture() {
-  const { doc } = createMockDom();
-  const root = {};
-  vm.runInNewContext(beaconsSource, root);
-  vm.runInNewContext(viewSource, root);
+  const { doc, win } = createMockDom();
   const grid = doc.createElement("div");
+  grid.clientWidth = 480;
+  grid.clientHeight = 480;
   doc.body.append(grid);
   const nodes = Array.from({ length: 64 }, () => {
     const cell = doc.createElement("div");
@@ -202,40 +207,36 @@ function createFixture() {
     beaconHover: null,
     beaconPreviewCount: null
   };
-  root.MwiLabyrinthBeacons.apply(map, {
+  beacons.apply(map, {
     characterLabyrinth: {
       beaconItemHrid: "/items/expert_beacon",
       beaconCount: 3,
       roomData: Array.from({ length: 8 }, () => Array(8).fill(null))
     }
   });
-  const view = root.MwiLabyrinthBeaconView.create(doc, () => {});
+  const view = createBeaconView({ doc, win, storage: win.localStorage });
   doc.body.append(view.element);
-  return { doc, grid, nodes, map, view };
+  return { doc, win, grid, nodes, map, view };
 }
 
-test("探照灯重复刷新与鼠标移动保留已有标记，仅测量和更新变化格子", () => {
-  const { doc, nodes, map, view } = createFixture();
+test("探照灯重复刷新与鼠标移动保留已有标记，零回流且仅测量和更新变化格子", () => {
+  const { win, grid, nodes, map, view } = createFixture();
   try {
     view.update(map);
     const initialPins = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin")));
-    const initialRanges = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-range")));
+    const initialFilled = nodes.filter((n) => n.getAttribute("data-mwi-lab-beacon-fill") === "preview");
     assert.equal(initialPins.length, 1);
-    assert.equal(initialRanges.length, 13);
+    assert.equal(initialFilled.length, 13);
     const totalReads = () => nodes.reduce((sum, n) => sum + n.rectReads, 0);
     const readsAfterInitial = totalReads();
     assert.equal(readsAfterInitial, 1, "only the 1 pinned cell was measured");
 
-    // Periodic idle refresh with no state change performs zero measurements and reuses exact DOM nodes.
+    // Idle refresh with no state change performs zero measurements and reuses exact pin DOM node.
     view.update(map);
     assert.equal(totalReads(), readsAfterInitial);
     assert.equal(
       nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin")))[0],
       initialPins[0]
-    );
-    assert.equal(
-      nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-range")))[0],
-      initialRanges[0]
     );
 
     // Entering beacon mode removes range fills but keeps the existing pin DOM node without re-measuring.
@@ -257,7 +258,7 @@ test("探照灯重复刷新与鼠标移动保留已有标记，仅测量和更�
     const hoverNode = nodes[22].children.find((c) => c.id === "mwi-labyrinth-beacon-hover");
     assert.equal(hoverNode.textContent, "+12");
 
-    // Moving hover to cell 23 (native expert count = 9) measures only cell 23 and preserves pins untouched.
+    // Moving hover to cell 23 measures only cell 23 and preserves pins untouched.
     map.beaconHover = 23;
     map.beaconPreviewCount = 9;
     view.update(map);
@@ -268,13 +269,21 @@ test("探照灯重复刷新与鼠标移动保留已有标记，仅测量和更�
       initialPins[0]
     );
 
-    // Explicit layout() and window resize force re-measurement for pins + hover.
-    const readsBeforeLayout = totalReads();
+    // Non-forced layout() & resize with unchanged grid dimensions do ZERO measurements (no cache bust).
+    const readsBeforeIdleLayout = totalReads();
     view.layout();
-    assert.equal(totalReads(), readsBeforeLayout + 2, "layout() re-measures active pin and hovered cell");
+    win.emit("resize");
+    assert.equal(totalReads(), readsBeforeIdleLayout);
+
+    // Explicit layout(true) forces re-measurement for active pin + hovered cell.
+    view.layout(true);
+    assert.equal(totalReads(), readsBeforeIdleLayout + 2, "layout(true) re-measures active pin and hovered cell");
+
+    // Window resize after actual grid size change re-measures active pin + hovered cell.
     const readsBeforeResize = totalReads();
-    doc.defaultView.emit("resize");
-    assert.equal(totalReads(), readsBeforeResize + 2, "resize re-measures active pin and hovered cell");
+    grid.clientWidth = 520;
+    win.emit("resize");
+    assert.equal(totalReads(), readsBeforeResize + 2, "resize with changed geometry re-measures");
 
     // Updating only hover count on the same cell updates text in place without re-measuring.
     const readsBeforeCountUpdate = totalReads();
@@ -294,10 +303,8 @@ test("增减探照灯数量只更新新增或移除的标点与范围，已有�
     const plusButton = view.element.querySelectorAll("button").find((b) => b.getAttribute("aria-label") === "增加一盏");
     assert.ok(plusButton);
     const pinBefore = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin")))[0];
-    const fillCellsBefore = new Map(
-      nodes
-        .map((n, id) => [id, n.children.find((c) => c.classList.contains("mwi-lab-beacon-range"))])
-        .filter(([, r]) => Boolean(r))
+    const filledBefore = new Set(
+      nodes.map((n, id) => (n.getAttribute("data-mwi-lab-beacon-fill") === "preview" ? id : -1)).filter((id) => id >= 0)
     );
     const readsBefore = nodes.reduce((sum, n) => sum + n.rectReads, 0);
 
@@ -309,12 +316,8 @@ test("增减探照灯数量只更新新增或移除的标点与范围，已有�
     if (preservedPin) {
       assert.equal(readsDelta, 1, "only newly added pin cell measured");
     }
-    let reusedRangeCount = 0;
-    for (const [id, oldRange] of fillCellsBefore.entries()) {
-      const currentRange = nodes[id].children.find((c) => c.classList.contains("mwi-lab-beacon-range"));
-      if (currentRange === oldRange) reusedRangeCount++;
-    }
-    assert.ok(reusedRangeCount > 0, "overlapping range cells reused their existing range node");
+    const filledAfter = nodes.filter((n) => n.getAttribute("data-mwi-lab-beacon-fill") === "preview");
+    assert.ok(filledAfter.length > filledBefore.size, "second beacon expands filled preview cells");
   } finally {
     view.destroy();
   }
@@ -324,18 +327,21 @@ test("G5：探照灯菜单在收益策略下按信息价值口径显示、遵守
   const { nodes, map, view } = createFixture();
   try {
     view.update(map);
-    assert.equal(view.getPlannedQuantity(), 1);
+    assert.equal(view.getCount(), 1);
     const previewEl = view.element.querySelectorAll("p").find((p) => p.classList.contains("mwi-lab-beacon-preview"));
     assert.ok(previewEl.textContent.includes("格揭示"));
 
     // Switch to gain strategy with positive VOI recommendation
-    view.setStrategy("gain", {
-      recommended: true,
-      centers: [{ id: 18, added: 13, targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34] }],
-      targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34],
-      value: 12.4,
-      netValue: 7.4,
-      savedShrouds: 0.85
+    view.update(map, {
+      strategy: "gain",
+      gainBeacon: {
+        recommended: true,
+        centers: [{ id: 18, added: 13, targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34] }],
+        targets: [2, 9, 10, 11, 16, 17, 18, 19, 20, 25, 26, 27, 34],
+        value: 12.4,
+        netValue: 7.4,
+        savedShrouds: 0.85
+      }
     });
     assert.equal(view.element.hidden, false);
     assert.equal(previewEl.textContent, "+13格 · 价值 ≈ 12.4 · 预计省 0.85 篷");
@@ -352,13 +358,15 @@ test("G5：探照灯菜单在收益策略下按信息价值口径显示、遵守
     // When gain strategy decides beacon VOI is insufficient
     map.beaconMode = false;
     map.beaconHover = null;
-    view.setGainBeacon({
-      recommended: false,
-      centers: [],
-      targets: [],
-      value: 1.0,
-      netValue: -3.0,
-      savedShrouds: 0.05
+    view.update(map, {
+      gainBeacon: {
+        recommended: false,
+        centers: [],
+        targets: [],
+        value: 1.0,
+        netValue: -3.0,
+        savedShrouds: 0.05
+      }
     });
     assert.equal(previewEl.textContent, "本层不建议用灯");
     assert.equal(nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-pin"))).length, 0);
@@ -378,9 +386,6 @@ test("探照灯经典显示：直接底色填充覆盖范围并使用圆形数�
 
     const filled = nodes.filter((n) => n.getAttribute("data-mwi-lab-beacon-fill") === "preview");
     assert.equal(filled.length, 13);
-    const ranges = nodes.flatMap((n) => n.children.filter((c) => c.classList.contains("mwi-lab-beacon-range")));
-    assert.equal(ranges.length, 13);
-    assert.ok(ranges.every((r) => !r.getAttribute("data-contour")));
   } finally {
     view.destroy();
   }

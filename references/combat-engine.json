@@ -4,7 +4,7 @@
   "upstreamVersion": "3.2.2",
   "upstreamCommit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
   "dataProfile": "test-server",
-  "wasmSha256": "facc5036b073755c6c9ca9d659f02e15459af24c218a4339a9f25eeb9c67e044",
+  "wasmSha256": "689736000900971042b41542e75bbd6e0b809b5af8f7342eddf7c343bb47fc85",
   "workerSha256": "5b7e68091b825fbbde27cf0b1f092dc209bd9f8772249708d94733ee13f3aba7",
   "experienceWorkerSha256": "5b7e68091b825fbbde27cf0b1f092dc209bd9f8772249708d94733ee13f3aba7",
   "dataSha256": "6adb463e2bf0569bc1fbe53ebfdf569ddff938c7943794b25577f47196b9a785",

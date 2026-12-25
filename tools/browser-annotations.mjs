@@ -1,28 +1,23 @@
 /* global window, document */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import { CHROME_EXECUTABLE_PATH, loadOfflineClientData, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 const output = path.join(ROOT, ".workbench/annotations-browser");
 fs.mkdirSync(output, { recursive: true });
 
-const engineSource = fs.readFileSync(path.join(ROOT, "src/calculator/combat-engine.js"), "utf8");
-const embeddedData = JSON.parse(
-  zlib.gunzipSync(Buffer.from(engineSource.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
-);
-const gameData = { ...embeddedData.fallbackData, ...embeddedData.originalMaps };
-const runtime = outputs()["runtime.js"];
+const gameData = loadOfflineClientData();
+const runtime = await loadRuntimeScript();
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
   .replace("<title>", '<script src="/static/js/main.fixture.chunk.js"></script><title>');
 
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 
 try {

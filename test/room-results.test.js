@@ -1,378 +1,406 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const source = fs.readFileSync(require("node:path").join(__dirname, "../src/calculator/room-results.js"), "utf8");
-function fixture(store = new Map()) {
-  let identity = "a",
-    state = {
-      characterLabyrinth: {
-        startedAt: "run1",
-        currentFloor: 1,
-        roomData: [[{ roomType: "skilling" }, { roomType: "new" }]]
-      }
-    };
-  let cells = [0, 1].map(() => ({
-    badge: null,
-    querySelector() {
-      return this.badge;
-    }
-  }));
-  const ctx = {
-    setTimeout: () => 1,
-    clearTimeout() {},
-    storageIdentity: () => identity,
-    getGameState: () => state,
-    storage: {
-      getItem: (key, owner = identity) => store.get(`${owner}:${key}`) ?? null,
-      setItem: (key, value, owner = identity) => store.set(`${owner}:${key}`, value),
-      removeItem: (key) => store.delete(`${identity}:${key}`)
+const { COMBAT_MODEL_SIGNATURE, STORAGE_KEYS } = require("../src/core/config.js");
+const { createResultsStore } = require("../src/features/results-store.js");
+const { createProgressTracker, getLabyrinthDisplaySignature } = require("../src/live/progress-tracker.js");
+
+function createFixture(store = new Map(), overrides = {}) {
+  let identity = "a";
+  let state = {
+    character: { id: "a" },
+    characterLabyrinth: {
+      startedAt: "run1",
+      currentFloor: 1,
+      roomData: [[{ roomType: "skilling" }, { roomType: "new" }]]
     },
-    bindFloorExitPreview() {},
-    skillingPreviewByCell: new WeakMap(),
-    combatPreviewByCell: new WeakMap(),
-    latestRoomEstimateByRoomKey: new Map(),
-    BADGE_CLASS: "badge",
-    isCalculableRoom: (room) => ["skilling", "new"].includes(room?.roomType),
-    removeBadge: (cell) => {
-      cell.badge = null;
-    },
-    clearCellSkillingPreview: (cell) => ctx.skillingPreviewByCell.delete(cell),
-    clearCellCombatPreview: (cell) => ctx.combatPreviewByCell.delete(cell),
-    clearRoomEstimate: (key) => ctx.latestRoomEstimateByRoomKey.delete(key),
-    findRoomGridCells: () => cells,
-    clearDisplayedRoomData() {
-      ctx.skillingPreviewByCell = new WeakMap();
-      ctx.combatPreviewByCell = new WeakMap();
-      ctx.latestRoomEstimateByRoomKey.clear();
-      for (const cell of cells) cell.badge = null;
-    },
-    upsertBadge: (cell, p, t) => {
-      cell.badge = { p, t };
-    },
-    updateRoomEstimate: (key, value) => ctx.latestRoomEstimateByRoomKey.set(key, value),
-    setCellSkillingPreview: (cell, value) => ctx.skillingPreviewByCell.set(cell, value),
-    setCellCombatPreview: (cell, value) => ctx.combatPreviewByCell.set(cell, value),
-    updateAutoRecalcBaseline: () => {
-      ctx.autoRecalcArmed = true;
-    },
-    refreshControlPanelPlacement() {},
-    getLabyrinthDisplaySignature: () => "fallback",
-    clearSingleRoomDisplay: (_state, key) => ctx.latestRoomEstimateByRoomKey.delete(key),
-    getNewCalculableRoomKeys: () => ["0,0", "1,0"],
-    runManualUpdate: async () => {},
-    setControlStatus: (v) => {
-      ctx.status = v;
+    characterSkillMap: {
+      "/skills/milking": { level: 100, experience: 100000 }
     }
   };
-  const root = { MwiLabyrinthCalculatorModules: {} };
-  vm.runInNewContext(source, root);
-  root.MwiLabyrinthCalculatorModules["room-results"](ctx);
+  let nextTimerId = 1;
+  const timers = new Map();
+  let writes = 0;
+
+  const storage = {
+    getItem: (key, owner = identity) => store.get(`${owner}:${key}`) ?? null,
+    setItem: (key, value, owner = identity) => {
+      writes += 1;
+      store.set(`${owner}:${key}`, value);
+    },
+    removeItem: (key, owner = identity) => store.delete(`${owner}:${key}`),
+    rawGet: (key) => store.get(`raw:${key}`) ?? null,
+    rawSet: (key, value) => {
+      writes += 1;
+      store.set(`raw:${key}`, value);
+    }
+  };
+
+  const resultsStore = createResultsStore({
+    storage,
+    getIdentity: () => identity,
+    getGameState: () => state,
+    getInitClientData: () => ({
+      levelExperienceTable: Array.from({ length: 200 }, (_, lv) => lv * 1000)
+    }),
+    isCalculableRoom: (room) =>
+      ["skilling", "new", "/labyrinth_room_types/skilling", "/labyrinth_room_types/combat"].includes(room?.roomType),
+    timers: {
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout(id) {
+        timers.delete(id);
+      }
+    },
+    ...overrides
+  });
+
   return {
-    ctx,
+    resultsStore,
+    storage,
     store,
+    timers,
+    getWrites: () => writes,
+    resetWrites: () => {
+      writes = 0;
+    },
     get state() {
       return state;
     },
-    get cells() {
-      return cells;
-    },
-    changeIdentity: (id) => {
+    changeIdentity(id) {
       identity = id;
+      if (state) state.character = { id };
     },
-    changeState: (v) => {
+    changeState(v) {
       state = v;
     },
-    redraw: () => {
-      cells = cells.map(() => ({
-        badge: null,
-        querySelector() {
-          return this.badge;
-        }
-      }));
+    fireTimers() {
+      for (const [id, entry] of [...timers.entries()]) {
+        timers.delete(id);
+        entry.fn();
+      }
     }
   };
 }
-function save(f, seconds = 25) {
-  f.ctx.syncRoomResultScope(f.state);
-  f.ctx.setCellSkillingPreview(f.cells[0], {
-    type: "skilling",
-    upgradePreviewVersion: 1,
-    workPower: 123,
-    speedTierClearChance: 0.9
-  });
-  f.ctx.saveRoomResult(
+
+function saveSkilling(f, seconds = 25) {
+  f.resultsStore.syncRoomResultScope(f.state);
+  f.resultsStore.saveRoomResult(
     f.state,
     "0,0",
     { clearChance: 0.8, expectedSecondsPerClear: seconds, debug: "result" },
-    f.cells[0]
+    {
+      skillingPreview: {
+        type: "skilling",
+        upgradePreviewVersion: 1,
+        workPower: 123,
+        speedTierClearChance: 0.9
+      }
+    }
   );
-  f.ctx.flushRoomResults();
+  f.resultsStore.flushRoomResults();
 }
-test("新房间与 DOM 重建保留结果，刷新恢复完整预览和无穷耗时", () => {
-  const f = fixture();
-  save(f, Infinity);
-  const signature = f.ctx.getLabyrinthDisplaySignature(f.state);
+
+test("新房间保留楼层签名与结果，刷新恢复完整预览和无穷耗时（含旧版 Infinity 标记兼容）", () => {
+  const f = createFixture();
+  saveSkilling(f, Infinity);
+  const sig = getLabyrinthDisplaySignature(f.state, "a");
   f.state.characterLabyrinth.roomData[0][1] = { roomType: "new" };
-  assert.equal(f.ctx.getLabyrinthDisplaySignature(f.state), signature);
-  f.redraw();
-  f.ctx.refreshControlPanelPlacement();
-  assert.equal(f.cells[0].badge.t, Infinity);
-  assert.equal(f.ctx.skillingPreviewByCell.get(f.cells[0]).workPower, 123);
-  assert.equal(f.ctx.latestRoomEstimateByRoomKey.size, 1);
-  assert.deepEqual(Array.from(f.ctx.getNewCalculableRoomKeys(f.state)), ["1,0"]);
-  const refreshed = fixture(f.store);
-  refreshed.ctx.refreshControlPanelPlacement();
-  assert.equal(refreshed.cells[0].badge.t, Infinity);
-  assert.equal(refreshed.ctx.skillingPreviewByCell.get(refreshed.cells[0]).speedTierClearChance, 0.9);
+  assert.equal(getLabyrinthDisplaySignature(f.state, "a"), sig);
+
+  const refreshed = createFixture(f.store);
+  refreshed.resultsStore.syncRoomResultScope(refreshed.state);
+  const loaded = refreshed.resultsStore.getSavedRoomResult(refreshed.state, "0,0");
+  assert.equal(loaded.result.expectedSecondsPerClear, Infinity);
+  assert.equal(loaded.skillingPreview.workPower, 123);
+  assert.equal(loaded.skillingPreview.speedTierClearChance, 0.9);
+
+  // Legacy Infinity marker object compatibility
+  const legacyKey = `a:${STORAGE_KEYS.ROOM_RESULTS}`;
+  f.store.set(
+    legacyKey,
+    JSON.stringify({
+      schema: 1,
+      scope: JSON.stringify(["a", "run1", 1]),
+      rooms: [
+        {
+          key: "0,0",
+          savedAt: Date.now(),
+          result: { clearChance: 0.4, expectedSecondsPerClear: { mwiLabNumber: "Infinity" }, debug: "old" },
+          skillingPreview: null,
+          combatPreview: null
+        }
+      ]
+    })
+  );
+  const fromLegacy = createFixture(f.store);
+  fromLegacy.resultsStore.syncRoomResultScope(fromLegacy.state);
+  assert.equal(
+    fromLegacy.resultsStore.getSavedRoomResult(fromLegacy.state, "0,0").result.expectedSecondsPerClear,
+    Infinity
+  );
 });
+
 test("切换角色隔离结果，临时缺数据不删除，下层或新挑战删除旧层", () => {
-  const f = fixture();
-  save(f);
+  const f = createFixture();
+  saveSkilling(f);
   const previous = f.state;
   f.changeState(null);
-  f.ctx.refreshControlPanelPlacement();
+  assert.equal(f.resultsStore.syncRoomResultScope(null), "");
   assert.equal(f.store.size, 1);
+
   f.changeState(previous);
-  f.ctx.refreshControlPanelPlacement();
   f.changeIdentity("b");
-  f.ctx.refreshControlPanelPlacement();
-  assert.equal(f.cells[0].badge, null);
+  f.resultsStore.syncRoomResultScope(f.state);
+  assert.equal(f.resultsStore.getSavedRoomResult(f.state, "0,0"), null);
+
   f.changeIdentity("a");
-  f.ctx.refreshControlPanelPlacement();
-  assert.equal(f.cells[0].badge.t, 25);
-  f.state.characterLabyrinth.currentFloor++;
-  f.ctx.refreshControlPanelPlacement();
-  assert.equal(f.cells[0].badge, null);
+  f.resultsStore.syncRoomResultScope(f.state);
+  assert.equal(f.resultsStore.getSavedRoomResult(f.state, "0,0").result.expectedSecondsPerClear, 25);
+
+  f.state.characterLabyrinth.currentFloor += 1;
+  f.resultsStore.syncRoomResultScope(f.state);
+  assert.equal(f.resultsStore.getSavedRoomResult(f.state, "0,0"), null);
   assert.equal(f.store.size, 0);
-  save(f);
+
+  saveSkilling(f);
   f.state.characterLabyrinth.startedAt = "run2";
-  f.ctx.refreshControlPanelPlacement();
-  assert.equal(f.cells[0].badge, null);
+  f.resultsStore.syncRoomResultScope(f.state);
+  assert.equal(f.resultsStore.getSavedRoomResult(f.state, "0,0"), null);
   assert.equal(f.store.size, 0);
 });
-test("自动补算不清旧结果，手动重算立即清除且刷新不会复活", async () => {
-  const f = fixture();
-  save(f);
-  await f.ctx.runManualUpdate({ trigger: "auto-new-tiles" });
-  assert.equal(f.store.size, 1);
-  f.ctx.manualUpdateRunning = true;
-  await f.ctx.runManualUpdate();
-  assert.equal(f.store.size, 1);
-  f.ctx.manualUpdateRunning = false;
-  await f.ctx.runManualUpdate();
+
+test("重置清除旧存档且刷新不会复活；未知角色、损坏存档与存储失败不影响内存态", () => {
+  const f = createFixture();
+  saveSkilling(f);
+  f.resultsStore.resetSavedRoomResults(f.state);
   assert.equal(f.store.size, 0);
-  const refreshed = fixture(f.store);
-  refreshed.ctx.refreshControlPanelPlacement();
-  assert.equal(refreshed.cells[0].badge, null);
-});
-test("未知角色、损坏存档与存储失败不影响当前计算或串用旧数据", async () => {
-  const f = fixture();
+  const refreshed = createFixture(f.store);
+  refreshed.resultsStore.syncRoomResultScope(refreshed.state);
+  assert.equal(refreshed.resultsStore.getSavedRoomResult(refreshed.state, "0,0"), null);
+
   f.changeIdentity("");
-  save(f);
+  saveSkilling(f);
   assert.equal(f.store.size, 0);
+
   f.changeIdentity("a");
-  f.store.set("a:mwi-labyrinth:calculator:room-results:v1", "broken");
-  f.ctx.refreshControlPanelPlacement();
+  f.store.set(`a:${STORAGE_KEYS.ROOM_RESULTS}`, "broken");
+  f.state.characterLabyrinth.currentFloor = 9;
+  f.resultsStore.syncRoomResultScope(f.state);
   assert.equal(f.store.size, 0);
-  f.ctx.storage.setItem = () => {};
-  save(f);
-  assert.equal(f.ctx.roomResultsStorageError, true);
-  await f.ctx.runManualUpdate({ trigger: "auto-new-tiles" });
-  assert.match(f.ctx.status.message, /保存失败/);
-  f.redraw();
-  f.ctx.restoreSavedRoomResults(f.state);
-  assert.equal(f.cells[0].badge.t, 25);
+
+  f.storage.setItem = () => {};
+  saveSkilling(f);
+  assert.equal(f.resultsStore.hasRoomResultsStorageError(), true);
+  assert.equal(f.resultsStore.getSavedRoomResult(f.state, "0,0").result.expectedSecondsPerClear, 25);
 });
 
-test("进入地图自动安排缺失房间，等待客户端数据并防止并发重复", () => {
-  const f = fixture();
-  let ready = false,
-    calls = 0;
-  // Test the module with the real scheduling entry point supplied at installation.
-  const root = { MwiLabyrinthCalculatorModules: {} };
-  vm.runInNewContext(source, root);
-  const ctx = {
-    ...f.ctx,
-    getInitClientData: () => (ready ? {} : null),
-    scheduleAutoRecalcIfNeeded: () => {
-      calls++;
-    }
-  };
-  root.MwiLabyrinthCalculatorModules["room-results"](ctx);
-  ctx.scheduleAutoRecalcIfNeeded(f.state);
-  assert.equal(calls, 0);
-  ready = true;
-  ctx.scheduleAutoRecalcIfNeeded(f.state);
-  assert.equal(calls, 1);
-  assert.equal(ctx.autoRecalcArmed, true);
-  assert.equal(ctx.lastCalculatedCalculableRoomEntries.size, 0);
-  ctx.manualUpdateRunning = true;
-  ctx.scheduleAutoRecalcIfNeeded(f.state);
-  assert.equal(calls, 1);
-});
-
-test("通关、空房和已通关 DOM 不显示旧胜率，记录仍保留且刷新不复活", () => {
+test("通关、空房和已通关 DOM 不再可显示，底层记录仍保持不变", () => {
   for (const kind of ["cleared", "empty", "dom"]) {
-    const f = fixture();
-    save(f);
-    f.ctx.restoreSavedRoomResults(f.state);
+    const f = createFixture();
+    saveSkilling(f);
     const raw = [...f.store.values()][0];
-    const apply = (target) => {
-      if (kind === "cleared") target.state.characterLabyrinth.roomData[0][0].isCleared = true;
-      if (kind === "empty") target.state.characterLabyrinth.roomData[0][0] = {};
-      if (kind === "dom") target.cells[0].className = "LabyrinthPanel_clearedRoom_fixture";
-    };
-    apply(f);
-    f.ctx.refreshControlPanelPlacement();
-    assert.equal(f.cells[0].badge, null);
-    assert.equal(f.ctx.skillingPreviewByCell.has(f.cells[0]), false);
+    const cell = { className: "" };
+    if (kind === "cleared") f.state.characterLabyrinth.roomData[0][0].isCleared = true;
+    if (kind === "empty") f.state.characterLabyrinth.roomData[0][0] = {};
+    if (kind === "dom") cell.className = "LabyrinthPanel_clearedRoom_fixture";
+    assert.equal(f.resultsStore.isRoomResultDisplayable(f.state, "0,0", cell), false);
     assert.equal([...f.store.values()][0], raw);
-    const restored = fixture(f.store);
-    apply(restored);
-    restored.ctx.refreshControlPanelPlacement();
-    assert.equal(restored.cells[0].badge, null);
   }
 });
 
-test("旧版升级详情保留显示并重新计算，补齐花费与升级后经验", () => {
-  const f = fixture();
-  save(f);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
-  f.ctx.setCellSkillingPreview(f.cells[0], { type: "skilling", workPower: 123 });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.8, expectedSecondsPerClear: 25 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  f.redraw();
-  f.ctx.restoreSavedRoomResults(f.state);
-  assert.equal(f.ctx.skillingPreviewByCell.get(f.cells[0]).workPower, 123);
-  assert.ok(f.ctx.getNewCalculableRoomKeys(f.state).includes("0,0"));
-  save(f);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
-});
-
-test("战斗内核升级后旧缓存继续显示并补算，新签名缓存正常复用", () => {
-  const f = fixture();
-  f.ctx.COMBAT_MODEL_SIGNATURE = "new-completed-engine";
-  f.ctx.syncRoomResultScope(f.state);
-  f.ctx.setCellCombatPreview(f.cells[0], { type: "combat", combatModelSignature: "old-engine" });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.6, expectedSecondsPerClear: 30 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  f.redraw();
-  f.ctx.restoreSavedRoomResults(f.state);
-  assert.equal(f.cells[0].badge.p, 0.6);
-  assert.equal(f.ctx.combatPreviewByCell.get(f.cells[0]).combatModelSignature, "old-engine");
-  f.ctx.setCellCombatPreview(f.cells[0], { type: "combat", combatModelSignature: f.ctx.COMBAT_MODEL_SIGNATURE });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.8, expectedSecondsPerClear: 20 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  const upgradeImpact = { "/labyrinth_upgrades/critical_rate": { level: 1, cost: 80, clearChance: 0.82 } };
-  f.ctx.setCellCombatPreview(f.cells[0], {
-    type: "combat",
-    combatModelSignature: f.ctx.COMBAT_MODEL_SIGNATURE,
-    upgradeImpact
+test("旧版生活预览、战斗内核签名、不完整升级收益及属性指纹变化均标记缓存失效", () => {
+  let combatHash = "hash-lv0";
+  let skillKey = "milking|v1";
+  const f = createFixture(new Map(), {
+    getLatestCombatProfileHash: (hrid) => (hrid === "/monsters/cyclops" ? combatHash : ""),
+    getLatestSkillProfileKey: (hrid) => (hrid === "/skills/milking" ? skillKey : "")
   });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.8, expectedSecondsPerClear: 20 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  upgradeImpact["/labyrinth_upgrades/critical_rate"].experiencePerHour = 0;
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.8, expectedSecondsPerClear: 20 }, f.cells[0]);
-  f.redraw();
-  f.ctx.restoreSavedRoomResults(f.state);
-  assert.deepEqual(structuredClone(f.ctx.combatPreviewByCell.get(f.cells[0]).upgradeImpact), upgradeImpact);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
-});
 
-test("整批房间只保存一次，切角色前的待写结果使用原角色，失败可重试", () => {
-  const f = fixture();
-  let writes = 0;
-  const original = f.ctx.storage.setItem;
-  f.ctx.storage.setItem = (...args) => {
-    writes++;
-    return original(...args);
+  // 1. Skilling preview version + skill profile key
+  f.state.characterLabyrinth.roomData[0][0] = {
+    roomType: "skilling",
+    skillHrid: "/skills/milking",
+    recommendedLevel: 120
   };
-  f.ctx.syncRoomResultScope(f.state);
-  for (let i = 0; i < 50; i++)
-    f.ctx.saveRoomResult(f.state, `${i},0`, { clearChance: 0.5, expectedSecondsPerClear: 20 }, f.cells[0]);
-  assert.equal(writes, 0);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
-  f.changeIdentity("b");
-  f.ctx.syncRoomResultScope(f.state);
-  assert.equal(writes, 1);
-  assert.equal(f.store.size, 1);
-  assert.ok(f.store.has("a:mwi-labyrinth:calculator:room-results:v1"));
-  assert.equal(JSON.parse([...f.store.values()][0]).rooms.length, 50);
-  f.ctx.storage.setItem = () => {};
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.7, expectedSecondsPerClear: 10 }, f.cells[0]);
-  assert.equal(f.ctx.flushRoomResults(), false);
-  assert.equal(f.ctx.roomResultsStorageError, true);
-  f.ctx.storage.setItem = original;
-  assert.equal(f.ctx.flushRoomResults(), true);
-  assert.equal(f.ctx.roomResultsStorageError, false);
-  assert.equal(f.store.size, 2);
-});
+  f.resultsStore.syncRoomResultScope(f.state);
+  f.resultsStore.saveRoomResult(
+    f.state,
+    "0,0",
+    { clearChance: 0.8, expectedSecondsPerClear: 25 },
+    { skillingPreview: { type: "skilling", skillId: "milking", workPower: 123 } }
+  );
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), false);
 
-test("批次取消或抛错也提交已完成房间，重置后定时器不能复活旧数据", async () => {
-  const f = fixture();
-  const root = { MwiLabyrinthCalculatorModules: {} };
-  vm.runInNewContext(source, root);
-  f.ctx.runManualUpdate = async () => {
-    f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 10 }, f.cells[0]);
-    throw new Error("cancel fixture");
-  };
-  root.MwiLabyrinthCalculatorModules["room-results"](f.ctx);
-  await assert.rejects(f.ctx.runManualUpdate(), /cancel fixture/);
-  assert.equal(f.store.size, 1);
-  f.ctx.resetSavedRoomResults(f.state);
-  f.ctx.flushRoomResults();
-  assert.equal(f.store.size, 0);
-});
+  f.resultsStore.saveRoomResult(
+    f.state,
+    "0,0",
+    { clearChance: 0.8, expectedSecondsPerClear: 25 },
+    {
+      skillingPreview: {
+        type: "skilling",
+        skillId: "milking",
+        upgradePreviewVersion: 1,
+        profileKey: "milking|v1"
+      }
+    }
+  );
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), true);
 
-test("战斗属性指纹变化后旧缓存被标记过期并触发补算，匹配新指纹后正常复用", () => {
-  const f = fixture();
-  f.ctx.COMBAT_MODEL_SIGNATURE = "sig-v1";
-  f.ctx.COMBAT_UPGRADE_ON_HOVER = true;
-  let currentHash = "hash-lv0";
-  f.ctx.getLatestCombatProfileHash = (monsterHrid) => (monsterHrid === "/monsters/cyclops" ? currentHash : "");
-  f.ctx.isCalculableRoom = (room) => ["skilling", "new", "/labyrinth_room_types/combat"].includes(room?.roomType);
+  skillKey = "milking|v2";
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), false);
+
+  // 2. Combat model signature, upgradeImpact completeness & combat profile hash
   f.state.characterLabyrinth.roomData[0][0] = {
     roomType: "/labyrinth_room_types/combat",
     monsterHrid: "/monsters/cyclops",
     recommendedLevel: 154
   };
-  f.ctx.syncRoomResultScope(f.state);
-  f.ctx.setCellCombatPreview(f.cells[0], {
-    type: "combat",
-    monsterHrid: "/monsters/cyclops",
-    combatModelSignature: "sig-v1",
-    profileHash: "hash-lv0"
-  });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.332, expectedSecondsPerClear: 322 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+  f.resultsStore.saveRoomResult(
+    f.state,
+    "0,0",
+    { clearChance: 0.6, expectedSecondsPerClear: 30 },
+    { combatPreview: { type: "combat", monsterHrid: "/monsters/cyclops", combatModelSignature: "old-engine" } }
+  );
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), false);
 
-  currentHash = "hash-lv1";
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  assert.ok(f.ctx.getNewCalculableRoomKeys(f.state).includes("0,0"));
+  f.resultsStore.saveRoomResult(
+    f.state,
+    "0,0",
+    { clearChance: 0.75, expectedSecondsPerClear: 22 },
+    {
+      combatPreview: {
+        type: "combat",
+        monsterHrid: "/monsters/cyclops",
+        combatModelSignature: COMBAT_MODEL_SIGNATURE,
+        profileHash: "hash-lv0",
+        upgradeImpact: { "/labyrinth_upgrades/critical_rate": { level: 1, cost: 80, clearChance: 0.82 } }
+      }
+    }
+  );
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), false);
 
-  f.ctx.setCellCombatPreview(f.cells[0], {
-    type: "combat",
-    monsterHrid: "/monsters/cyclops",
-    combatModelSignature: "sig-v1",
-    profileHash: "hash-lv1"
-  });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.389, expectedSecondsPerClear: 280 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+  f.resultsStore.saveRoomResult(
+    f.state,
+    "0,0",
+    { clearChance: 0.75, expectedSecondsPerClear: 22 },
+    {
+      combatPreview: {
+        type: "combat",
+        monsterHrid: "/monsters/cyclops",
+        combatModelSignature: COMBAT_MODEL_SIGNATURE,
+        profileHash: "hash-lv0",
+        upgradeImpact: {
+          "/labyrinth_upgrades/critical_rate": { level: 1, cost: 80, clearChance: 0.82, experiencePerHour: 0 }
+        }
+      }
+    }
+  );
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), true);
+
+  combatHash = "hash-lv1";
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), false);
+});
+
+test("整批房间结果防抖合并落盘，切角色前刷写原角色，失败可重试", () => {
+  const f = createFixture();
+  f.resultsStore.syncRoomResultScope(f.state);
+  for (let i = 0; i < 50; i += 1) {
+    f.resultsStore.saveRoomResult(f.state, `${i},0`, { clearChance: 0.5, expectedSecondsPerClear: 20 });
+  }
+  assert.equal(f.getWrites(), 0);
+  assert.equal(f.resultsStore.hasSavedRoomResult(f.state, "0,0"), true);
+
+  f.changeIdentity("b");
+  f.resultsStore.syncRoomResultScope(f.state);
+  assert.equal(f.getWrites(), 1);
+  assert.equal(f.store.size, 1);
+  assert.ok(f.store.has(`a:${STORAGE_KEYS.ROOM_RESULTS}`));
+  assert.equal(JSON.parse([...f.store.values()][0]).rooms.length, 50);
+
+  const originalSetItem = f.storage.setItem;
+  f.storage.setItem = () => {};
+  f.resultsStore.saveRoomResult(f.state, "0,0", { clearChance: 0.7, expectedSecondsPerClear: 10 });
+  assert.equal(f.resultsStore.flushRoomResults(), false);
+  assert.equal(f.resultsStore.hasRoomResultsStorageError(), true);
+  f.storage.setItem = originalSetItem;
+  assert.equal(f.resultsStore.flushRoomResults(), true);
+  assert.equal(f.resultsStore.hasRoomResultsStorageError(), false);
+  assert.equal(f.store.size, 2);
+});
+
+test("P0 修复：推荐结果 250ms 防抖合批落盘，且持久化时剥离 detailPreview 与冗余样本结果", () => {
+  const f = createFixture();
+  f.resultsStore.beginRecommendationSnapshot("experience");
+
+  // Burst 20 recommendation updates with bulky detailPreview & experienceAnalysis samples
+  for (let i = 0; i < 20; i += 1) {
+    f.resultsStore.setRecommendationResult(`room_${i}`, {
+      status: "ready",
+      basis: "experience",
+      levelDelta: 50 + i,
+      clearChance: 0.85,
+      roomLevel: 150 + i,
+      detailPreview: { type: "combat", hugeBlob: "x".repeat(5000) },
+      experienceAnalysis: {
+        target: 50000,
+        best: { level: 150 + i, experiencePerHour: 60000, result: { hugeMatrix: [1, 2, 3] } },
+        peak: { level: 150 + i, experiencePerHour: 65000, result: { hugeMatrix: [4, 5, 6] } }
+      }
+    });
+  }
+
+  // Zero synchronous localStorage writes during burst; exactly one 250ms timer armed
+  assert.equal(f.getWrites(), 0);
+  assert.equal(f.timers.size, 1);
+  assert.equal([...f.timers.values()][0].ms, 250);
+
+  // In-memory record retains full detailPreview for live hover tooltip
+  assert.ok(f.resultsStore.getRecommendationResult("room_0").detailPreview);
+
+  // Firing 250ms debounce performs ONE single storage write with stripped payloads
+  f.fireTimers();
+  assert.equal(f.getWrites(), 1);
+
+  const rawStored = f.store.get(`a:${STORAGE_KEYS.RECOMMENDATION_RESULTS}`);
+  assert.ok(rawStored);
+  assert.equal(rawStored.includes("detailPreview"), false, "detailPreview must be stripped before storage");
+  assert.equal(rawStored.includes("hugeBlob"), false);
+  assert.equal(rawStored.includes("hugeMatrix"), false, "nested experienceAnalysis.best/peak.result must be stripped");
+
+  const parsed = JSON.parse(rawStored);
+  assert.equal(parsed.entries.length, 20);
+  assert.equal(parsed.basis, "experience");
+
+  // Reloading in a fresh store restores all 20 recommendations per character
+  const reloaded = createFixture(f.store);
+  assert.equal(reloaded.resultsStore.syncRecommendationOwner(), true);
+  assert.equal(reloaded.resultsStore.getRecommendationMap().size, 20);
+  assert.equal(reloaded.resultsStore.getRecommendationResult("room_5").levelDelta, 55);
+  assert.equal(reloaded.resultsStore.getRecommendationResult("room_5").detailPreview, undefined);
+
+  // Prefill flag & experience targets round-trip cleanly
+  assert.equal(reloaded.resultsStore.getPrefillEnabled(), true);
+  assert.equal(reloaded.resultsStore.setPrefillEnabled(false), true);
+  assert.equal(reloaded.resultsStore.getPrefillEnabled(), false);
+  assert.equal(reloaded.resultsStore.saveExperienceTarget("milking", 50000), true);
+  assert.equal(reloaded.resultsStore.getExperienceTargets().milking, 50000);
 });
 
 test("getRoomEvaluations 只读返回本层每格 {p, t_s, t_f, σ, queueable}，楼层不匹配返回空", () => {
-  const f = fixture();
+  const f = createFixture();
   f.state.characterLabyrinth.shroudItemHrid = "/items/advanced_shroud";
   f.state.characterLabyrinth.roomData[0][0] = {
     roomType: "skilling",
     skillHrid: "/skills/milking",
     recommendedLevel: 110
   };
-  f.ctx.syncRoomResultScope(f.state);
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 180, debug: "ok" }, f.cells[0]);
+  f.resultsStore.syncRoomResultScope(f.state);
+  f.resultsStore.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 180, debug: "ok" });
   const floorKey = JSON.stringify(["a", "run1", 1]);
-  const evals = f.ctx.getRoomEvaluations(floorKey);
+  const evals = f.resultsStore.getRoomEvaluations(floorKey);
   assert.ok(evals["0,0"]);
   assert.equal(evals["0,0"].p, 0.5);
   assert.equal(evals["0,0"].t_f, 120);
@@ -380,40 +408,54 @@ test("getRoomEvaluations 只读返回本层每格 {p, t_s, t_f, σ, queueable}�
   assert.equal(evals["0,0"].queueable, true);
   assert.equal("σ" in evals["0,0"], true);
 
-  // Mismatched floorKey returns empty object without mutating cache.
-  assert.equal(Object.keys(f.ctx.getRoomEvaluations(JSON.stringify(["a", "run1", 2]))).length, 0);
-  assert.ok(f.ctx.getRoomEvaluations(floorKey)["0,0"]);
+  assert.equal(Object.keys(f.resultsStore.getRoomEvaluations(JSON.stringify(["a", "run1", 2]))).length, 0);
+  assert.ok(f.resultsStore.getRoomEvaluations(floorKey)["0,0"]);
 });
 
-test("生活属性指纹变化后旧缓存被标记过期并触发补算，匹配新指纹后正常复用", () => {
-  const f = fixture();
-  let currentSkillKey = "milking|v1";
-  f.ctx.getLatestSkillProfileKey = (hrid) => (hrid === "/skills/milking" ? currentSkillKey : "");
-  f.state.characterLabyrinth.roomData[0][0] = {
-    roomType: "skilling",
-    skillHrid: "/skills/milking",
-    recommendedLevel: 120
-  };
-  f.ctx.syncRoomResultScope(f.state);
-  f.ctx.setCellSkillingPreview(f.cells[0], {
-    type: "skilling",
-    skillId: "milking",
-    upgradePreviewVersion: 1,
-    profileKey: "milking|v1"
+test("progress-tracker 自动安排缺失房间等待客户端数据并防止并发重复", () => {
+  const f = createFixture();
+  f.state.characterLabyrinth.roomData = [
+    [
+      { roomType: "/labyrinth_room_types/skilling", skillHrid: "/skills/milking", recommendedLevel: 100 },
+      { roomType: "/labyrinth_room_types/combat", monsterHrid: "/monsters/cyclops", recommendedLevel: 120 }
+    ]
+  ];
+  let ready = false;
+  let manualRunning = false;
+  const triggered = [];
+  const scheduledTimers = [];
+  const pt = createProgressTracker({
+    getGameState: () => f.state,
+    getInitClientData: () => (ready ? {} : null),
+    getIdentity: () => "a",
+    isManualUpdateRunning: () => manualRunning,
+    resultsStore: f.resultsStore,
+    onAutoRecalcRooms: (keys) => triggered.push(keys),
+    timers: {
+      setTimeout(fn) {
+        scheduledTimers.push(fn);
+        return scheduledTimers.length;
+      },
+      clearTimeout() {}
+    }
   });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.5, expectedSecondsPerClear: 180 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
 
-  currentSkillKey = "milking|v2";
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), false);
-  assert.ok(f.ctx.getNewCalculableRoomKeys(f.state).includes("0,0"));
+  // Before initClientData is ready, nothing is scheduled
+  pt.scheduleAutoRecalcIfNeeded(f.state);
+  assert.equal(scheduledTimers.length, 0);
 
-  f.ctx.setCellSkillingPreview(f.cells[0], {
-    type: "skilling",
-    skillId: "milking",
-    upgradePreviewVersion: 1,
-    profileKey: "milking|v2"
-  });
-  f.ctx.saveRoomResult(f.state, "0,0", { clearChance: 0.72, expectedSecondsPerClear: 120 }, f.cells[0]);
-  assert.equal(f.ctx.hasSavedRoomResult(f.state, "0,0"), true);
+  // Once ready, schedules missing rooms
+  ready = true;
+  pt.scheduleAutoRecalcIfNeeded(f.state);
+  assert.equal(scheduledTimers.length, 1);
+
+  // While manual update is running, does not double-schedule
+  manualRunning = true;
+  pt.scheduleAutoRecalcIfNeeded(f.state);
+  assert.equal(scheduledTimers.length, 1);
+
+  manualRunning = false;
+  scheduledTimers.shift()();
+  assert.deepEqual(triggered, [["0,0", "1,0"]]);
+  pt.destroy();
 });

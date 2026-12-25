@@ -1,10 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const sandbox = vm.createContext({});
-vm.runInContext(fs.readFileSync(require.resolve("../src/calculator/restart.js"), "utf8"), sandbox);
-const { solve } = sandbox.MwiLabyrinthRestart;
+const { solveSkillingRestart: solve } = require("../src/engine/restart-model.js");
 
 // Enumerate every deterministic policy for a tiny room. Each state is an affine
 // cost A + B * fresh; solve the renewal equation directly, without bisection.

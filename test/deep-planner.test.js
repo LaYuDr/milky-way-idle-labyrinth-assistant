@@ -1,15 +1,33 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
-const deepWorker = require("../src/runtime/deep-planner-worker.js");
+const workerHost = require("../src/planner/worker-host.js");
+const workerEntry = require("../src/planner/worker-entry.js");
+const planHelpers = require("../src/planner/plan-helpers.js");
 const S = require("../tools/harness/sandbox/engine.js");
 const rules = require("../src/planner/rules.js");
 const beliefMod = require("../src/planner/belief.js");
 const routePlanMod = require("../src/planner/route-plan.js");
 
-test("Deep Planner Blob Worker 源码语法完整且可在隔离上下文中运行", () => {
-  const src = deepWorker.buildWorkerBlobSource();
-  assert.ok(src.includes("self.onmessage"));
+let workerCodePromise = null;
+function getWorkerCode() {
+  if (!workerCodePromise) {
+    workerCodePromise = import("../tools/build.mjs").then((m) => m.buildRuntimeBundle().then((r) => r.workerCode));
+  }
+  return workerCodePromise;
+}
+
+function createInlineHost(extra = {}) {
+  return workerHost.createDeepPlannerHost({
+    forceInline: true,
+    inlineKernel: workerEntry.createPlannerWorkerKernel(),
+    ...extra
+  });
+}
+
+test("Deep Planner Blob Worker 源码语法完整且可在隔离上下文中运行", async () => {
+  const src = await getWorkerCode();
+  assert.ok(src.includes("onmessage"));
   const posted = [];
   const sandbox = vm.createContext({
     self: {
@@ -26,21 +44,25 @@ test("Deep Planner Blob Worker 源码语法完整且可在隔离上下文中运�
   const obs = S.toClientView(run);
   sandbox.self.onmessage({
     data: {
-      type: "plan",
+      type: "prepareContext",
       generation: 1,
-      obs,
-      coarseOnly: true,
-      manualPathIgnoreSkip: false
+      taskId: 1,
+      payload: {
+        generation: 1,
+        obs,
+        coarseOnly: true,
+        manualPathIgnoreSkip: false
+      }
     }
   });
   assert.equal(posted.length, 1);
   assert.equal(posted[0].ok, true);
-  assert.equal(posted[0].result.stage, "coarse");
-  assert.ok(posted[0].result.nextAction);
-  assert.ok(posted[0].result.comparisonRows.length >= 1);
-  assert.ok(posted[0].result.unknownStats);
+  assert.equal(posted[0].type, "prepareContext");
+  assert.ok(posted[0].context.plans.length >= 1);
+  assert.ok(posted[0].context.baseComparisonRows.length >= 1);
+  assert.ok(posted[0].context.unknownStats);
   // Every recommended step must stay strictly inside revealed tiles or exit.
-  for (const step of posted[0].result.orderedSteps || []) {
+  for (const step of posted[0].context.plans[0].orderedSteps || []) {
     const x = step.id % obs.size;
     const y = Math.floor(step.id / obs.size);
     assert.ok(
@@ -50,7 +72,7 @@ test("Deep Planner Blob Worker 源码语法完整且可在隔离上下文中运�
   }
 });
 
-test("首个粗估结果在 8x8 第 11 层满足 p95 <= 150ms，且红房严格不可直接进入", () => {
+test("首个粗估结果在 8x8 第 11 层满足 p95 <= 150ms，且红房严格不可直接进入", async () => {
   const profile = S.createDefaultProfile("floor11-rush");
   const run = S.createRun({ startFloor: 11, seed: 202611, profile, shroudCount: 6, beaconCount: 4 });
   const obs = S.toClientView(run);
@@ -73,26 +95,30 @@ test("首个粗估结果在 8x8 第 11 层满足 p95 <= 150ms，且红房严格�
     1: { winRate: 0.45, avgClearSeconds: 60, avgFailSeconds: 120, wouldSkip: true, fromCalculator: true }
   };
 
-  const src = deepWorker.buildWorkerBlobSource();
+  const src = await getWorkerCode();
   const sandbox = vm.createContext({ self: { postMessage() {} } });
   vm.runInContext(src, sandbox);
 
   let latest = null;
   sandbox.self.postMessage = (msg) => {
-    latest = msg.result;
+    latest = msg.context;
   };
 
   // Warmup once, then measure 20 runs for p95 (19th of 20 sorted samples).
   const runCoarse = (generation) =>
     sandbox.self.onmessage({
       data: {
-        type: "plan",
+        type: "prepareContext",
         generation,
-        obs,
-        roomEvalById,
-        strictRedRule: true,
-        knownOnly: true,
-        coarseOnly: true
+        taskId: generation + 1,
+        payload: {
+          generation,
+          obs,
+          roomEvalById,
+          strictRedRule: true,
+          knownOnly: true,
+          coarseOnly: true
+        }
       }
     });
   runCoarse(0);
@@ -108,9 +134,9 @@ test("首个粗估结果在 8x8 第 11 层满足 p95 <= 150ms，且红房严格�
   assert.ok(p95 <= maxP95, `First result p95=${p95.toFixed(2)}ms exceeded ${maxP95}ms`);
 
   assert.ok(latest);
-  assert.notEqual(latest.nextAction?.type === "enter" && latest.nextAction?.id === 1, true);
+  assert.notEqual(latest.fallbackNext?.action?.type === "enter" && latest.fallbackNext?.action?.id === 1, true);
   assert.equal(
-    latest.comparisonRows.some((r) => r.id === "manual_ignore_skip_hint"),
+    latest.baseComparisonRows.some((r) => r.id === "manual_ignore_skip_hint"),
     false,
     "strict red rule should not recommend grinding red rooms"
   );
@@ -127,46 +153,57 @@ test("Worker 宿主支持代号作废、自适应并发降档与零 WebSocket �
       }
     }
   };
-  let concState = { limit: 1, ceiling: 4, active: 0, queued: 0, backoffs: 1 };
-  const host = deepWorker.createHost({
-    window: fakeWindow,
-    forceInline: true,
-    getConcurrencyState: () => concState
-  });
+  const host = createInlineHost({ window: fakeWindow });
 
   const profile = S.createDefaultProfile("floor11-rush");
   const run = S.createRun({ startFloor: 11, seed: 1001, profile, shroudCount: 4, beaconCount: 2 });
   const obs = S.toClientView(run);
 
-  const received = [];
-  // Fire gen 1 then immediately supersede with gen 2 -> gen 1 MUST be discarded!
-  const gen1 = host.plan({ obs, coarseOnly: true }, { onResult: (r) => received.push(r) });
-  const gen2 = host.plan({ obs, coarseOnly: true }, { onResult: (r) => received.push(r) });
-  assert.equal(gen2, gen1 + 1);
+  try {
+    const received = [];
+    // Fire gen 1 then immediately supersede with gen 2 -> gen 1 MUST be discarded!
+    const gen1 = host.plan({ obs, coarseOnly: true }, { onResult: (r) => received.push(r) });
+    let resolveGen2;
+    const gen2Done = new Promise((resolve) => {
+      resolveGen2 = resolve;
+    });
+    const gen2 = host.plan(
+      { obs, coarseOnly: true },
+      {
+        onResult: (r) => {
+          received.push(r);
+          resolveGen2();
+        }
+      }
+    );
+    assert.equal(gen2, gen1 + 1);
 
-  await new Promise((resolve) => {
-    setTimeout(resolve, 60);
-  });
-  assert.equal(received.length, 1);
-  assert.equal(received[0].generation, gen2);
-  assert.equal(wsSendCount, 0, "Deep planner must send 0 WebSocket messages");
-
-  host.destroy();
+    await gen2Done;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].generation, gen2);
+    assert.equal(wsSendCount, 0, "Deep planner must send 0 WebSocket messages");
+  } finally {
+    host.destroy();
+  }
 });
 
-test("G2：全核池大小策略（全核/留一核、内存档位、卡顿单步降 1 路）、空闲释放与统一调度器", async () => {
-  // Pool sizing rules (§5.8)
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 16, deviceMemory: 16, mode: "all" }), 16);
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 16, deviceMemory: 16, mode: "leave_one" }), 15);
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 2, mode: "all" }), 2);
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 4, mode: "all" }), 4);
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 8, mode: "all", backoffs: 1 }), 7);
-  assert.equal(deepWorker.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 8, mode: "all", backoffs: 2 }), 6);
+test("G2：线程池大小策略（默认留一核与上限 6、内存档位、卡顿单步降 1 路）、空闲释放与统一调度器", async () => {
+  // Pool sizing rules: default Math.min(6, Math.max(1, cores - 1)), memory cap, backoff
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 16, deviceMemory: 16 }), 6);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 16, deviceMemory: 16, maxWorkers: 16 }), 15);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 4, deviceMemory: 16 }), 3);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 2 }), 2);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 4 }), 4);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 8, backoffs: 1 }), 5);
+  assert.equal(workerHost.resolvePoolSize({ hardwareConcurrency: 8, deviceMemory: 8, backoffs: 2 }), 4);
 
   // Single-step backoff on >120ms stall (not halving!) + shared scheduler + idle release
   let terminated = 0;
   let resumed = 0;
-  const unsub = deepWorker.scheduler.onResume(() => {
+  const unsub = workerHost.defaultScheduler.onResume(() => {
     resumed += 1;
   });
 
@@ -189,15 +226,17 @@ test("G2：全核池大小策略（全核/留一核、内存档位、卡顿单�
     }
   }
 
-  const host = deepWorker.createHost({
+  const workerCode = await getWorkerCode();
+  const host = workerHost.createDeepPlannerHost({
     window: { navigator: { hardwareConcurrency: 8, deviceMemory: 16 } },
     Worker: FakeWorker,
+    workerSource: workerCode,
     idleReleaseMs: 30
   });
-  assert.equal(host.getPoolSize(), 8);
-  assert.equal(host.observeResponsiveness(150, false), 7);
-  assert.equal(host.observeResponsiveness(150, false), 6);
-  assert.equal(host.observeResponsiveness(150, true), 6); // hidden tab ignored
+  assert.equal(host.getPoolSize(), 6);
+  assert.equal(host.observeResponsiveness(150, false), 5);
+  assert.equal(host.observeResponsiveness(150, false), 4);
+  assert.equal(host.observeResponsiveness(150, true), 4); // hidden tab ignored
 
   const profile = S.createDefaultProfile("floor11-rush");
   const run = S.createRun({ startFloor: 11, seed: 202611, profile, shroudCount: 6, beaconCount: 3 });
@@ -209,7 +248,7 @@ test("G2：全核池大小策略（全核/留一核、内存档位、卡顿单�
       { obs, coarseOnly: true },
       {
         onResult() {
-          if (deepWorker.scheduler.isGainPlannerActive()) activeDuringRun = true;
+          if (workerHost.defaultScheduler.isGainPlannerActive()) activeDuringRun = true;
           resolve();
         },
         onError: reject
@@ -220,7 +259,11 @@ test("G2：全核池大小策略（全核/留一核、内存档位、卡顿单�
   await new Promise((r) => {
     setTimeout(r, 15);
   });
-  assert.equal(deepWorker.scheduler.isGainPlannerActive(), false, "shared scheduler must release after completion");
+  assert.equal(
+    workerHost.defaultScheduler.isGainPlannerActive(),
+    false,
+    "shared scheduler must release after completion"
+  );
   assert.ok(resumed >= 1, "shared scheduler must notify combat-engine resume listeners");
   assert.ok(host.getActiveWorkerCount() > 0, "pool stays warm while panel active");
 
@@ -259,14 +302,16 @@ test("G2：1 路 / 4 路 / 全核并发下 Rollout 结果逐位一致（真实 w
     }
   }
 
+  const workerCode = await getWorkerCode();
   const profile = S.createDefaultProfile("floor11-rush");
   const run = S.createRun({ startFloor: 11, seed: 202611, profile, shroudCount: 6, beaconCount: 3 });
   const obs = S.toClientView(run);
   const allCores = Math.min(8, Math.max(1, os.availableParallelism()));
 
   async function runWithWorkers(count) {
-    const host = deepWorker.createHost({
+    const host = workerHost.createDeepPlannerHost({
       Worker: ThreadBlobWorker,
+      workerSource: workerCode,
       workerCount: count,
       idleReleaseMs: 0
     });
@@ -441,7 +486,7 @@ function buildFloor10ScreenshotObs(overrides = {}) {
 test("第 10 层 8x8 截图夹具：6 篷拿 4 宝到出口、全图留灯、3 档斗篷偏好与宝箱边际账本", async () => {
   const { obs, roomEvalById } = buildFloor10ScreenshotObs();
   const runPlan = async (extra = {}) => {
-    const host = deepWorker.createHost({ forceInline: true });
+    const host = createInlineHost();
     try {
       return await new Promise((resolve, reject) => {
         host.plan(
@@ -498,7 +543,7 @@ test("第 10 层 8x8 截图夹具：6 篷拿 4 宝到出口、全图留灯、3 �
 test("斗篷不足止损模式 + 火把二项分布安全校验 + 准假白房预警", async () => {
   // 1. Shroud shortage: floor 10 board needs >=6 shrouds for exit, but player only has 5 shrouds!
   const { obs: shortObs, roomEvalById } = buildFloor10ScreenshotObs({ shroudCount: 5, beaconCount: 0 });
-  const host = deepWorker.createHost({ forceInline: true });
+  const host = createInlineHost();
   try {
     const res = await new Promise((resolve, reject) => {
       host.plan(
@@ -552,7 +597,7 @@ test("斗篷不足止损模式 + 火把二项分布安全校验 + 准假白房�
   const { obs: fakeWhiteObs, roomEvalById: fakeEvals } = buildFloor10ScreenshotObs();
   fakeEvals[14] = { winRate: 0, avgClearSeconds: 120, avgFailSeconds: 120, wouldSkip: false, fromCalculator: true };
   fakeEvals[38] = { winRate: 0.06, avgClearSeconds: 90, avgFailSeconds: 120, wouldSkip: false, fromCalculator: true };
-  const host2 = deepWorker.createHost({ forceInline: true });
+  const host2 = createInlineHost();
   try {
     const res = await new Promise((resolve, reject) => {
       host2.plan(
@@ -670,22 +715,13 @@ test("未知格红字通过率、实测红白交叉校准、未知格机会收�
   assert.ok(opp.totalOpportunityValue > opp.firstOrderValue);
 
   // Multi-beacon sequential preview returns primary_voi + followup_guide when maxBeacons=2.
-  const kernel = deepWorker.createComputationKernel({
-    core: require("../src/core.js"),
-    rules,
-    steiner: require("../src/planner/steiner.js"),
-    beliefMod,
-    rollout: require("../src/planner/rollout.js"),
-    valuesMod: require("../src/planner/values.js"),
-    routePlanMod
-  });
   const targets0 = rules.getBeaconRevealRooms(obs, 3, 3, { size, strict: true }).map((p) => p.y * size + p.x);
-  const advice = kernel.buildBeaconAdvice(
+  const advice = planHelpers.buildBeaconAdvice(
     { type: "beacon", id: 27, x: 3, y: 3 },
     [{ id: 27, x: 3, y: 3, targets: targets0, coarseVoi: 20, coarseNetVoi: 15 }],
     2,
     size,
-    { shroudUnitCost: 14 },
+    14,
     obs,
     belief
   );

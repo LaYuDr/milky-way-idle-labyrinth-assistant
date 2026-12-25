@@ -3,7 +3,181 @@ const assert = require("node:assert/strict");
 const rules = require("../src/planner/rules.js");
 const beliefMod = require("../src/planner/belief.js");
 const rollout = require("../src/planner/rollout.js");
+const planHelpers = require("../src/planner/plan-helpers.js");
+const workerHost = require("../src/planner/worker-host.js");
+const workerEntry = require("../src/planner/worker-entry.js");
 const S = require("../tools/harness/sandbox/engine.js");
+
+function actionKey(action) {
+  return `${action.type}:${action.id ?? ""}`;
+}
+
+// Helper exercising the new chunked Layer-B rollout + VOI + Chan moment merge + successive halving pipeline.
+function decideActionChunked(obs, params = {}) {
+  const ctx = rollout.prepareDecisionContext(obs, params);
+  if (ctx.dominance) {
+    return {
+      bestAction: ctx.dominance.action,
+      secondAction: null,
+      expectedGap: 0,
+      candidates: [],
+      particlesEvaluated: 0
+    };
+  }
+
+  const seed = (Number(params.seed) || 20261213) >>> 0;
+  let topBeacons = [];
+  if (ctx.screenedBeacons.length > 0) {
+    if (Array.isArray(params.customParticles)) {
+      topBeacons = ctx.screenedBeacons.slice(0, Number(params.maxBeaconRefine) || 3);
+    } else {
+      const coarseBeacons = rollout
+        .evaluateBeaconVoiChunk(
+          ctx.effectiveObs,
+          ctx.belief,
+          ctx.screenedBeacons,
+          0,
+          Number(params.coarseParticles) || 16,
+          seed,
+          { ...params, baseCoarseVal: ctx.baseCoarseVal },
+          ctx.mixture
+        )
+        .sort((a, b) => b.coarseVoi - a.coarseVoi || b.screenScore - a.screenScore || a.id - b.id);
+      topBeacons = coarseBeacons.slice(0, Number(params.maxBeaconRefine) || 3);
+    }
+  }
+
+  const allCandidates = [...ctx.baseCandidates];
+  const seenKeys = new Set(allCandidates.map((c) => actionKey(c.action)));
+  for (const b of topBeacons) {
+    const act = { type: "beacon", id: b.id, x: b.x, y: b.y, revealCount: b.revealCount };
+    const k = actionKey(act);
+    if (!seenKeys.has(k)) {
+      seenKeys.add(k);
+      allCandidates.push({ action: act, priority: 8 + Math.max(0, b.coarseVoi || b.screenScore || 0) });
+    }
+  }
+  allCandidates.sort((a, b) => b.priority - a.priority || (actionKey(a.action) < actionKey(b.action) ? -1 : 1));
+  const maxCandidates = Math.max(4, Math.floor(Number(params.maxCandidates) || 10));
+  let active = allCandidates.slice(0, maxCandidates).map((c) => ({
+    action: c.action,
+    key: actionKey(c.action),
+    chan: { n: 0, mean: 0, m2: 0 },
+    sumShrouds: 0,
+    sumTreasures: 0,
+    sumExits: 0,
+    sumSeconds: 0,
+    stats: null
+  }));
+  const allEvaluated = [...active];
+
+  const compareRanked = (a, b) => {
+    const ma = a.stats?.mean ?? -Infinity;
+    const mb = b.stats?.mean ?? -Infinity;
+    if (mb !== ma) return mb - ma;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  };
+
+  if (Array.isArray(params.customParticles)) {
+    const pts = params.customParticles;
+    const chunkSize = 25;
+    for (let start = 0; start < pts.length; start += chunkSize) {
+      const end = Math.min(pts.length, start + chunkSize);
+      for (const cand of active) {
+        let cn = 0;
+        let cMean = 0;
+        let cM2 = 0;
+        for (let i = start; i < end; i += 1) {
+          const out = rollout.simulateRollout(ctx.effectiveObs, cand.action, pts[i], params, ctx.mixture);
+          if (out.ok) {
+            cn += 1;
+            const delta = out.value - cMean;
+            cMean += delta / cn;
+            cM2 += delta * (out.value - cMean);
+            cand.sumShrouds += out.shroudsUsed;
+            cand.sumTreasures += out.treasuresClaimed;
+            cand.sumExits += out.exitReached ? 1 : 0;
+            cand.sumSeconds += out.elapsedSeconds;
+          }
+        }
+        if (cn > 0) cand.chan = planHelpers.mergeChanMoments(cand.chan, { n: cn, mean: cMean, m2: cM2 });
+      }
+    }
+    for (const cand of active) {
+      cand.stats = planHelpers.finalizeChanMoments(cand.chan);
+      const nS = cand.chan.n || 1;
+      cand.avgShrouds = cand.sumShrouds / nS;
+      cand.avgTreasures = cand.sumTreasures / nS;
+      cand.exitRate = cand.sumExits / nS;
+      cand.avgSeconds = cand.sumSeconds / nS;
+    }
+    active.sort(compareRanked);
+  } else {
+    const rounds = Array.isArray(params.rounds) && params.rounds.length ? params.rounds : [32, 64];
+    const chunkSize = Number(params.chunkSize) || 8;
+    let offset = 0;
+    for (let rIdx = 0; rIdx < rounds.length; rIdx += 1) {
+      const targetN = rounds[rIdx];
+      if (targetN <= offset) continue;
+      const actions = active.map((c) => c.action);
+      for (let pStart = offset; pStart < targetN; pStart += chunkSize) {
+        const pCount = Math.min(chunkSize, targetN - pStart);
+        const chunk = rollout.evaluateRolloutChunk(
+          ctx.effectiveObs,
+          ctx.belief,
+          actions,
+          pStart,
+          pCount,
+          seed,
+          params,
+          ctx.mixture
+        );
+        for (let aIdx = 0; aIdx < active.length; aIdx += 1) {
+          const cand = active[aIdx];
+          const off = aIdx * planHelpers.CHUNK_STAT_STRIDE;
+          const cn = chunk.stats[off + 0];
+          if (cn > 0) {
+            cand.chan = planHelpers.mergeChanMoments(cand.chan, {
+              n: cn,
+              mean: chunk.stats[off + 1],
+              m2: chunk.stats[off + 2]
+            });
+            cand.sumShrouds += chunk.stats[off + 3];
+            cand.sumTreasures += chunk.stats[off + 4];
+            cand.sumExits += chunk.stats[off + 5];
+            cand.sumSeconds += chunk.stats[off + 6];
+          }
+        }
+      }
+      offset = targetN;
+      for (const cand of active) {
+        cand.stats = planHelpers.finalizeChanMoments(cand.chan);
+        const nS = cand.chan.n || 1;
+        cand.avgShrouds = cand.sumShrouds / nS;
+        cand.avgTreasures = cand.sumTreasures / nS;
+        cand.exitRate = cand.sumExits / nS;
+        cand.avgSeconds = cand.sumSeconds / nS;
+      }
+      active.sort(compareRanked);
+      active = planHelpers.selectSuccessiveHalvingSurvivors(active, rIdx, rounds.length);
+    }
+  }
+
+  const maxN = Math.max(...allEvaluated.map((c) => c.chan.n), 0);
+  const ranked = [
+    ...allEvaluated.filter((c) => c.chan.n === maxN && c.stats).sort(compareRanked),
+    ...allEvaluated.filter((c) => c.chan.n < maxN && c.stats).sort(compareRanked)
+  ];
+  const best = ranked[0];
+  const second = ranked[1] || null;
+  return {
+    bestAction: best ? best.action : { type: "stop" },
+    secondAction: second ? second.action : null,
+    expectedGap: best && second ? best.stats.mean - second.stats.mean : 0,
+    candidates: ranked,
+    particlesEvaluated: maxN
+  };
+}
 
 const PASSABLE_ROOM = {
   roomType: rules.ROOM_TYPE.SKILLING,
@@ -84,7 +258,7 @@ test("信念模型：精确宝箱计数约束与 20 房型离散混合先验计�
   assert.ok(Math.abs(belief.passableProbByCell[sampleId] - expectedPassable) < 1e-6);
 
   // Every sampled particle must satisfy the EXACT hidden treasure count H.
-  const particles = beliefMod.sampleParticles(obs, belief, 150, 777);
+  const particles = Array.from({ length: 150 }, (_, i) => beliefMod.sampleParticleAt(obs, belief, i, 777));
   assert.equal(particles.length, 150);
   for (const pt of particles) {
     let tCount = 0;
@@ -180,7 +354,7 @@ test("B 文档 §4.6 两条走廊算例：探照灯同时覆盖 a、b 时严格�
     rounds: [100] // exact full evaluation on all 100 stratified particles
   };
 
-  const resUse = rollout.decideAction(obs, paramsUseBeacon);
+  const resUse = decideActionChunked(obs, paramsUseBeacon);
   const beaconEntry = resUse.candidates.find((c) => c.action.type === "beacon" && c.action.id === 4);
   const shroudEntry = resUse.candidates.find(
     (c) => c.action.type === "shroud" && (c.action.id === 1 || c.action.id === 3)
@@ -210,7 +384,7 @@ test("B 文档 §4.6 两条走廊算例：探照灯同时覆盖 a、b 时严格�
     shroudShadowPrice: 10,
     continuationValue: (s, b) => s * 10 + b * 3
   };
-  const resSkip = rollout.decideAction(obs, paramsSkipBeacon);
+  const resSkip = decideActionChunked(obs, paramsSkipBeacon);
   assert.equal(resSkip.bestAction.type, "shroud");
 });
 
@@ -427,7 +601,7 @@ test("小图（3x3，未知格<=6）与独立精确 POMDP 贝尔曼求解对照�
       };
       const vp = rollout.resolveValueParams(sim.obs, params);
       for (let step = 0; step < 25; step++) {
-        const decision = rollout.decideAction(sim.obs, { ...params, seed: 5000 + step });
+        const decision = decideActionChunked(sim.obs, { ...params, seed: 5000 + step });
         const act = decision.bestAction;
         if (!act || act.type === "stop" || act.type === "descend") break;
         const r = rollout.applySimAction(sim, act, w, vp, 1);
@@ -457,25 +631,102 @@ test("小图（3x3，未知格<=6）与独立精确 POMDP 贝尔曼求解对照�
   }
 });
 
-test("B 层支持随时返回（anytime 进度回调与取消）", () => {
+test("B 层支持分片 Chan 精确矩合并、连续减半与宿主随时返回/取消", async () => {
   const profile = S.createDefaultProfile("floor11-rush");
   const run = S.createRun({ startFloor: 11, seed: 202611, profile, shroudCount: 6, beaconCount: 3 });
   const obs = S.toClientView(run);
-  const progressEvents = [];
-  let cancelNow = false;
+  const evalFn = (room) => S.evaluateRoom(room, profile);
+  const ctx = rollout.prepareDecisionContext(obs, { evaluateRoom: evalFn });
+  const actions = ctx.baseCandidates.slice(0, 3).map((c) => c.action);
 
-  const res = rollout.decideAction(obs, {
-    evaluateRoom: (room) => S.evaluateRoom(room, profile),
-    particles: 64,
-    rounds: [8, 16, 32, 64],
-    onProgress(info) {
-      progressEvents.push(info);
-      if (info.round >= 1) cancelNow = true;
+  // 1. Splitting 32 particles into 4 chunks of 8 merged via Chan matches a single 32-particle chunk.
+  const single = rollout.evaluateRolloutChunk(
+    ctx.effectiveObs,
+    ctx.belief,
+    actions,
+    0,
+    32,
+    202612,
+    {
+      evaluateRoom: evalFn
     },
-    shouldCancel: () => cancelNow
-  });
+    ctx.mixture
+  );
+  const merged = actions.map(() => ({ n: 0, mean: 0, m2: 0 }));
+  for (let start = 0; start < 32; start += 8) {
+    const part = rollout.evaluateRolloutChunk(
+      ctx.effectiveObs,
+      ctx.belief,
+      actions,
+      start,
+      8,
+      202612,
+      {
+        evaluateRoom: evalFn
+      },
+      ctx.mixture
+    );
+    for (let aIdx = 0; aIdx < actions.length; aIdx += 1) {
+      const off = aIdx * planHelpers.CHUNK_STAT_STRIDE;
+      merged[aIdx] = planHelpers.mergeChanMoments(merged[aIdx], {
+        n: part.stats[off + 0],
+        mean: part.stats[off + 1],
+        m2: part.stats[off + 2]
+      });
+    }
+  }
+  for (let aIdx = 0; aIdx < actions.length; aIdx += 1) {
+    const off = aIdx * planHelpers.CHUNK_STAT_STRIDE;
+    const ref = planHelpers.finalizeChanMoments({
+      n: single.stats[off + 0],
+      mean: single.stats[off + 1],
+      m2: single.stats[off + 2]
+    });
+    const got = planHelpers.finalizeChanMoments(merged[aIdx]);
+    assert.equal(got.n, ref.n);
+    assert.ok(Math.abs(got.mean - ref.mean) < 1e-10, `Chan mean mismatch: ${got.mean} vs ${ref.mean}`);
+    assert.ok(Math.abs(got.se - ref.se) < 1e-10, `Chan SE mismatch: ${got.se} vs ${ref.se}`);
+  }
 
-  assert.ok(res.bestAction && res.bestAction.type);
-  assert.ok(progressEvents.length >= 1, "should emit anytime progress");
-  assert.ok(res.particlesEvaluated <= 16, `should stop early on cancel, evaluated=${res.particlesEvaluated}`);
+  // 2. Successive halving retains top half and overlapping-CI contenders.
+  const ranked = [
+    { key: "a", stats: { mean: 100, ciLow: 98, ciHigh: 102 } },
+    { key: "b", stats: { mean: 99, ciLow: 97, ciHigh: 101 } },
+    { key: "c", stats: { mean: 96, ciLow: 93, ciHigh: 99 } },
+    { key: "d", stats: { mean: 80, ciLow: 78, ciHigh: 82 } },
+    { key: "e", stats: { mean: 70, ciLow: 68, ciHigh: 72 } },
+    { key: "f", stats: { mean: 60, ciLow: 58, ciHigh: 62 } }
+  ];
+  const survivors = planHelpers.selectSuccessiveHalvingSurvivors(ranked, 0, 3);
+  assert.deepEqual(
+    survivors.map((s) => s.key),
+    ["a", "b", "c"]
+  );
+
+  // 3. Host anytime coarse emission + immediate cancellation stops refined stage.
+  const host = workerHost.createDeepPlannerHost({
+    forceInline: true,
+    inlineKernel: workerEntry.createPlannerWorkerKernel()
+  });
+  try {
+    const stages = [];
+    await new Promise((resolve, reject) => {
+      host.plan(
+        { obs, particles: 64, rounds: [16, 32, 64] },
+        {
+          onResult(res) {
+            stages.push(res.stage);
+            if (res.stage === "coarse") {
+              host.cancel();
+              setTimeout(resolve, 40);
+            }
+          },
+          onError: reject
+        }
+      );
+    });
+    assert.deepEqual(stages, ["coarse"]);
+  } finally {
+    host.destroy();
+  }
 });

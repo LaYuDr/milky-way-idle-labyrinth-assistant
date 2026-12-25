@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const core = require("../src/core.js");
+const core = require("../src/planner/path-solver.js");
 const rules = require("../src/planner/rules.js");
 const steiner = require("../src/planner/steiner.js");
 

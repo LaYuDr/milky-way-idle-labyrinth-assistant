@@ -1,56 +1,28 @@
 /* global window, document */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import {
+  CHROME_EXECUTABLE_PATH,
+  loadOfflineClientData,
+  loadRuntimeScript,
+  loadSkillSpriteSvg
+} from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 // All requests are fulfilled locally or blocked; no account, cookies, or real game operations.
 const directory = path.join(ROOT, ".workbench/calculator-browser");
 fs.mkdirSync(directory, { recursive: true });
-const engineSource = fs.readFileSync(path.join(ROOT, "src/calculator/combat-engine.js"), "utf8");
-const embeddedData = JSON.parse(
-  zlib.gunzipSync(Buffer.from(engineSource.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
-);
-const gameData = { ...embeddedData.fallbackData, ...embeddedData.originalMaps };
-const runtime = outputs()["runtime.js"];
+const gameData = loadOfflineClientData();
+const runtime = await loadRuntimeScript();
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
   .replace("<title>", '<script src="/static/js/main.fixture.chunk.js"></script><title>');
 // An optional local copy permits visual checks with real game art; offline runs still test every symbol link.
-const spritePath = path.join(ROOT, ".workbench/skills-sprite.svg");
-const skillSprite = fs.existsSync(spritePath)
-  ? fs.readFileSync(spritePath, "utf8")
-  : '<svg xmlns="http://www.w3.org/2000/svg">' +
-    [
-      "milking",
-      "foraging",
-      "woodcutting",
-      "cheesesmithing",
-      "crafting",
-      "tailoring",
-      "cooking",
-      "brewing",
-      "alchemy",
-      "enhancing",
-      "shadow_archer",
-      "pyre_hunter",
-      "frost_sniper",
-      "siren",
-      "salamander",
-      "dryad",
-      "giant_scorpion",
-      "giant_mantis",
-      "cyclops",
-      "mimic"
-    ]
-      .map((key) => `<symbol id="${key}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#a9baff"/></symbol>`)
-      .join("") +
-    "</svg>";
+const skillSprite = loadSkillSpriteSvg();
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 try {
   for (const width of [1440, 390, 320]) {

@@ -4,11 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const rules = require("../src/planner/rules.js");
-const valuesMod = require("../src/planner/values.js");
+import * as rules from "../src/planner/rules.js";
+import * as routePlan from "../src/planner/route-plan.js";
+import * as rulesExt from "./harness/sandbox/rules-ext.js";
 
 const WORKER_URL = new URL("./sandbox-worker.mjs", import.meta.url);
 
@@ -104,7 +102,7 @@ export async function runBacktestMatrix(options = {}) {
     Array.isArray(options.seeds) && options.seeds.length > 0
       ? options.seeds
       : Array.from({ length: Number(options.seedCount) || 40 }, (_, i) => 202600 + i);
-  const pricing = valuesMod.normalizePricingConfig(options.pricing || {});
+  const pricing = routePlan.normalizePricingConfig(options.pricing || {});
   const valueTable = options.valueTable || null;
   const variants = rules.normalizeVariants(options.variants);
   const deepOptions = options.deepOptions || {};
@@ -187,11 +185,9 @@ export async function computeOfflineValueTable(options = {}) {
   const maxFloor = Math.max(minFloor, Math.floor(Number(options.maxFloor ?? 12)));
   const maxShrouds = Math.max(0, Math.floor(Number(options.maxShrouds ?? 8)));
   const maxBeacons = Math.max(0, Math.floor(Number(options.maxBeacons ?? 6)));
-  const torchBuckets = Array.isArray(options.torchBuckets)
-    ? options.torchBuckets
-    : [...valuesMod.DEFAULT_TORCH_BUCKETS];
+  const torchBuckets = Array.isArray(options.torchBuckets) ? options.torchBuckets : [...rulesExt.DEFAULT_TORCH_BUCKETS];
   const episodesPerState = Math.max(2, Math.floor(Number(options.episodesPerState ?? 8)));
-  const pricing = valuesMod.normalizePricingConfig(options.pricing || {});
+  const pricing = routePlan.normalizePricingConfig(options.pricing || {});
   const variants = rules.normalizeVariants(options.variants);
   const preset = options.preset || "floor11-rush";
 
@@ -253,10 +249,10 @@ export async function computeOfflineValueTable(options = {}) {
     for (let i = 0; i < rawGrid.length; i++) {
       rawGrid[i] = counts[i] > 0 ? Math.max(0, sums[i] / counts[i]) : 0;
     }
-    table.floors[String(floor)] = valuesMod.enforceMonotone3D(rawGrid, nS, nB, nT);
+    table.floors[String(floor)] = rulesExt.enforceMonotone3D(rawGrid, nS, nB, nT);
   }
 
-  return valuesMod.exportValueTable(table);
+  return rulesExt.exportValueTable(table);
 }
 
 export function formatBacktestMarkdown(report) {
@@ -317,7 +313,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   } else {
     const vtPath = getArg("--value-table", "");
     const valueTable =
-      vtPath && fs.existsSync(vtPath) ? valuesMod.importValueTable(fs.readFileSync(vtPath, "utf8")) : null;
+      vtPath && fs.existsSync(vtPath) ? rulesExt.importValueTable(fs.readFileSync(vtPath, "utf8")) : null;
     const report = await runBacktestMatrix({
       seedCount: Number(getArg("--seeds", 40)),
       valueTable

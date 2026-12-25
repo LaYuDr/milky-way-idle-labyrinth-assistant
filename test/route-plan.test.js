@@ -1,10 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const core = require("../src/core.js");
+const core = require("../src/planner/path-solver.js");
 const rules = require("../src/planner/rules.js");
 const steiner = require("../src/planner/steiner.js");
 const beliefMod = require("../src/planner/belief.js");
 const rollout = require("../src/planner/rollout.js");
+const planHelpers = require("../src/planner/plan-helpers.js");
 const routePlan = require("../src/planner/route-plan.js");
 const queueContinuation = require("./fixtures/queue-continuation.json");
 const queuedWhiteOrigin = require("./fixtures/queued-white-origin.json");
@@ -140,135 +141,80 @@ test("表驱动：本层默认策略四条规则（设计 §4.1）", () => {
   }
 });
 
-test("表驱动：route-display:v1 -> v2 存储迁移", () => {
+test("表驱动：route-display:v2 存储解析与容错", () => {
   const cases = [
     {
-      name: "v1 true -> speed",
-      v2: null,
-      v1: JSON.stringify({ automatic: false, override: { key: "f1", value: true } }),
-      expected: { automatic: false, override: { key: "f1", value: "speed" }, migratedFromV1: true }
+      name: "valid v2 JSON string with gain override",
+      raw: JSON.stringify({ automatic: true, override: { key: "f3", value: "gain" } }),
+      expected: { automatic: true, override: { key: "f3", value: "gain" } }
     },
     {
-      name: "v1 false -> off",
-      v2: null,
-      v1: JSON.stringify({ automatic: true, override: { key: "f2", value: false } }),
-      expected: { automatic: true, override: { key: "f2", value: "off" }, migratedFromV1: true }
+      name: "valid v2 object with automatic=false and speed override",
+      raw: { automatic: false, override: { key: "f1", value: "speed" } },
+      expected: { automatic: false, override: { key: "f1", value: "speed" } }
     },
     {
-      name: "v2 takes precedence over v1",
-      v2: JSON.stringify({ automatic: true, override: { key: "f3", value: "gain" } }),
-      v1: JSON.stringify({ automatic: false, override: { key: "f3", value: false } }),
-      expected: { automatic: true, override: { key: "f3", value: "gain" }, migratedFromV1: false }
+      name: "invalid override value dropped",
+      raw: JSON.stringify({ automatic: true, override: { key: "f4", value: "invalid" } }),
+      expected: { automatic: true, override: null }
     },
     {
-      name: "corrupt v2 falls back to v1",
-      v2: "{broken",
-      v1: JSON.stringify({ automatic: false, override: null }),
-      expected: { automatic: false, override: null, migratedFromV1: true }
+      name: "corrupt JSON falls back to defaults",
+      raw: "{broken",
+      expected: { automatic: true, override: null }
     },
     {
-      name: "invalid override value dropped in v2",
-      v2: JSON.stringify({ automatic: true, override: { key: "f4", value: "invalid" } }),
-      v1: null,
-      expected: { automatic: true, override: null, migratedFromV1: false }
-    },
-    {
-      name: "both missing or broken -> defaults",
-      v2: null,
-      v1: "broken",
-      expected: { automatic: true, override: null, migratedFromV1: false }
+      name: "null or array falls back to defaults",
+      raw: null,
+      expected: { automatic: true, override: null }
     }
   ];
   for (const c of cases) {
-    assert.deepEqual(routePlan.migrateRouteDisplayStorage(c.v2, c.v1), c.expected, c.name);
+    assert.deepEqual(routePlan.parseRouteDisplayState(c.raw), c.expected, c.name);
   }
 });
 
-test("表驱动：建议收益规划提示判定（设计 §4.1 三条件）", () => {
-  const makeSimpleMap = () => {
-    const cells = Array.from({ length: 9 }, () => ({
-      type: "unknown",
-      revealed: false,
-      visited: false,
-      entered: false,
-      passable: null
-    }));
-    cells[0] = { type: "start", revealed: true, visited: true, entered: true, passable: true };
-    cells[1] = { type: "challenge", revealed: true, visited: false, entered: false, passable: true };
-    cells[3] = { type: "challenge", revealed: true, visited: false, entered: false, passable: true };
-    cells[8] = { type: "exit", revealed: true, visited: false, entered: false, passable: true };
-    return { size: 3, cells, queue: [] };
-  };
-
-  // Already in gain mode -> never suggest
-  assert.deepEqual(
-    routePlan.shouldSuggestGainStrategy({
-      strategy: "gain",
-      speedResult: { forceStatus: "ready" },
-      map: makeSimpleMap()
-    }),
-    { suggest: false, reasons: [] }
-  );
-
-  // Condition 1: speed forceStatus non-empty
-  const c1 = routePlan.shouldSuggestGainStrategy({
-    strategy: "speed",
-    speedResult: { forceStatus: "ready", main: null, treasures: [] },
-    map: makeSimpleMap()
+test("统一 RoutePlan 适配器：速通与收益输出统一结构", () => {
+  const map = buildCoreMapFromFixture(queuedWhiteOrigin, []);
+  const coreRes = core.plan(map);
+  const adaptedSpeed = routePlan.adaptSpeedResult(map, coreRes, {
+    points: [{ id: 10, added: 5 }],
+    targets: [2, 9, 10, 11, 18],
+    total: 5
   });
-  assert.equal(c1.suggest, true);
-  assert.ok(c1.reasons.includes("force_required"));
+  assert.equal(adaptedSpeed.strategy, routePlan.STRATEGIES.SPEED);
+  assert.equal(adaptedSpeed.stage, "instant");
+  assert.ok(adaptedSpeed.steps.length > 0);
+  assert.equal(adaptedSpeed.steps[0].order, 1);
+  assert.equal(adaptedSpeed.beacon.recommended, true);
+  assert.equal(adaptedSpeed.beacon.centers[0].id, 10);
 
-  // Condition 2: known unclaimed treasure surrounded by red rooms
-  const mapT = makeSimpleMap();
-  mapT.cells[2] = { type: "treasure", revealed: true, visited: false, entered: false, passable: true };
-  mapT.cells[1].passable = false;
-  mapT.cells[5] = { type: "challenge", revealed: true, visited: false, entered: false, passable: false };
-  const c2 = routePlan.shouldSuggestGainStrategy({
-    strategy: "off",
-    speedResult: { forceStatus: "", main: { path: [0, 3, 6, 7, 8], forceCount: 0 }, treasures: [] },
-    map: mapT,
-    treasureRemaining: 1
+  const adaptedGain = routePlan.adaptGainResult({
+    size: 4,
+    stage: "refined",
+    rootIds: [0],
+    orderedSteps: [
+      { id: 1, order: 1, action: "clear", certainty: "known", known: true, phase: "exit" },
+      { id: 2, order: 2, action: "shroud", certainty: "known", known: true, phase: "shroud" }
+    ],
+    segments: [{ start: 1, end: 2 }],
+    firstBatchEnd: 1,
+    queueCap: 7,
+    nextAction: { type: "enter", id: 1 },
+    nextActionLabel: "进入 (1,0)",
+    bestMean: 120,
+    bestSe: 1.2,
+    bestCiLow: 117.6,
+    bestCiHigh: 122.4,
+    overlay: { clearCells: [1], shroudCells: [2], branchCells: [], treasureCells: [] },
+    comparisonRows: [{ id: "recommended", label: "收益推荐", expectedValue: 120 }]
   });
-  assert.equal(c2.suggest, true);
-  assert.ok(c2.reasons.includes("treasure_needs_shroud"));
-
-  // Condition 2 negative when treasureRemaining === 0
-  const c2Zero = routePlan.shouldSuggestGainStrategy({
-    strategy: "off",
-    speedResult: { forceStatus: "", main: { path: [0, 3, 6, 7, 8], forceCount: 0 }, treasures: [] },
-    map: mapT,
-    treasureRemaining: 0
-  });
-  assert.equal(c2Zero.suggest, false);
-
-  // Condition 3: >50% evaluated challenge rooms are grindable/shroud
-  const mapHard = makeSimpleMap();
-  mapHard.cells[2] = { type: "challenge", revealed: true, visited: false, entered: false, passable: true };
-  const c3Hit = routePlan.shouldSuggestGainStrategy({
-    strategy: "speed",
-    speedResult: { forceStatus: "", main: { path: [0, 1, 2, 5, 8], forceCount: 0 }, treasures: [] },
-    map: mapHard,
-    roomEvaluations: {
-      1: { p: 0.95, queueable: true },
-      2: { p: 0.45, queueable: true },
-      3: { p: 0.2, queueable: false }
-    }
-  });
-  assert.equal(c3Hit.suggest, true);
-  assert.ok(c3Hit.reasons.includes("mostly_hard_rooms"));
-
-  // Exactly 50% (1 of 2) does NOT exceed half
-  const c3Half = routePlan.shouldSuggestGainStrategy({
-    strategy: "speed",
-    speedResult: { forceStatus: "", main: { path: [0, 1, 2, 5, 8], forceCount: 0 }, treasures: [] },
-    map: makeSimpleMap(),
-    roomEvaluations: {
-      1: { p: 0.95, queueable: true },
-      3: { p: 0.4, queueable: true }
-    }
-  });
-  assert.equal(c3Half.suggest, false);
+  assert.equal(adaptedGain.strategy, routePlan.STRATEGIES.GAIN);
+  assert.equal(adaptedGain.stage, "refined");
+  assert.equal(adaptedGain.steps.length, 2);
+  assert.equal(adaptedGain.steps[1].action, "shroud");
+  assert.equal(adaptedGain.next.mean, 120);
+  assert.equal(adaptedGain.segments.firstBatchEnd, 1);
 });
 
 test("G1 修复：queue-continuation.json 夹具下收益策略起点与 core.planningOrigins 完全一致", () => {
@@ -488,13 +434,38 @@ test("G3 + G5：收益引擎遵守 maxBeacons 上限（含 0 盏与解锁超库�
     rounds: [20]
   };
 
+  const evaluateBestOnParticles = (inputObs, params) => {
+    const ctx = rollout.prepareDecisionContext(inputObs, params);
+    const actions = [
+      ...ctx.baseCandidates.map((c) => c.action),
+      ...ctx.screenedBeacons.map((b) => ({ type: "beacon", id: b.id, x: b.x, y: b.y }))
+    ];
+    let bestAction = { type: "stop" };
+    let bestMean = -Infinity;
+    for (const action of actions) {
+      let acc = { n: 0, mean: 0, m2: 0 };
+      for (const pt of exactParticles) {
+        const out = rollout.simulateRollout(ctx.effectiveObs, action, pt, params, ctx.mixture);
+        if (out.ok) acc = planHelpers.mergeChanMoments(acc, { n: 1, mean: out.value, m2: 0 });
+      }
+      const st = planHelpers.finalizeChanMoments(acc);
+      if (st.mean > bestMean) {
+        bestMean = st.mean;
+        bestAction = action;
+      }
+    }
+    return { ctx, bestAction };
+  };
+
   // maxBeacons = 0 -> must never recommend a beacon even with beaconCount = 3
-  const resZero = rollout.decideAction(obs, { ...baseParams, maxBeacons: 0 });
+  const resZero = evaluateBestOnParticles(obs, { ...baseParams, maxBeacons: 0 });
+  assert.equal(resZero.ctx.beaconBudget, 0);
+  assert.equal(resZero.ctx.screenedBeacons.length, 0);
   assert.notEqual(resZero.bestAction.type, "beacon");
-  assert.equal(resZero.beaconVoi.length, 0);
 
   // Unlocked overstock: beaconCount = 0, maxBeacons = 1 -> recommends beacon hypothetically!
-  const resOverstock = rollout.decideAction({ ...obs, beaconCount: 0 }, { ...baseParams, maxBeacons: 1 });
+  const resOverstock = evaluateBestOnParticles({ ...obs, beaconCount: 0 }, { ...baseParams, maxBeacons: 1 });
+  assert.equal(resOverstock.ctx.beaconBudget, 1);
   assert.equal(resOverstock.bestAction.type, "beacon");
   assert.equal(resOverstock.bestAction.id, 4);
 });
@@ -534,12 +505,12 @@ test("G6 + G7：防抖动仅在新期望超过置信上界或地图/队列变化
   // Same action refining stats -> always accept
   assert.equal(routePlan.shouldReplaceGainPlan(current, { ...current, next: { ...current.next, mean: 99 } }), true);
 
-  // G6 single marker style check across src/ui & src/userscript.js
-  for (const rel of ["../src/ui/planner-view.js", "../src/ui/deep-planner-view.js", "../src/userscript.js"]) {
+  // G6 single marker style check across src/ui & src/main.js
+  for (const rel of ["../src/ui/planner-panel.js", "../src/ui/deep-planner-view.js", "../src/main.js"]) {
     const content = fs.readFileSync(path.join(__dirname, rel), "utf8");
     assert.equal(content.includes("mwi-lab-deep-marker"), false, `${rel} must not contain mwi-lab-deep-marker`);
   }
-  const plannerViewSrc = fs.readFileSync(path.join(__dirname, "../src/ui/planner-view.js"), "utf8");
-  assert.ok(plannerViewSrc.includes("`${step.order}篷`"), "shroud marker must use unified compact 篷");
-  assert.equal(plannerViewSrc.includes("·道"), false, "legacy 道 marker must be removed");
+  const plannerPanelSrc = fs.readFileSync(path.join(__dirname, "../src/ui/planner-panel.js"), "utf8");
+  assert.ok(plannerPanelSrc.includes("`${step.order}篷`"), "shroud marker must use unified compact 篷");
+  assert.equal(plannerPanelSrc.includes("·道"), false, "legacy 道 marker must be removed");
 });

@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const M = require("../tools/harness/route-lab/model.js");
-const core = require("../src/core.js");
+const core = require("../src/planner/path-solver.js");
 test("回划截断路线，快速拖动交叉也不产生重复格，统计回退", () => {
   const s = M.preset("blank", 5),
     b = M.board(s);
@@ -84,7 +84,7 @@ test("障碍和跳跃明确无效，导入拒绝错尺寸与越界路径", () =>
 });
 test("生成独立实验台不包含游戏桥接或占位代码", async () => {
   const { outputs } = await import("../tools/build.mjs");
-  const html = outputs()["route-lab.html"];
+  const html = (await outputs())["route-lab.html"];
   assert.ok(html.startsWith("<!doctype html>"));
   assert.doesNotMatch(html, /CORE_SOURCE|MODEL_SOURCE|APP_SOURCE|GM_xmlhttpRequest|WebSocket|characterLabyrinth/);
   assert.match(html, /MwiRouteLab/);

@@ -1,14 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const sandbox = vm.createContext({});
-vm.runInContext(
-  fs.readFileSync(require("node:path").join(__dirname, "../src/calculator/combat-experience.js"), "utf8"),
-  sandbox
-);
-const { summarize, skills } = sandbox.MwiLabyrinthCombatExperience;
+const { summarizeCombatExperience: summarize, COMBAT_SKILLS: skills } = require("../src/engine/combat-stats.js");
+
 const values = Object.fromEntries(skills.map((key, i) => [key, i + 1]));
+
 test("战斗经验按七技能合计，失败耗时与每次入场计入 K/h", () => {
   const result = summarize({
     trials: 10,
@@ -28,6 +23,7 @@ test("战斗经验按七技能合计，失败耗时与每次入场计入 K/h", (
     (28 / 1000) * 3600
   );
 });
+
 test("零成功的经验效率为零，每场成功经验未知；缺失或不一致数据不伪造", () => {
   const base = { trials: 10, successes: 0, totalSpentSeconds: 1200, experienceGained: {} };
   assert.equal(summarize(base).experiencePerHour, 0);

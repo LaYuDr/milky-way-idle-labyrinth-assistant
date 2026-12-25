@@ -1,8 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const rules = require("../src/planner/rules.js");
+const rulesExt = require("../tools/harness/sandbox/rules-ext.js");
 const S = require("../tools/harness/sandbox/engine.js");
-const core = require("../src/core.js");
+const core = require("../src/planner/path-solver.js");
 
 // Verbatim reference implementation of game client functions (game-readable.js L4540-4815, L46904-47877).
 function createClientOracle(setting, effectiveLevels) {
@@ -302,7 +303,7 @@ test("共享规则内核与客户端原逻辑在 240 个随机局面上完全一
     }
 
     assert.equal(
-      rules.canMakeAdditionalProgress(lab, opts),
+      rulesExt.canMakeAdditionalProgress(lab, opts),
       oracle.canMakeAdditionalProgress(lab),
       `canMakeAdditionalProgress mismatch on trial ${trial}`
     );
@@ -310,7 +311,7 @@ test("共享规则内核与客户端原逻辑在 240 个随机局面上完全一
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
         assert.equal(
-          rules.isRoomPathable(x, y, lab, path, size, opts),
+          rulesExt.isRoomPathable(x, y, lab, path, size, opts),
           oracle.isRoomPathable(x, y, lab, path, size),
           `isRoomPathable mismatch at (${x},${y}) trial ${trial}`
         );

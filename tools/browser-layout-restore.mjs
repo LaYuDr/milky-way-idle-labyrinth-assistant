@@ -1,18 +1,14 @@
 /* global getComputedStyle */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import { CHROME_EXECUTABLE_PATH, loadOfflineClientData, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 const output = path.join(ROOT, ".workbench/sidebar");
 fs.mkdirSync(output, { recursive: true });
-const source = fs.readFileSync(path.join(ROOT, "src/calculator/combat-engine.js"), "utf8");
-const data = JSON.parse(
-  zlib.gunzipSync(Buffer.from(source.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
-);
-const runtime = outputs()["runtime.js"];
+const gameData = loadOfflineClientData();
+const runtime = await loadRuntimeScript();
 const sidebar = `<aside id="fixture-sidebar"><div class="TabsComponent_tabsComponent__fixture"><div role="tablist" id="fixture-tabs">${["库存", "装备", "技能", "房屋", "公会助手"].map((label, i) => `<button role="tab" aria-selected="${!i}" tabindex="${i ? -1 : 0}">${label}</button>`).join("")}</div><div class="TabsComponent_tabPanelsContainer_fixture"><div id="fixture-native">原生侧栏内容</div></div></div></aside>`;
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
@@ -22,7 +18,7 @@ const html = fs
   );
 const browser = await chromium.launch({
   headless: true,
-  executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 try {
   for (const width of [1440, 390]) {
@@ -33,10 +29,7 @@ try {
         body: route.request().url().endsWith("/runtime.js") ? runtime : html
       })
     );
-    await page.addInitScript((value) => localStorage.setItem("initClientData", JSON.stringify(value)), {
-      ...data.fallbackData,
-      ...data.originalMaps
-    });
+    await page.addInitScript((value) => localStorage.setItem("initClientData", JSON.stringify(value)), gameData);
     await page.goto("https://restore.fixture.invalid/");
     await page.locator("#mwi-labyrinth-calc-dock").waitFor({ state: "attached" });
 

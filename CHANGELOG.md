@@ -1,5 +1,17 @@
 # 变更记录
 
+## 0.13.0
+
+- 全面重构迷宫助手源码与构建架构，恢复 Greasy Fork 自动更新：
+  - 将原先 72 个扁平拼接脚本、794 属性 `ctx` 上帝对象与 4 层猴子补丁链重铸为 7 层单向依赖的纯 ESM 模块架构（`core/`、`game/`、`engine/`、`planner/`、`live/`、`features/`、`ui/` + `main.js`），构建升级为开发期 Rollup 扁平可读 IIFE（`minify: false`，零运行期依赖），自动按依赖图排序与 Tree-shaking，并独立编译收益规划 Worker 取代 `.__factory.toString()`；
+  - 彻底清理死代码、重复实现与已下线模块（移除已隐藏火把卡片、已撤回右侧栏 `sidebar.js`、不可达英文文案、旧 `simulation-cache` 与重复 Worker Shim、旧单线程收益引擎、代币旧面板及无效 `runs` 落库、4 层 CSS/DOM 覆写栈、与游戏 `initClientData` 重复的 7 张内嵌静态表及重复游戏数据读取器），将正式产物从 `2.285 MiB`（`2,395 KB`）精简至 `1.87 MiB`（`< 2 MiB`，留出 `>135 KiB` 空间），并在 `verify:repo` 中加入 Greasy Fork 2 MiB 硬上限、压缩代码拦截与孤儿源码门禁；
+  - 同步最新战斗 WASM 资产（`689736000900`）。
+- 极致性能优化与隐性 Bug 修复：
+  - 战斗 Worker 启动裁剪 `initClientData` 为最小战斗表子集并取消重复深拷贝，显著降低多核内存峰值；多怪后台曲线预计算改为跨怪共享流水线队列消除尾延迟；
+  - 收益规划 `createBeliefState` 在 rollout 热循环启用跳过 UI 统计与重复校准快路径（实测提速 `10×+`），`prepareContext` 下沉 Worker 不阻塞主线程，取消改软中断不暴力杀热线程，`steiner` 超大工作区自动回落收缩；
+  - 全仓 8 个 `MutationObserver` 与 4 个 1s 轮询合并为单一 `dom-scheduler` 自适应调度器，非迷宫页自动降频休眠；WebSocket 合并为单点 `ws-bus` 单次 `JSON.parse` 与单次状态快照分发；推荐结果落盘改为 250ms 防抖并剥离 `detailPreview`；拖拽标注改脏格增量更新与 SVG `<path>` 复用，浮窗拖拽改 rAF 读写分离，新挑战档案改用原生 `CompressionStream("gzip")`（兼容读取旧 `lz-string` 档案）；
+  - 修复日志面板因历史失败记录导致每秒全量重建 DOM、WS 退出迷宫预过滤字段名 `labyrinth` 不匹配、以及 `QUICK_RESTART_HEADER_ID` 未定义三处现役 Bug。
+
 ## 0.12.47
 
 - 修复中局战斗实时续算追踪器（`src/calculator/live-combat-tracker.js`）忽略战斗符石与腰带 `talismanPower` 缩放的问题：补齐符石提供的 `fury`、`curse`、`weaken` 与 `abilityHaste` 被动汇总，并将 `slottedTalismans` 纳入被动指纹缓存校验。

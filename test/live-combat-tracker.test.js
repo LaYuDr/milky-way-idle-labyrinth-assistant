@@ -1,22 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-const zlib = require("node:zlib");
-
-const sandbox = vm.createContext({});
-vm.runInContext(fs.readFileSync(require.resolve("../src/calculator/live-combat-tracker.js"), "utf8"), sandbox);
-const { createTracker, extractPlayerPassives } = sandbox.MwiLabyrinthLiveCombatTracker;
-
-const engineSrc = fs.readFileSync(path.join(__dirname, "../src/calculator/combat-engine.js"), "utf8");
-const embedded = JSON.parse(
-  zlib.gunzipSync(Buffer.from(engineSrc.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
-);
-const initClientData = { ...embedded.fallbackData, ...embedded.originalMaps };
+const {
+  createCombatTracker,
+  extractPlayerPassives,
+  readLiveCombatHpSnapshot
+} = require("../src/live/combat-tracker.js");
+const initClientData = require("./fixtures/combat-game-data.json");
 
 test("被动 WebSocket 状态追踪器：时钟偏差锚定、精确玩家冷却、怪物冷却/Buff/Debuff/DoT、CC 边沿与动作进度", () => {
-  const tracker = createTracker();
+  const tracker = createCombatTracker();
   const localT0 = 1700000000000;
   // Server clock is +45s ahead of local clock.
   const serverOffsetMs = 45000;
@@ -181,7 +173,6 @@ test("被动 WebSocket 状态追踪器：时钟偏差锚定、精确玩家冷却
 });
 
 test("被动状态追踪器：DoT 跳数推进与过期、被动叠层 Fury/Curse/Weaken 及中途刷新 partial 接管", () => {
-  // Custom item with fury + curse + weaken passives.
   const customInit = {
     ...initClientData,
     itemDetailMap: {
@@ -204,7 +195,7 @@ test("被动状态追踪器：DoT 跳数推进与过期、被动叠层 Fury/Curs
   assert.equal(passives.curse, 0.03);
   assert.equal(passives.weaken, 0.02);
 
-  const tracker = createTracker();
+  const tracker = createCombatTracker();
   const t0 = 1700001000000;
   const ctx = { initClientData: customInit, roomKey: "1,1", roomLevel: 100, characterId: 7, playerDto };
 
@@ -294,38 +285,40 @@ test("被动状态追踪器：DoT 跳数推进与过期、被动叠层 Fury/Curs
 
   // Mid-battle page refresh (never saw new_battle): trackingCompleteness stays "partial",
   // midpoint fallback applies to action/CC, and React state combatAbilities hydrates cooldowns.
-  const midTracker = createTracker();
+  const midTracker = createCombatTracker();
   const midNow = 1700002000000;
-  midTracker.syncFromGameState(
-    {
-      battleId: "b-refresh",
-      combatStartTime: new Date(midNow - 35000).toISOString(),
-      combatUnitInBattle: {
-        character: { id: 7 },
-        currentHitpoints: 800,
-        maxHitpoints: 1500,
-        currentManapoints: 300,
-        maxManapoints: 600,
-        isSilenced: true,
-        isPreparingAutoAttack: true,
-        attackOrCastInterval: 3_000_000_000,
-        combatAbilities: [
-          { abilityHrid: "/abilities/quick_shot", availableTime: new Date(midNow + 8000).toISOString() }
-        ]
-      },
-      labyrinthBattleMonsters: [
-        {
-          combatMonsterHrid: "/monsters/frost_sniper",
-          currentHitpoints: 2600,
-          maxHitpoints: 4400,
-          isPreparingAutoAttack: true,
-          attackOrCastInterval: 2_000_000_000
-        }
-      ]
+  const midState = {
+    battleId: "b-refresh",
+    combatStartTime: new Date(midNow - 35000).toISOString(),
+    combatUnitInBattle: {
+      character: { id: 7 },
+      currentHitpoints: 800,
+      maxHitpoints: 1500,
+      currentManapoints: 300,
+      maxManapoints: 600,
+      isSilenced: true,
+      isPreparingAutoAttack: true,
+      attackOrCastInterval: 3_000_000_000,
+      combatAbilities: [{ abilityHrid: "/abilities/quick_shot", availableTime: new Date(midNow + 8000).toISOString() }]
     },
-    midNow,
-    ctx
-  );
+    labyrinthBattleMonsters: [
+      {
+        combatMonsterHrid: "/monsters/frost_sniper",
+        currentHitpoints: 2600,
+        maxHitpoints: 4400,
+        isPreparingAutoAttack: true,
+        attackOrCastInterval: 2_000_000_000
+      }
+    ]
+  };
+  const hpSnap = readLiveCombatHpSnapshot(midState);
+  assert.equal(hpSnap.monsterHrid, "/monsters/frost_sniper");
+  assert.equal(hpSnap.monsterCurrentHp, 2600);
+  assert.equal(hpSnap.playerCurrentHp, 800);
+  assert.equal(hpSnap.playerMpRatio, 0.5);
+
+  const syncInfo = midTracker.syncFromGameState(midState, midNow, ctx);
+  assert.equal(syncInfo.wsAnchored, false);
   const midSnap = midTracker.buildResumeSnapshot(midNow);
   assert.equal(midSnap.trackingCompleteness, "partial");
   assert.equal(midSnap.wsAnchored, false);
@@ -407,23 +400,23 @@ test("被动状态追踪器：战斗符石词条按腰带威力缩放并随 slot
         slotIndex: 1,
         talismanTypeHrid: "/talisman_types/combat",
         modifiers: [
-          { hrid: "/talisman_modifiers/ability_haste", grade: 6 }, // 4
-          { hrid: "/talisman_modifiers/ability_haste", grade: 6 }, // Duplicate on same talisman -> deduped
-          { hrid: "/talisman_modifiers/_test_fury", grade: 1 }, // Special group: lower grade overridden by slot 2
-          { hrid: "/talisman_modifiers/_test_curse", grade: 2 } // 0.02
+          { hrid: "/talisman_modifiers/ability_haste", grade: 6 },
+          { hrid: "/talisman_modifiers/ability_haste", grade: 6 },
+          { hrid: "/talisman_modifiers/_test_fury", grade: 1 },
+          { hrid: "/talisman_modifiers/_test_curse", grade: 2 }
         ]
       },
       {
         slotIndex: 2,
         talismanTypeHrid: "/talisman_types/combat",
         modifiers: [
-          { hrid: "/talisman_modifiers/_test_fury", grade: 3 }, // 0.03 (highest special grade)
-          { hrid: "/talisman_modifiers/_test_weaken", grade: 2 } // 0.025
+          { hrid: "/talisman_modifiers/_test_fury", grade: 3 },
+          { hrid: "/talisman_modifiers/_test_weaken", grade: 2 }
         ]
       },
       {
         slotIndex: 3,
-        talismanTypeHrid: "/talisman_types/skilling", // Non-combat talisman -> ignored
+        talismanTypeHrid: "/talisman_types/skilling",
         modifiers: [{ hrid: "/talisman_modifiers/ability_haste", grade: 6 }]
       }
     ]
@@ -437,7 +430,7 @@ test("被动状态追踪器：战斗符石词条按腰带威力缩放并随 slot
   assert.ok(Math.abs(passives.weaken - 0.025 * scale) < 1e-9);
 
   // Verify updatePassives invalidates cached passives when slottedTalismans changes.
-  const tracker = createTracker();
+  const tracker = createCombatTracker();
   const t0 = 1700003000000;
   const mutableDto = {
     hrid: "player1",
@@ -458,7 +451,6 @@ test("被动状态追踪器：战斗符石词条按腰带威力缩放并随 slot
   assert.equal(tracker.state.passives.abilityHaste, 0);
   assert.equal(tracker.state.passives.fury, 0);
 
-  // Equip talismans with identical hrid & equipment -> passivesKey must change and recompute.
   mutableDto.slottedTalismans = playerDto.slottedTalismans;
   tracker.observePacket(
     { type: "battle_updated", battleId: "b-talisman", pMap: { 0: { cHP: 1000, mHP: 1000 } }, mMap: {} },
@@ -470,7 +462,6 @@ test("被动状态追踪器：战斗符石词条按腰带威力缩放并随 slot
   assert.ok(Math.abs(tracker.state.passives.curse - 0.02 * scale) < 1e-9);
   assert.ok(Math.abs(tracker.state.passives.weaken - 0.025 * scale) < 1e-9);
 
-  // Upgrade/change modifier grade -> passivesKey must invalidate again.
   mutableDto.slottedTalismans = [
     {
       slotIndex: 1,

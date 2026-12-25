@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const annotations = require("../src/runtime/annotations.js");
-const beacons = require("../src/runtime/beacons.js");
+const annotations = require("../src/features/annotations.js");
+const beacons = require("../src/planner/beacons.js");
 
 function createMemoryStorage({ throwOnSet = false } = {}) {
   const map = new Map();
@@ -148,17 +148,17 @@ test("beaconPreviewCells 与 summarize 按当前探照灯形状统计暗格与�
     stickers: { 1: "shroud", 2: "shroud", 6: "beacon", 9: "star", 10: "avoid" }
   };
   // basic_beacon at (2,1)=6 covers (2,0)=2(revealed), (1,1)=5(fog), (2,1)=6(fog), (3,1)=7(fog), (2,2)=10(fog)
-  const preview = annotations.beaconPreviewCells(data, map, beacons.patterns);
+  const preview = annotations.beaconPreviewCells(data, map, beacons.BEACON_PATTERNS);
   assert.deepEqual(
     [...preview].sort((a, b) => a - b),
     [5, 6, 7, 10]
   );
 
-  const summary = annotations.summarize(data, map, beacons.patterns);
+  const summary = annotations.summarize(data, map, beacons.BEACON_PATTERNS);
   assert.deepEqual(summary, {
     primarySteps: 4,
     altSteps: 2,
-    fogInPrimary: 2, // 5 and 9 are unrevealed
+    fogInPrimary: 2,
     shrouds: 2,
     beacons: 1,
     stars: 1,
@@ -169,4 +169,32 @@ test("beaconPreviewCells 与 summarize 按当前探照灯形状统计暗格与�
     shroudRemaining: 1,
     beaconRemaining: 2
   });
+});
+
+test("createAnnotationState 支持撤销/重做、楼层切换恢复与清空", () => {
+  const storage = createMemoryStorage();
+  const state = annotations.createAnnotationState({ getStorage: () => storage });
+  assert.equal(state.syncFloor("floor-1", 16), true);
+  assert.equal(state.canUndo(), false);
+
+  state.commit({ routes: { primary: [0, 1], alt: [] }, stickers: { 2: "star" } });
+  assert.equal(state.canUndo(), true);
+  assert.deepEqual(state.getData().routes.primary, [0, 1]);
+
+  assert.equal(state.undo(), true);
+  assert.equal(annotations.isEmpty(state.getData()), true);
+  assert.equal(state.canRedo(), true);
+
+  assert.equal(state.redo(), true);
+  assert.equal(state.getData().stickers[2], "star");
+
+  // Floor switch resets undo stack and loads separate floor data
+  assert.equal(state.syncFloor("floor-2", 16), true);
+  assert.equal(state.canUndo(), false);
+  assert.equal(annotations.isEmpty(state.getData()), true);
+
+  assert.equal(state.syncFloor("floor-1", 16), true);
+  assert.equal(state.getData().stickers[2], "star");
+  assert.equal(state.clear(), true);
+  assert.equal(annotations.isEmpty(state.getData()), true);
 });

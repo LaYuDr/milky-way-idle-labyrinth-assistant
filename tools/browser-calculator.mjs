@@ -1,56 +1,40 @@
 /* global document, window, location, getComputedStyle, draw */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import {
+  CHROME_EXECUTABLE_PATH,
+  bundleEsmSnippet,
+  loadOfflineClientData,
+  loadRuntimeScript,
+  loadSkillSpriteSvg
+} from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 // All requests are fulfilled locally or blocked; no account, cookies, or real game operations.
 const directory = path.join(ROOT, ".workbench/calculator-browser");
 fs.mkdirSync(directory, { recursive: true });
-const engineSource = fs.readFileSync(path.join(ROOT, "src/calculator/combat-engine.js"), "utf8");
-const embeddedData = JSON.parse(
-  zlib.gunzipSync(Buffer.from(engineSource.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
+const gameData = loadOfflineClientData();
+const runtime = await loadRuntimeScript();
+const calcHelperScript = await bundleEsmSnippet(
+  `
+  export { LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES } from "./src/core/config.js";
+  export { formatCombatFailureReason } from "./src/engine/combat-runner.js";
+  export { createSkillingSolver } from "./src/engine/skilling-solver.js";
+  export { buildMaxEnhancementByItem } from "./src/game/character-snapshot.js";
+  export { createAutomationRoomFromEntry } from "./src/features/automation-solver.js";
+  export { createRoomPreviewTooltip } from "./src/ui/tooltip.js";
+  `,
+  "MwiBrowserCalcHelpers"
 );
-const gameData = { ...embeddedData.fallbackData, ...embeddedData.originalMaps };
-const runtime = outputs()["runtime.js"];
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
   .replace("<title>", '<script src="/static/js/main.fixture.chunk.js"></script><title>');
 // An optional local copy permits visual checks with real game art; offline runs still test every symbol link.
-const spritePath = path.join(ROOT, ".workbench/skills-sprite.svg");
-const skillSprite = fs.existsSync(spritePath)
-  ? fs.readFileSync(spritePath, "utf8")
-  : '<svg xmlns="http://www.w3.org/2000/svg">' +
-    [
-      "milking",
-      "foraging",
-      "woodcutting",
-      "cheesesmithing",
-      "crafting",
-      "tailoring",
-      "cooking",
-      "brewing",
-      "alchemy",
-      "enhancing",
-      "shadow_archer",
-      "pyre_hunter",
-      "frost_sniper",
-      "siren",
-      "salamander",
-      "dryad",
-      "giant_scorpion",
-      "giant_mantis",
-      "cyclops",
-      "mimic"
-    ]
-      .map((key) => `<symbol id="${key}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#a9baff"/></symbol>`)
-      .join("") +
-    "</svg>";
+const skillSprite = loadSkillSpriteSvg();
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 const results = [];
 async function checkGuildLayout(page, auto, width) {
@@ -69,7 +53,7 @@ async function checkGuildLayout(page, auto, width) {
         .map((node) => node.outerHTML);
     });
     assert.deepEqual(overflow, [], `${width}px viewport / ${hostWidth}px host: controls must fit`);
-    assert.equal(await auto.locator("input:visible").count(), 25);
+    assert.equal(await auto.locator("input:visible").count(), 24);
     assert.deepEqual(await auto.locator("input").evaluateAll((nodes) => nodes.map((node) => node.value)), values);
     for (const target of [
       auto,
@@ -85,7 +69,9 @@ async function checkGuildLayout(page, auto, width) {
     if (hostWidth >= 360) {
       assert.equal(lifeBox.y, combatBox.y, "life and combat goal groups sit side by side");
       assert.ok(combatBox.x >= lifeBox.x + lifeBox.width - 1, "combat group starts right of life group");
-      assert.ok((await auto.boundingBox()).height < 420, "compact recommendation panel height");
+      const bar = auto.locator(".mwi-labyrinth-calc-companion-bar");
+      const barH = (await bar.isVisible()) ? (await bar.boundingBox()).height : 0;
+      assert.ok((await auto.boundingBox()).height - barH < 420, "compact recommendation panel height");
     } else assert.ok(combatBox.y >= lifeBox.y + lifeBox.height);
     await auto.screenshot({ path: path.join(directory, `compact-transparent-${width}-${hostWidth}.png`) });
     const methods = await auto.locator(".mwi-labyrinth-calc-auto-method").all();
@@ -200,10 +186,20 @@ try {
       )
         return route.fulfill({ contentType: "image/svg+xml", body: skillSprite });
       if (url.hostname === "mwi-fixture.invalid") return route.fulfill({ contentType: "text/html", body: html });
-      if (url.hostname === "shykai.github.io")
+      if (url.hostname === "layu.love" || url.hostname === "layu.shapez.ltd")
         return route.fulfill({
           contentType: "text/html",
-          body: '<!doctype html><input id="inputSetSolo"><button id="buttonImportSet" onclick="document.body.dataset.imported=\'yes\'">Import</button><input id="inputRoomLevel"><select id="selectLabyrinth"><option value="/monsters/shadow_archer">Archer</option></select><input type="checkbox" id="simLabyrinthToggle"><script src="/runtime.js"></script>'
+          body: `<!doctype html><script>
+            const id = new URL(location.href).searchParams.get("handoff");
+            addEventListener("message", (e) => {
+              if (e.data?.id !== id) return;
+              if (e.data.type === "mwi-planner-offer") e.source.postMessage({ type: "mwi-planner-ready", id }, e.origin);
+              if (e.data.type === "mwi-planner-delivery") {
+                window.fixtureDelivery = e.data.payload;
+                document.body.dataset.imported = "yes";
+              }
+            });
+          </script>`
         });
       return route.abort();
     });
@@ -231,6 +227,15 @@ try {
             const p = message.params;
             window.battleInputs.push([p.mazeDifficulty, p.playerDto.meleeLevel]);
             if (window.battleInputs.length === 1) {
+              window.resumeFirstBattle = () => post.call(this, message, ...args);
+              return;
+            }
+          } else if (message.type === "runBatch" && Array.isArray(message.jobs)) {
+            const melee = message.baseParams?.playerDto?.meleeLevel;
+            for (const job of message.jobs) {
+              for (let i = 0; i < (job.trials || 1); i++) window.battleInputs.push([job.level, melee]);
+            }
+            if (!window.resumeFirstBattle) {
               window.resumeFirstBattle = () => post.call(this, message, ...args);
               return;
             }
@@ -334,20 +339,21 @@ try {
         assert.equal(Number(delta), Number((Number.parseFloat(chance) - baseChance).toFixed(1)));
       }
       await preview.screenshot({ path: path.join(directory, `failure-reason-${width}.png`) });
+      await page.addScriptTag({ content: calcHelperScript });
       const failurePreviews = await page.evaluate(() => {
-        const ctx = window.MwiLabyrinthCalculator.create({ start: false }).context;
-        ctx.ensurePreviewTooltip = () => document.createElement("div");
+        const H = window.MwiBrowserCalcHelpers;
+        const tip = H.createRoomPreviewTooltip({ doc: document, win: window });
         return [
           [10, 2, 8],
           [10, 8, 2],
           [0, 0, 0]
         ].map(([failures, timeouts, deaths]) => {
-          const failureReason = ctx.deriveCombatFailureReasonFromCounts(failures, timeouts, deaths);
-          return ctx.renderCombatPreviewTooltip({ failureReason }).textContent;
+          const failureReason = H.formatCombatFailureReason(failures, timeouts, deaths);
+          return JSON.stringify(tip.formatCombatPreviewSpec({ failureReason }));
         });
       });
-      assert.match(failurePreviews[0], /失败原因防御不足/);
-      assert.match(failurePreviews[1], /失败原因伤害不足/);
+      assert.match(failurePreviews[0], /失败原因.*防御不足/);
+      assert.match(failurePreviews[1], /失败原因.*伤害不足/);
       assert.doesNotMatch(failurePreviews[2], /失败原因|防御不足|伤害不足/);
 
       assert.deepEqual(errors, []);
@@ -357,7 +363,9 @@ try {
     }
 
     await page.waitForFunction(
-      () => document.querySelector('[data-room-x="5"][data-room-y="5"]')?.__mwiLabyrinthCalcPreviewBound
+      () => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length >= 3,
+      {},
+      { timeout: 60000 }
     );
     await page.locator('[data-room-x="5"][data-room-y="5"]').hover();
     await page.locator("#mwi-labyrinth-calc-clear-rate-preview").waitFor({ state: "visible" });
@@ -401,7 +409,10 @@ try {
       await page.locator("#mwi-labyrinth-calc-dock").evaluate((el) => getComputedStyle(el).position),
       "static"
     );
-    assert.equal(await page.locator("#mwi-labyrinth-planner").evaluate((el) => getComputedStyle(el).position), "fixed");
+    assert.equal(
+      await page.locator("#mwi-labyrinth-planner").evaluate((el) => getComputedStyle(el).position),
+      "static"
+    );
     const originalMapBox = await page.locator(".LabyrinthPanel_roomGrid_fixture").boundingBox();
     await page.locator("#mwi-labyrinth-planner .mwi-lab-launcher").click();
     assert.equal(await page.locator("#mwi-labyrinth-content").isVisible(), true);
@@ -470,7 +481,7 @@ try {
     await page.locator("#mwi-labyrinth-calc-clear-rate-preview").waitFor({ state: "visible" });
     const preview = page.locator("#mwi-labyrinth-calc-clear-rate-preview");
     assert.match(await preview.innerText(), /通关胜率/);
-    for (const label of ["工作能力", "成功率", "双倍进度", "2分钟次数", "每场经验", "每小时经验", "代币期望"]) {
+    for (const label of ["期望通关时长", "每场经验", "每小时经验", "升级收益", "代币期望"]) {
       assert.ok((await preview.innerText()).includes(label), `完整预览应显示 ${label}`);
     }
     assert.equal(await preview.locator("[hidden]").count(), 0);
@@ -478,7 +489,7 @@ try {
     await page.screenshot({ path: path.join(directory, `details-${width}.png`) });
     await page.mouse.move(0, 0);
     for (const [x, name, expected] of [
-      [2, "enhancing", /目标强化/],
+      [2, "enhancing", /强化试炼/],
       [3, "combat", /弱点/],
       [4, "rewards", /代币期望/]
     ]) {
@@ -493,20 +504,21 @@ try {
       }
       await page.screenshot({ path: path.join(directory, `${name}-${width}.png`) });
     }
+    await page.addScriptTag({ content: calcHelperScript });
     const failurePreviews = await page.evaluate(() => {
-      const ctx = window.MwiLabyrinthCalculator.create({ start: false }).context;
-      ctx.ensurePreviewTooltip = () => document.createElement("div");
+      const H = window.MwiBrowserCalcHelpers;
+      const tip = H.createRoomPreviewTooltip({ doc: document, win: window });
       return [
         [10, 2, 8],
         [10, 8, 2],
         [0, 0, 0]
       ].map(([failures, timeouts, deaths]) => {
-        const failureReason = ctx.deriveCombatFailureReasonFromCounts(failures, timeouts, deaths);
-        return ctx.renderCombatPreviewTooltip({ failureReason }).textContent;
+        const failureReason = H.formatCombatFailureReason(failures, timeouts, deaths);
+        return JSON.stringify(tip.formatCombatPreviewSpec({ failureReason }));
       });
     });
-    assert.match(failurePreviews[0], /失败原因防御不足/);
-    assert.match(failurePreviews[1], /失败原因伤害不足/);
+    assert.match(failurePreviews[0], /失败原因.*防御不足/);
+    assert.match(failurePreviews[1], /失败原因.*伤害不足/);
     assert.doesNotMatch(failurePreviews[2], /失败原因|防御不足|伤害不足/);
     await page.mouse.move(0, 0);
     const resultKey = "mwi-labyrinth:calculator:room-results:v1:character:1001";
@@ -531,7 +543,8 @@ try {
     await page.reload();
     await page.waitForFunction(() => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length === 3);
     await page.locator('[data-room-x="1"][data-room-y="0"]').hover();
-    assert.match(await preview.innerText(), /工作能力/);
+    assert.match(await preview.innerText(), /期望通关时长/);
+    assert.match(await preview.innerText(), /升级收益/);
     assert.deepEqual(
       await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).rooms.find((r) => r.key === "1,0"), resultKey),
       savedPreview
@@ -575,11 +588,22 @@ try {
     if (await page.locator("#mwi-labyrinth-content").isVisible())
       await page.locator("#mwi-labyrinth-planner .mwi-lab-launcher").click();
     const auto = page.locator("#mwi-labyrinth-calc-auto-estimate-control");
+    // Pause background curve precomputation so foreground automation runs deterministically hit Worker.
+    const curveBtn = auto.locator(".mwi-labyrinth-calc-curve-action");
+    if ((await curveBtn.count()) > 0 && (await curveBtn.innerText()).includes("暂停")) {
+      await curveBtn.click();
+    }
     // Force a live skill update while a non-EXP Worker request is in flight.
     await page.evaluate(() => {
       const original = window.Worker.prototype.postMessage;
       window.Worker.prototype.postMessage = function (message, ...args) {
-        if (message?.type === "run" && window.mwiLabyrinthUpgradeAutomation) {
+        const isCombatRun =
+          message?.type === "run" ||
+          (message?.type === "runBatch" &&
+            message.baseParams?.monsterHrid === "/monsters/shadow_archer" &&
+            Array.isArray(message.jobs) &&
+            message.jobs.length === 1);
+        if (isCombatRun && window.mwiLabyrinthUpgradeAutomation) {
           window.mwiLabyrinthUpgradeAutomation = false;
           const skill = window.fixtureState.characterSkillMap["/skills/combat"];
           const saved = skill.level;
@@ -595,6 +619,7 @@ try {
     });
     for (const label of ["计算胜率", "按胜率推荐", "按耗时推荐"]) {
       await page.evaluate(() => {
+        window.fixtureState.characterSkillMap["/skills/intelligence"].level++;
         window.mwiLabyrinthUpgradeAutomation = true;
       });
       await auto.getByRole("button", { name: label, exact: true }).click();
@@ -606,6 +631,7 @@ try {
       assert.match(await auto.locator(".mwi-labyrinth-calc-auto-estimate-control__status").innerText(), /已手动停止/);
     }
     await page.evaluate(() => {
+      window.fixtureState.characterSkillMap["/skills/intelligence"].level++;
       window.mwiLabyrinthUpgradeAutomation = true;
     });
     await auto.getByRole("button", { name: "计算胜率", exact: true }).click();
@@ -640,12 +666,13 @@ try {
     assert.deepEqual(await page.locator("td.mwi-labyrinth-calc-auto-estimate-cell").allTextContents(), savedEstimates);
     console.log("Estimates passed", width);
     assert.equal(await auto.locator("select, details, summary").count(), 0);
-    assert.equal(await auto.locator("input:visible").count(), 25);
+    assert.equal(await auto.locator("input:visible").count(), 24);
     assert.doesNotMatch(
       await auto.innerText(),
       /千经验|留空不参与|仅推荐上限|计算设置|推荐依据|连续六级未达标|七项技能总经验|未设置/
     );
     await page.evaluate(() => {
+      window.fixtureState.characterSkillMap["/skills/intelligence"].level++;
       window.mwiLabyrinthUpgradeAutomation = true;
     });
     await auto.getByRole("button", { name: "按胜率推荐", exact: true }).click();
@@ -664,6 +691,7 @@ try {
     assert.match(await page.locator("td.mwi-labyrinth-calc-auto-recommend-cell").first().innerText(), /^[+-]?\d+$/);
     await checkPrefill(page);
     await page.evaluate(() => {
+      window.fixtureState.characterSkillMap["/skills/intelligence"].level++;
       window.mwiLabyrinthUpgradeAutomation = true;
     });
     await auto.getByRole("button", { name: "按耗时推荐", exact: true }).click();
@@ -679,6 +707,9 @@ try {
     assert.match(await page.locator("td.mwi-labyrinth-calc-auto-recommend-cell").first().innerText(), /^[+-]?\d+$/);
     assert.equal(await page.evaluate(() => window.mwiLabyrinthUpgradeAutomation), false);
     assert.match(await auto.locator(".mwi-labyrinth-calc-auto-estimate-control__status").innerText(), /3\/3/);
+    await page.evaluate(() => {
+      window.fixtureState.characterSkillMap["/skills/intelligence"].level = 100;
+    });
     assert.doesNotMatch(await auto.innerText(), /待计算/);
     await checkGuildLayout(page, auto, width);
     await checkPrefill(page);
@@ -774,16 +805,18 @@ try {
       await page.screenshot({ path: path.join(directory, `automation-results-${width}.png`), fullPage: true });
     }
     // The fast scan uses the exact same rate as the complete tooltip for every life skill.
+    await page.addScriptTag({ content: calcHelperScript });
     const rateCheck = await page.evaluate(() => {
-      const ctx = window.MwiLabyrinthCalculator.create({ start: false }).context;
-      const state = window.fixtureState,
-        data = ctx.getInitClientData();
-      const equipment = ctx.buildMaxEnhancementByItem(state);
-      for (const entry of ctx.LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES) {
+      const H = window.MwiBrowserCalcHelpers;
+      const state = window.fixtureState;
+      const data = JSON.parse(localStorage.getItem("initClientData") || "null");
+      const solver = H.createSkillingSolver();
+      const equipment = H.buildMaxEnhancementByItem(state);
+      for (const entry of H.LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES) {
         for (const level of [20, 100, 250]) {
-          const room = ctx.createAutomationRoomFromEntry(entry, level);
-          const full = ctx.computeRoomClearChance(state, data, room, equipment);
-          const fast = ctx.computeRoomClearChance(state, data, room, equipment, { summaryOnly: true });
+          const room = H.createAutomationRoomFromEntry(entry, level);
+          const full = solver.evaluateSkillingRoom(state, data, room, equipment);
+          const fast = solver.evaluateSkillingRoom(state, data, room, equipment, { summaryOnly: true });
           if (!full || !fast || Math.abs(full.skillingPreview.experiencePerHour - fast.experiencePerHour) > 1e-7)
             return entry.key + ":" + level;
         }
@@ -866,11 +899,14 @@ try {
       window.mwiLabyrinthTestCombatRuns = 0;
       const original = window.Worker.prototype.postMessage;
       window.Worker.prototype.postMessage = function (message, ...args) {
-        if (message?.type === "run") {
+        const isCombatRun =
+          message?.type === "run" ||
+          (message?.type === "runBatch" && message.baseParams?.monsterHrid === "/monsters/shadow_archer");
+        if (isCombatRun) {
           window.mwiLabyrinthTestCombatRuns++;
-          if (message.params?.seed === 173) window.mwiLabyrinthTestWorkers.add(this);
+          window.mwiLabyrinthTestWorkers.add(this);
         }
-        if (message?.type === "run" && message.params?.seed === 173 && window.mwiLabyrinthTestUpgradeDuringScan) {
+        if (isCombatRun && window.mwiLabyrinthTestUpgradeDuringScan) {
           window.mwiLabyrinthTestUpgradeDuringScan = false;
           window.fixtureState.characterSkillMap["/skills/milking"].level++;
           window.setTimeout(() => original.call(this, message, ...args), 1600);
@@ -960,7 +996,7 @@ try {
     await page.locator("#mwi-labyrinth-calc-clear-rate-preview").waitFor({ state: "visible" });
     assert.match(await page.locator("#mwi-labyrinth-calc-clear-rate-preview").innerText(), /目标经验\s+10 K\/h/);
     assert.match(await page.locator("#mwi-labyrinth-calc-clear-rate-preview").innerText(), /每小时经验\s+[\d.]+ K\/h/);
-    assert.match(await page.locator("#mwi-labyrinth-calc-clear-rate-preview").innerText(), /高于目标/);
+    assert.equal(await page.locator('#mwi-labyrinth-calc-clear-rate-preview [data-experience-tone="good"]').count(), 1);
     await page.mouse.move(0, 0);
     console.log("Experience passed", width);
     if (!(await page.locator("#mwi-labyrinth-content").isVisible()))
@@ -991,14 +1027,32 @@ try {
     );
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: path.join(directory, `distribution-${width}.png`) });
+    const stepInput = page.locator(".mwi-labyrinth-calc-clear-rate-control__distribution-step-input");
+    await stepInput.click();
+    await stepInput.fill("");
+    await stepInput.pressSequentially("2");
+    assert.equal(await stepInput.inputValue(), "2");
+    await stepInput.pressSequentially("0");
+    assert.equal(await stepInput.inputValue(), "20");
+    assert.match(
+      await page.locator("#mwi-labyrinth-calc-room-distribution-floating").innerText(),
+      /0%-20%[\s\S]*80%-100%/
+    );
+    await stepInput.fill("2");
+    await stepInput.press("Enter");
+    assert.equal(await stepInput.inputValue(), "5");
+    assert.match(await page.locator("#mwi-labyrinth-calc-room-distribution-floating").innerText(), /0%-5%/);
+    await stepInput.fill("25");
+    await stepInput.blur();
     await page.getByRole("checkbox", { name: "胜率分布", exact: true }).uncheck();
     console.log("Distribution passed", width);
     const popupPromise = page.waitForEvent("popup");
     await page.locator('[data-room-x="3"][data-room-y="0"]').click({ button: "right" });
     const popup = await popupPromise;
     await popup.waitForFunction(() => document.body.dataset.imported === "yes");
-    assert.equal(await popup.locator("#inputRoomLevel").inputValue(), "20");
-    assert.ok((await popup.locator("#inputSetSolo").inputValue()).includes("equipment"));
+    const delivered = await popup.evaluate(() => window.fixtureDelivery);
+    assert.equal(delivered?.roomLevel, 20);
+    assert.ok(JSON.stringify(delivered?.importSet || "").includes("equipment"));
     await popup.close();
     console.log("Bridge passed", width);
 
@@ -1063,7 +1117,7 @@ try {
     if (await page.locator("#mwi-labyrinth-content").isVisible())
       await page.locator("#mwi-labyrinth-planner .mwi-lab-launcher").click();
     await page.locator(".mwi-labyrinth-calc-prefill-toggle input").uncheck();
-    assert.equal(await page.evaluate(() => localStorage.getItem("mwi-labyrinth:prefill-enabled:v1")), "false");
+    assert.equal(await page.evaluate(() => localStorage.getItem("mwi-labyrinth:recommendation-prefill:v1")), "false");
     await page.evaluate(() => window.__mwiLabyrinthAssistant.destroy());
     assert.equal(await page.locator(".mwi-labyrinth-calc-prefill-toggle").count(), 0);
     assert.equal(await page.locator('[id^="mwi-labyrinth-calc-"]').count(), 0);
@@ -1075,38 +1129,6 @@ try {
     );
     await page.addScriptTag({ content: runtime });
     await page.locator("#mwi-labyrinth-calc-dock").waitFor({ state: "attached" });
-    if (process.argv.includes("--combat-preview-only")) {
-      await page.waitForFunction(
-        () => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length === 3,
-        {},
-        { timeout: 60000 }
-      );
-      await page.locator('[data-room-x="3"][data-room-y="0"]').hover();
-      const preview = page.locator("#mwi-labyrinth-calc-clear-rate-preview");
-      await preview.waitFor({ state: "visible" });
-      assert.match(await preview.innerText(), /失败原因\s+(防御不足|伤害不足)/);
-      await preview.screenshot({ path: path.join(directory, `failure-reason-${width}.png`) });
-      const failurePreviews = await page.evaluate(() => {
-        const ctx = window.MwiLabyrinthCalculator.create({ start: false }).context;
-        ctx.ensurePreviewTooltip = () => document.createElement("div");
-        return [
-          [10, 2, 8],
-          [10, 8, 2],
-          [0, 0, 0]
-        ].map(([failures, timeouts, deaths]) => {
-          const failureReason = ctx.deriveCombatFailureReasonFromCounts(failures, timeouts, deaths);
-          return ctx.renderCombatPreviewTooltip({ failureReason }).textContent;
-        });
-      });
-      assert.match(failurePreviews[0], /失败原因防御不足/);
-      assert.match(failurePreviews[1], /失败原因伤害不足/);
-      assert.doesNotMatch(failurePreviews[2], /失败原因|防御不足|伤害不足/);
-
-      assert.deepEqual(errors, []);
-      await context.close();
-      console.log(`Combat failure preview ${width}: passed`);
-      continue;
-    }
 
     await page.locator("#mwi-labyrinth-calc-experience-goals").waitFor({ state: "attached" });
     assert.equal(await page.locator(".mwi-labyrinth-calc-prefill-toggle input").isChecked(), false);
@@ -1124,38 +1146,6 @@ try {
     await page.locator("#leave").click();
     await page.locator("#mwi-labyrinth-planner").waitFor({ state: "visible" });
     await page.locator("#mwi-labyrinth-calc-dock").waitFor({ state: "attached" });
-    if (process.argv.includes("--combat-preview-only")) {
-      await page.waitForFunction(
-        () => document.querySelectorAll(".mwi-labyrinth-calc-clear-rate-badge").length === 3,
-        {},
-        { timeout: 60000 }
-      );
-      await page.locator('[data-room-x="3"][data-room-y="0"]').hover();
-      const preview = page.locator("#mwi-labyrinth-calc-clear-rate-preview");
-      await preview.waitFor({ state: "visible" });
-      assert.match(await preview.innerText(), /失败原因\s+(防御不足|伤害不足)/);
-      await preview.screenshot({ path: path.join(directory, `failure-reason-${width}.png`) });
-      const failurePreviews = await page.evaluate(() => {
-        const ctx = window.MwiLabyrinthCalculator.create({ start: false }).context;
-        ctx.ensurePreviewTooltip = () => document.createElement("div");
-        return [
-          [10, 2, 8],
-          [10, 8, 2],
-          [0, 0, 0]
-        ].map(([failures, timeouts, deaths]) => {
-          const failureReason = ctx.deriveCombatFailureReasonFromCounts(failures, timeouts, deaths);
-          return ctx.renderCombatPreviewTooltip({ failureReason }).textContent;
-        });
-      });
-      assert.match(failurePreviews[0], /失败原因防御不足/);
-      assert.match(failurePreviews[1], /失败原因伤害不足/);
-      assert.doesNotMatch(failurePreviews[2], /失败原因|防御不足|伤害不足/);
-
-      assert.deepEqual(errors, []);
-      await context.close();
-      console.log(`Combat failure preview ${width}: passed`);
-      continue;
-    }
 
     assert.equal(await page.locator("#mwi-labyrinth-planner").count(), 1);
     assert.equal(await page.locator("#mwi-labyrinth-planner #mwi-labyrinth-calc-dock").count(), 1);

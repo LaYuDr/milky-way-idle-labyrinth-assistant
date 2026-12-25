@@ -3,13 +3,25 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import {
+  CHROME_EXECUTABLE_PATH,
+  bundleEsmSnippet,
+  loadOfflineClientData,
+  loadRuntimeScript
+} from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 // Offline fixture: real browser Workers/WASM, no game/account/network requests.
-const reference = JSON.parse(fs.readFileSync(path.join(ROOT, "test/fixtures/combat-engine-reference.json")));
+await loadRuntimeScript();
+const gameData = loadOfflineClientData();
+const poolBundle = await bundleEsmSnippet(
+  `export { createCombatWorkerPool, prepareMwisimWorkerAssets } from "./src/engine/combat-worker-pool.js";`,
+  "MwiBrowserCombatPool"
+);
+const reference = JSON.parse(fs.readFileSync(path.join(ROOT, "test/fixtures/combat-engine-reference.json"), "utf8"));
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 const report = [];
 try {
@@ -23,10 +35,9 @@ try {
       route.fulfill({ contentType: "text/html", body: "<!doctype html><title>离线并行验证</title>" })
     );
     await page.goto("https://labyrinth.test/");
-    for (const file of ["combat-experience.js", "combat-engine.js"])
-      await page.addScriptTag({ path: path.join(ROOT, "src/calculator", file) });
+    await page.addScriptTag({ content: poolBundle });
     const result = await page.evaluate(
-      async ({ cores, memory, params }) => {
+      async ({ cores, memory, params, initData }) => {
         let active = 0,
           peak = 0,
           heartbeats = 0;
@@ -43,40 +54,46 @@ try {
             super.postMessage(message, ...args);
           }
         };
-        const ctx = {
-          window: {
-            navigator: { hardwareConcurrency: cores, deviceMemory: memory },
-            crypto: window.crypto,
-            performance: window.performance,
-            document: window.document,
-            localStorage: window.localStorage
-          },
-          combatWorkerPendingRequests: new Map(),
-          combatWorkerRequestId: 0,
+        const fakeWin = {
+          navigator: { hardwareConcurrency: cores, deviceMemory: memory },
+          crypto: window.crypto,
+          performance: window.performance,
+          document: window.document,
+          localStorage: window.localStorage,
+          Worker: window.Worker,
+          Blob: window.Blob,
+          URL: window.URL,
           setTimeout: window.setTimeout.bind(window),
           clearTimeout: window.clearTimeout.bind(window),
-          listen: (target, event, handler) => target.addEventListener(event, handler),
-          finiteNumber: (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback),
-          deepCloneJson: (value) => JSON.parse(JSON.stringify(value))
+          addEventListener: window.addEventListener.bind(window),
+          removeEventListener: window.removeEventListener.bind(window)
         };
-        window.MwiLabyrinthCalculatorModules["combat-engine"](ctx);
-        const assets = await ctx.prepareMwisimWorkerAssets();
-        ctx.prepareMwisimWorkerAssets = async () => assets;
-        ctx.getInitClientData = () => ({ ...assets.data.fallbackData, ...assets.data.originalMaps });
+        const H = window.MwiBrowserCombatPool;
+        const assets = await H.prepareMwisimWorkerAssets({ cryptoObj: window.crypto });
+        const pool = H.createCombatWorkerPool({
+          win: fakeWin,
+          storage: window.localStorage,
+          stateReader: {
+            getInitClientData: () => initData,
+            getCombatGameDataSubset: () => initData
+          },
+          prepareAssets: async () => assets,
+          getIdentity: () => "parallel-fixture"
+        });
         const jobs = Array.from({ length: 20 }, (_, i) => ({
           ...params[i % params.length],
           trials: 3000,
           seed: 1700 + i
         }));
-        function values(result) {
-          const copy = structuredClone(result);
+        function values(res) {
+          const copy = structuredClone(res);
           if (copy.firstRunDebug) delete copy.firstRunDebug.elapsedMs;
           return copy;
         }
-        await ctx.ensureCombatSimulatorWorker();
+        await pool.ensureWorker();
         const serialStart = window.performance.now();
         const serial = [];
-        for (const job of jobs) serial.push(values(await ctx.simulateCombatRoomWithWorker(job)));
+        for (const job of jobs) serial.push(values(await pool.runSingle({ ...job, parallel: false })));
         const serialMs = window.performance.now() - serialStart;
         peak = 0;
         const heartbeat = window.setInterval(() => heartbeats++, 20);
@@ -84,20 +101,18 @@ try {
         const parallelStart = window.performance.now();
         try {
           const concurrent = await Promise.all(
-            jobs.map((job) =>
-              ctx.simulateCombatRoomWithWorker({ ...job, parallel: true }, { add: (n) => (progress += n) }).then(values)
-            )
+            jobs.map((job) => pool.runSingle({ ...job, parallel: true }, { add: (n) => (progress += n) }).then(values))
           );
           const parallelMs = window.performance.now() - parallelStart;
           // Force a responsive-policy backoff, then verify real localStorage
           // survives a full navigation below (not merely a new JS context).
-          ctx.observeCombatResponsiveness(200);
-          const savedStartup = ctx.getCombatConcurrencyState().limit;
+          pool.observeResponsiveness(200);
+          const savedStartup = pool.getConcurrencyState().limit;
           return {
             savedStartup,
             cores,
             memory,
-            ceiling: ctx.getCombatParallelism(),
+            ceiling: pool.getParallelism(),
             peak,
             heartbeats,
             progress,
@@ -107,10 +122,10 @@ try {
           };
         } finally {
           window.clearInterval(heartbeat);
-          ctx.resetCombatSimulatorWorker();
+          pool.dispose();
         }
       },
-      { cores, memory, params: reference.cases.slice(0, 8).map((entry) => entry.params) }
+      { cores, memory, params: reference.cases.slice(0, 8).map((entry) => entry.params), initData: gameData }
     );
     assert.equal(result.identical, true);
     assert.equal(result.ceiling, expectedCeiling);
@@ -119,14 +134,19 @@ try {
     assert.ok(result.peak >= Math.min(4, expectedCeiling));
     assert.ok(result.heartbeats > 0);
     await page.reload();
-    await page.addScriptTag({ path: path.join(ROOT, "src/calculator/combat-engine.js") });
+    await page.addScriptTag({ content: poolBundle });
     result.restoredStartup = await page.evaluate(
       ({ cores, memory }) => {
-        const ctx = {
-          window: { navigator: { hardwareConcurrency: cores, deviceMemory: memory }, localStorage: window.localStorage }
-        };
-        window.MwiLabyrinthCalculatorModules["combat-engine"](ctx);
-        return ctx.getCombatConcurrencyState().limit;
+        const pool = window.MwiBrowserCombatPool.createCombatWorkerPool({
+          win: {
+            navigator: { hardwareConcurrency: cores, deviceMemory: memory },
+            localStorage: window.localStorage
+          },
+          storage: window.localStorage
+        });
+        const limit = pool.getConcurrencyState().limit;
+        pool.dispose();
+        return limit;
       },
       { cores, memory }
     );

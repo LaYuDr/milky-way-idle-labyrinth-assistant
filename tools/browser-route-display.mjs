@@ -6,32 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { CHROME_EXECUTABLE_PATH, loadOfflineClientData, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 
 const output = path.join(ROOT, ".workbench/route-display");
 fs.mkdirSync(output, { recursive: true });
-
-const files = [
-  "src/core.js",
-  "src/ui/sidebar.js",
-  "src/runtime/map-reader.js",
-  "src/runtime/shrouds.js",
-  "src/runtime/beacons.js",
-  "src/planner/rules.js",
-  "src/planner/steiner.js",
-  "src/planner/belief.js",
-  "src/planner/rollout.js",
-  "src/planner/values.js",
-  "src/planner/route-plan.js",
-  "src/runtime/deep-planner-worker.js",
-  "src/ui/theme.js",
-  "src/ui/companion-tools.js",
-  "src/ui/beacon-view.js",
-  "src/ui/deep-planner-view.js",
-  "src/ui/panel-layout.js",
-  "src/ui/planner-view.js",
-  "src/userscript.js"
-];
+const runtime = await loadRuntimeScript();
+const gameData = loadOfflineClientData();
 
 function buildFixtureHtml() {
   const cells = [];
@@ -63,7 +44,7 @@ function buildFixtureHtml() {
     .LabyrinthPanel_roomLevelWarning_fixture{color:#ff8080}
     .LabyrinthPanel_bottomArea_fixture{margin-top:8px;text-align:center}
   </style></head><body>
-    <main>
+    <main class="GamePage_fixture">
       <div class="LabyrinthPanel_activeRun_fixture">
         <div class="LabyrinthPanel_roomGrid_fixture">${cells.join("")}</div>
       </div>
@@ -76,7 +57,7 @@ function buildFixtureHtml() {
 
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 
 const summary = {};
@@ -87,6 +68,9 @@ try {
     await context.route("**/*", (route) =>
       route.request().isNavigationRequest() ? route.fulfill({ contentType: "text/html", body: html }) : route.abort()
     );
+    await context.addInitScript((data) => {
+      window.localStorage.setItem("initClientData", JSON.stringify(data));
+    }, gameData);
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
@@ -142,6 +126,10 @@ try {
       window.testState = {
         character: { id: "char-alpha" },
         characterSetting: { labyrinthManualPathIgnoreSkip: false },
+        characterSkillMap: {
+          "/skills/milking": { level: 100, experience: 1000 },
+          "/skills/foraging": { level: 120, experience: 1000 }
+        },
         characterLabyrinth: {
           startedAt: "run-11",
           currentFloor: 1,
@@ -156,24 +144,11 @@ try {
           roomData
         }
       };
-      // Read-only room evaluations via getRoomEvaluations (no DOM badge parsing, G3!).
-      window.MwiLabyrinthCalculator = {
-        create: () => ({
-          getRoomEvaluations: () => ({
-            "1,0": { p: 0.45, t_s: 60, t_f: 120, σ: 1, queueable: false },
-            "0,1": { p: 0.95, t_s: 32, t_f: 120, σ: 1, queueable: true }
-          }),
-          context: {
-            getGameState: () => window.testState
-          },
-          destroy() {}
-        })
-      };
+      const game = document.querySelector(".GamePage_fixture");
+      game.__reactFiber$fixture = { return: { stateNode: { state: window.testState } } };
     });
 
-    for (const file of files) {
-      await page.addScriptTag({ content: fs.readFileSync(path.join(ROOT, file), "utf8") });
-    }
+    await page.addScriptTag({ content: runtime });
 
     const markers = page.locator(".mwi-lab-route");
     const input = page.locator("#mwi-labyrinth-route-stop-floor");
@@ -190,8 +165,8 @@ try {
     const setFloor = async (n) => {
       await page.evaluate((f) => {
         window.testState.characterLabyrinth.currentFloor = f;
+        window.__mwiLabyrinthAssistant.refresh();
       }, n);
-      await page.waitForTimeout(1100);
     };
 
     // 1. Default speed strategy on floor 1 + v1->v2 migration verified
@@ -247,6 +222,7 @@ try {
     assert.ok(rowTexts.some((t) => t.includes("收益推荐") || t.includes("止损推荐")));
     assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-pref-btn").count(), 3);
     assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-unknown").isHidden(), false);
+
     // Verify zero fog cells are marked as route steps in gain mode!
     const fogSteps = await page.evaluate(() => {
       const nodes = [...document.querySelectorAll("[data-room-x][data-room-y]")];
@@ -338,7 +314,7 @@ try {
     assert.equal(await page.locator(".mwi-lab-deep-marker").count(), 0);
     assert.equal(await page.locator(".mwi-lab-beacon-pin").count(), 0);
     assert.equal(await page.locator("[data-mwi-lab-beacon-fill]").count(), 0);
-    assert.equal(await page.locator("#mwi-labyrinth-deep-planner-style").count(), 0);
+    assert.equal(await page.locator("#mwi-labyrinth-theme-style").count(), 0);
     assert.deepEqual(errors, [], `Page errors on width=${width}: ${errors.join("; ")}`);
 
     summary[`w${width}`] = {

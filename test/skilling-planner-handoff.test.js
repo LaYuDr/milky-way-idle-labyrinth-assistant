@@ -1,124 +1,272 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const path = require("node:path");
+const { LABYRINTH_SKILLING_ROOM_TYPE } = require("../src/core/config.js");
+const { buildSkillingRoomBridgePayload, openRoomInOptimizer } = require("../src/features/external-bridge.js");
+const { createRoomPreviewTooltip } = require("../src/ui/tooltip.js");
+const { createAutomationView } = require("../src/ui/automation-view.js");
 
-function createBridgeContext() {
-  const opened = [];
-  const root = {
-    document: {},
-    MwiPlannerOpenRoomInOptimizer(payload) {
-      opened.push(payload);
-      return true;
-    }
-  };
-  root.globalThis = root;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/calculator/simulator-bridge.js"), "utf8"), root);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/calculator/previews.js"), "utf8"), root);
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../src/calculator/automation.js"), "utf8"), root);
-
-  const ctx = {
-    SIMULATOR_BRIDGE_SOURCE: "mwi-labyrinth-assistant",
-    SIMULATOR_BRIDGE_VERSION: 2,
-    LABYRINTH_COMBAT_ROOM_TYPE: "/labyrinth_room_types/combat",
-    LABYRINTH_SKILLING_ROOM_TYPE: "/labyrinth_room_types/skilling",
-    PREVIEW_CELL_BOUND_FLAG: "previewBound",
-    AUTOMATION_ESTIMATE_CELL_BOUND_FLAG: "autoEstBound",
-    AUTOMATION_RECOMMEND_CELL_BOUND_FLAG: "autoRecBound",
-    skillingPreviewByCell: new Map(),
-    combatPreviewByCell: new Map(),
-    automationEstimateByRoomTypeKey: new Map(),
-    automationRecommendByRoomTypeKey: new Map(),
-    window: {
-      location: { hostname: "www.milkywayidlecn.com" },
-      alert: () => {}
+function makeCookingState() {
+  return {
+    character: { id: 12345 },
+    characterInfo: {
+      labyrinthSkillActionSpeedLevel: 6,
+      labyrinthSkillingEfficiencyLevel: 5,
+      labyrinthSkillingSuccessLevel: 4,
+      labyrinthSkillingDoubleProgressLevel: 3,
+      labyrinthExperienceLevel: 2
     },
-    listen: (cell, name, handler) => cell.listeners.set(name, handler),
-    finiteNumber: (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb),
-    getUiLanguage: () => "zh",
-    skillHridToSkillId: (hrid) => String(hrid || "").replace(/^\/skills\//, ""),
-    skillIdToActionTypeHrid: (id) => `/action_types/${id}`,
-    getToolSlotForActionType: (actionTypeHrid) =>
-      `/item_locations/${String(actionTypeHrid || "").replace(/^\/action_types\//, "")}_tool`,
-    shouldUseWearableSlotForSkillingAction: (slotKey, actionTypeHrid) =>
-      !slotKey.endsWith("_tool") ||
-      slotKey === `/item_locations/${String(actionTypeHrid || "").replace(/^\/action_types\//, "")}_tool`,
-    getLabyrinthCrateSelection: () => ({ teaCrateItemHrid: "/items/advanced_tea_crate" }),
-    resolveLabyrinthUpgradeLevels: () => ({
-      skilling_speed: 6,
-      skilling_efficiency: 5,
-      skilling_success: 4,
-      skilling_double_progress: 3,
-      experience: 2
-    }),
-    getSkillLevel: (_map, skillHrid) => (skillHrid === "/skills/cooking" ? 101 : 100),
-    buildHouseRoomLevelMap: () => ({ "/house_rooms/kitchen": 4, "/house_rooms/dairy_barn": 4 }),
-    buildMaxEnhancementByItem: () => new Map(),
-    getLabyrinthRoomLoadout: () => ({
-      loadout: {
+    characterSetting: {
+      labyrinthTeaCrateHrid: "/items/advanced_tea_crate",
+      labyrinthLoadoutCooking: 10,
+      labyrinthSkipCooking: 95
+    },
+    characterSkillMap: {
+      "/skills/cooking": { level: 101 }
+    },
+    characterHouseRoomDict: {
+      "/house_rooms/kitchen": { level: 4 },
+      "/house_rooms/dairy_barn": { level: 4 }
+    },
+    characterLoadoutDict: {
+      10: {
+        id: 10,
         wearableMap: {
-          "/item_locations/cooking_tool": "/items/holy_spatula::10",
-          "/item_locations/head": "/items/red_culinary_hat::10"
+          "/item_locations/cooking_tool": "12345::/item_locations/cooking_tool::/items/holy_spatula::10",
+          "/item_locations/head": "12345::/item_locations/head::/items/red_culinary_hat::10",
+          "/item_locations/milking_tool": "12345::/item_locations/milking_tool::/items/holy_brush::10"
         }
       }
-    }),
-    resolveLoadoutWearableMap: () =>
-      new Map([
-        ["/item_locations/cooking_tool", { itemHrid: "/items/holy_spatula", enhancementLevel: 10 }],
-        ["/item_locations/head", { itemHrid: "/items/red_culinary_hat", enhancementLevel: 10 }],
-        ["/item_locations/milking_tool", { itemHrid: "/items/holy_brush", enhancementLevel: 10 }]
-      ]),
-    resolveWearableEnhancement: (entry) => Number(entry?.enhancementLevel || 0),
-    parseWearableReference: () => null,
-    getCurrentEquippedItemForLocation: () => null,
-    getRoomKeyFromCell: (cell) => cell.roomKey,
-    parseRoomKey: () => ({ x: 0, y: 0 }),
-    getInitClientData: () => ({}),
-    getGameState: () => ({
-      character: { id: 12345 },
-      characterSkillMap: {},
-      characterLabyrinth: {
-        roomData: [
-          [
-            {
-              roomType: "/labyrinth_room_types/skilling",
-              skillHrid: "/skills/cooking",
-              recommendedLevel: 173
-            }
-          ]
+    },
+    characterLabyrinth: {
+      teaCrateItemHrid: "/items/advanced_tea_crate",
+      roomData: [
+        [
+          {
+            roomType: LABYRINTH_SKILLING_ROOM_TYPE,
+            skillHrid: "/skills/cooking",
+            recommendedLevel: 173
+          }
         ]
-      }
-    }),
-    getLabyrinthPanelInstance: () => null,
-    getAutomationRoomTypeEntryByKey: (key) =>
-      key === "cooking" ? { key: "cooking", isCombat: false, skillHrid: "/skills/cooking" } : null,
-    createAutomationRoomFromEntry: (entry, level) => ({
-      roomType: "/labyrinth_room_types/skilling",
-      skillHrid: entry.skillHrid,
-      recommendedLevel: level
-    }),
-    t: (k) => k
+      ]
+    }
   };
-
-  root.MwiLabyrinthCalculatorModules["simulator-bridge"](ctx);
-  root.MwiLabyrinthCalculatorModules.previews(ctx);
-  root.MwiLabyrinthCalculatorModules.automation(ctx);
-  ctx.getLabyrinthPanelInstance = () => null;
-  ctx.getAutomationRoomTypeEntryByKey = (key) =>
-    key === "cooking" ? { key: "cooking", isCombat: false, skillHrid: "/skills/cooking" } : null;
-  ctx.getCellPreview = (cell) => ctx.combatPreviewByCell.get(cell) || ctx.skillingPreviewByCell.get(cell);
-  return { ctx, opened };
 }
 
-test("right-clicking a skilling room map cell hands off live skill, room level, and filtered gear to planner", () => {
-  const { ctx, opened } = createBridgeContext();
-  const cell = { listeners: new Map(), isConnected: true, roomKey: "0,0" };
-  ctx.setCellSkillingPreview(cell, { type: "skilling", skillHrid: "/skills/cooking" });
+function createMockElement(tagName) {
+  const listeners = new Map();
+  const attrs = new Map();
+  const el = {
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    id: "",
+    className: "",
+    textContent: "",
+    dataset: {},
+    style: {
+      removeProperty() {}
+    },
+    parentElement: null,
+    children: [],
+    isConnected: true,
+    classList: {
+      add(...names) {
+        const set = new Set(
+          String(el.className || "")
+            .split(/\s+/)
+            .filter(Boolean)
+        );
+        for (const n of names) set.add(n);
+        el.className = [...set].join(" ");
+      },
+      remove(...names) {
+        const set = new Set(
+          String(el.className || "")
+            .split(/\s+/)
+            .filter(Boolean)
+        );
+        for (const n of names) set.delete(n);
+        el.className = [...set].join(" ");
+      },
+      contains: (name) =>
+        String(el.className || "")
+          .split(/\s+/)
+          .includes(name)
+    },
+    setAttribute(name, value) {
+      attrs.set(name, String(value));
+    },
+    getAttribute(name) {
+      return attrs.has(name) ? attrs.get(name) : null;
+    },
+    hasAttribute(name) {
+      return attrs.has(name);
+    },
+    removeAttribute(name) {
+      attrs.delete(name);
+    },
+    get previousElementSibling() {
+      if (!el.parentElement) return null;
+      const idx = el.parentElement.children.indexOf(el);
+      return idx > 0 ? el.parentElement.children[idx - 1] : null;
+    },
+    append(...nodes) {
+      for (const n of nodes) {
+        if (!n) continue;
+        if (typeof n === "object") {
+          if (n.parentElement) n.remove();
+          n.parentElement = el;
+          el.children.push(n);
+        }
+      }
+    },
+    prepend(...nodes) {
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const n = nodes[i];
+        if (!n || typeof n !== "object") continue;
+        if (n.parentElement) n.remove();
+        n.parentElement = el;
+        el.children.unshift(n);
+      }
+    },
+    insertBefore(node, ref) {
+      if (!node || typeof node !== "object") return node;
+      if (node.parentElement) node.remove();
+      node.parentElement = el;
+      const idx = ref ? el.children.indexOf(ref) : -1;
+      if (idx >= 0) el.children.splice(idx, 0, node);
+      else el.children.push(node);
+      return node;
+    },
+    before(...nodes) {
+      if (!el.parentElement) return;
+      for (const n of nodes) el.parentElement.insertBefore(n, el);
+    },
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === el) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(listeners.get(type) || [])]) fn(event);
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest() {
+      return null;
+    },
+    remove() {
+      if (el.parentElement) {
+        const idx = el.parentElement.children.indexOf(el);
+        if (idx >= 0) el.parentElement.children.splice(idx, 1);
+        el.parentElement = null;
+      }
+      el.isConnected = false;
+    },
+    setCustomValidity() {}
+  };
+  return el;
+}
 
+function createFakeWindowForHandoff() {
+  const delivered = [];
+  const messageListeners = new Set();
+  const openedTab = {
+    closed: false,
+    opener: {},
+    href: "",
+    location: {
+      replace(url) {
+        openedTab.href = url;
+        const parsed = new URL(url);
+        const id = parsed.searchParams.get("handoff");
+        queueMicrotask(() => {
+          for (const fn of [...messageListeners]) {
+            fn({
+              origin: parsed.origin,
+              source: openedTab,
+              data: { type: "mwi-planner-ready", id }
+            });
+          }
+        });
+      }
+    },
+    postMessage(msg, origin) {
+      if (msg?.type === "mwi-planner-delivery") {
+        delivered.push({ origin, msg });
+      }
+    }
+  };
+
+  const win = {
+    location: { hostname: "www.milkywayidlecn.com" },
+    open: () => openedTab,
+    addEventListener(type, fn) {
+      if (type === "message") messageListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") messageListeners.delete(fn);
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    alert() {}
+  };
+  return { win, openedTab, delivered };
+}
+
+test("right-clicking a skilling room map cell hands off live skill, room level, and filtered gear via postMessage", async () => {
+  const state = makeCookingState();
+  const { win, openedTab, delivered } = createFakeWindowForHandoff();
+  const head = createMockElement("head");
+  const body = createMockElement("body");
+  const doc = {
+    head,
+    body,
+    defaultView: win,
+    createElement: (tag) => createMockElement(tag),
+    getElementById: () => null
+  };
+
+  const tooltip = createRoomPreviewTooltip({
+    doc,
+    win,
+    stateReader: { getGameState: () => state, getInitClientData: () => ({}) },
+    externalBridge: {
+      hostNetwork: { resolve: () => Promise.resolve("https://layu.love") },
+      openRoomInOptimizer
+    }
+  });
+
+  const cell = createMockElement("div");
+  cell.dataset = { roomX: "0", roomY: "0" };
+  tooltip.bindCellPreview(cell, { type: "skilling", skillHrid: "/skills/cooking" });
+
+  // Shift+right-click must NOT trigger optimizer (reserved for map annotations)
+  let shiftPrevented = false;
+  cell.dispatch("contextmenu", {
+    shiftKey: true,
+    preventDefault: () => {
+      shiftPrevented = true;
+    },
+    stopPropagation: () => {}
+  });
+  assert.equal(shiftPrevented, false);
+  assert.equal(openedTab.href, "");
+
+  // Normal right-click opens planner tab and delivers skilling payload
   let prevented = false;
   let stopped = false;
-  cell.listeners.get("contextmenu")({
+  cell.dispatch("contextmenu", {
+    shiftKey: false,
     preventDefault: () => {
       prevented = true;
     },
@@ -126,11 +274,16 @@ test("right-clicking a skilling room map cell hands off live skill, room level, 
       stopped = true;
     }
   });
-
   assert.equal(prevented, true);
   assert.equal(stopped, true);
-  assert.equal(opened.length, 1);
-  const payload = opened[0];
+
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10);
+  });
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].origin, "https://layu.love");
+  assert.equal(delivered[0].msg.kind, "room");
+  const payload = delivered[0].msg.payload;
   assert.equal(payload.roomType, "skilling");
   assert.equal(payload.skill, "cooking");
   assert.equal(payload.skillHrid, "/skills/cooking");
@@ -139,26 +292,63 @@ test("right-clicking a skilling room map cell hands off live skill, room level, 
   assert.equal(payload.teaCrateItemHrid, "/items/advanced_tea_crate");
   assert.equal(payload.houseRooms["/house_rooms/kitchen"], 4);
   assert.deepEqual(
-    Array.from(payload.equipment, (e) => e.itemHrid),
+    payload.equipment.map((e) => e.itemHrid),
     ["/items/holy_spatula", "/items/red_culinary_hat"]
   );
+  tooltip.destroy();
 });
 
 test("right-clicking a skilling row in automation table opens planner at that room level", () => {
-  const { ctx, opened } = createBridgeContext();
-  ctx.automationEstimateByRoomTypeKey.set("cooking", {
-    status: "ready",
-    isCombat: false,
-    roomLevel: 196
-  });
-  const cell = {
-    listeners: new Map(),
-    getAttribute: (name) => (name === "data-mwi-labyrinth-calc-auto-room-key" ? "cooking" : "")
+  const state = makeCookingState();
+  const opened = [];
+  const head = createMockElement("head");
+  const body = createMockElement("body");
+
+  const estCell = createMockElement("td");
+  estCell.className = "mwi-labyrinth-calc-auto-estimate-cell";
+  estCell.setAttribute("data-mwi-labyrinth-calc-auto-room-key", "cooking");
+  estCell.closest = (sel) => (sel.includes("auto-estimate-cell") ? estCell : null);
+
+  const table = createMockElement("table");
+  table.className = "LabyrinthPanel_automationTable__x";
+  table.append(estCell);
+  table.querySelectorAll = (sel) => (sel === "tbody tr" ? [] : []);
+  body.append(table);
+
+  const doc = {
+    head,
+    body,
+    createElement: (tag) => createMockElement(tag),
+    createElementNS: (_ns, tag) => createMockElement(tag),
+    getElementById: () => null,
+    querySelector: (sel) => (sel.includes("automationTable") ? table : null),
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {}
   };
-  ctx.bindAutomationEstimateCellEvents(cell);
+  const win = { location: { hostname: "www.milkywayidlecn.com" } };
+
+  const view = createAutomationView({
+    doc,
+    win,
+    stateReader: { getGameState: () => state, getInitClientData: () => ({}) },
+    externalBridge: {
+      openRoomInOptimizer(spec) {
+        const payload = buildSkillingRoomBridgePayload(spec.state, spec.initClientData, spec.room, null, {
+          hostname: win.location.hostname
+        });
+        opened.push(payload);
+        return true;
+      }
+    }
+  });
+
+  // Trigger refresh so automationView binds table contextmenu handler
+  view.refresh();
 
   let prevented = false;
-  cell.listeners.get("contextmenu")({
+  table.dispatch("contextmenu", {
+    target: estCell,
     preventDefault: () => {
       prevented = true;
     },
@@ -169,5 +359,7 @@ test("right-clicking a skilling row in automation table opens planner at that ro
   assert.equal(opened.length, 1);
   assert.equal(opened[0].roomType, "skilling");
   assert.equal(opened[0].skill, "cooking");
-  assert.equal(opened[0].roomLevel, 196);
+  // effectiveLevel (101) + skipThreshold (95) - 1 = 195
+  assert.equal(opened[0].roomLevel, 195);
+  view.destroy();
 });

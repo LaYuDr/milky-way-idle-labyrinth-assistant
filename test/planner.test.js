@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { plan, neighbors, scoreRoute } = require("../src/core.js");
+const { plan, neighbors, scoreRoute } = require("../src/planner/path-solver.js");
 function board(n) {
   const cells = Array.from({ length: n * n }, () => ({
     type: "unknown",

@@ -194,7 +194,7 @@ test("官方期望奖励公式（宝箱、出口、精炼宝箱）与网页配�
 
 test("构建生成独立单文件沙盒 HTML 且不含占位符", async () => {
   const { outputs } = await import("../tools/build.mjs");
-  const html = outputs()["sandbox.html"];
+  const html = (await outputs())["sandbox.html"];
   assert.ok(html.startsWith("<!doctype html>"));
   assert.doesNotMatch(html, /CORE_SOURCE|BEACONS_SOURCE|SHROUDS_SOURCE|RULES_SOURCE|ENGINE_SOURCE|APP_SOURCE/);
   assert.match(html, /MwiLabyrinthRules/);

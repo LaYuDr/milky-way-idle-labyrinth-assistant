@@ -32,8 +32,10 @@ const fixed = new Set([
   "LICENSE",
   "package.json",
   "package-lock.json",
+  "src/package.json",
   "release.config.json",
   "eslint.config.mjs",
+  "tools/harness/automation-native.css",
   "发布当前版本.command",
   "启动开发服务.command",
   "releases/README.md",
@@ -146,9 +148,9 @@ export async function main(args) {
   preflight();
   run("npm", ["run", "check:handoff"]);
   const checked = preflight();
-  verify();
+  await verify();
   archive();
-  verify();
+  await verify();
   const files = [...checked.files, checked.archive, "releases/manifest.json"];
   git(["add", "--", ...files]);
   git(["diff", "--cached", "--check"]);

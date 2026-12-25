@@ -3,11 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import { CHROME_EXECUTABLE_PATH, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 const output = path.join(ROOT, ".workbench/map-zoom");
 fs.mkdirSync(output, { recursive: true });
-const runtime = outputs()["runtime.js"];
+const runtime = await loadRuntimeScript();
 const sidebar = `<aside id="fixture-sidebar"><div class="TabsComponent_tabsComponent__fixture"><div role="tablist" id="fixture-tabs">${["库存", "装备", "技能", "房屋", "公会助手"].map((label, i) => `<button role="tab" aria-selected="${!i}" tabindex="${i ? -1 : 0}">${label}</button>`).join("")}</div><div class="TabsComponent_tabPanelsContainer_fixture"><div id="fixture-native">原生侧栏内容</div></div></div></aside>`;
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
@@ -17,7 +17,7 @@ const html = fs
   );
 const browser = await chromium.launch({
   headless: true,
-  executablePath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 try {
   for (const width of [1440, 390]) {

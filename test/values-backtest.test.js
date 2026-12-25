@@ -1,13 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const valuesMod = require("../src/planner/values.js");
+const routePlan = require("../src/planner/route-plan.js");
+const rulesExt = require("../tools/harness/sandbox/rules-ext.js");
 const rolloutMod = require("../src/planner/rollout.js");
 const rules = require("../src/planner/rules.js");
 
 test("价值折算：仅使用代币当量、火把期望消耗（1-保留率）与影子价格兜底标注", () => {
-  assert.ok(Math.abs(valuesMod.expectedTorchConsumption("/items/basic_torch") - 1.0) < 1e-12);
-  assert.ok(Math.abs(valuesMod.expectedTorchConsumption("/items/advanced_torch") - 0.9) < 1e-12);
-  assert.ok(Math.abs(valuesMod.expectedTorchConsumption("/items/expert_torch") - 0.8) < 1e-12);
+  assert.ok(Math.abs(routePlan.expectedTorchConsumption("/items/basic_torch") - 1.0) < 1e-12);
+  assert.ok(Math.abs(routePlan.expectedTorchConsumption("/items/advanced_torch") - 0.9) < 1e-12);
+  assert.ok(Math.abs(routePlan.expectedTorchConsumption("/items/expert_torch") - 0.8) < 1e-12);
 
   // Token-equivalent only, lambdaTime = 0, refundUnusedSupplies = false -> direct supply cost = 0.
   const obs = {
@@ -17,8 +18,8 @@ test("价值折算：仅使用代币当量、火把期望消耗（1-保留率）
     shroudCount: 8,
     beaconCount: 6
   };
-  const vpTok = valuesMod.buildPlannerValueParams(obs);
-  assert.equal(vpTok.pricingMode, valuesMod.PRICING_MODE.TOKEN_EQUIVALENT);
+  const vpTok = routePlan.buildPlannerValueParams(obs);
+  assert.equal(vpTok.pricingMode, routePlan.PRICING_MODE.TOKEN_EQUIVALENT);
   assert.equal(vpTok.lambdaTime, 0);
   assert.equal(vpTok.shadowEstimated, true);
   assert.equal(vpTok.shadowSource, "estimated");
@@ -37,28 +38,28 @@ test("价值折算：仅使用代币当量、火把期望消耗（1-保留率）
     [10, 125, 1.8, 0.06],
     [15, 350, 2.8, 0.16]
   ]) {
-    const exitVec = valuesMod.expectedRoomRewards(rules.ROOM_TYPE.DESCEND, floor);
+    const exitVec = routePlan.expectedRoomRewards(rules.ROOM_TYPE.DESCEND, floor);
     assert.equal(exitVec.tokens, tokens, `F${floor} tokens`);
     assert.ok(Math.abs(exitVec.refinementChests - chests) < 1e-12, `F${floor} refinementChests`);
     assert.ok(Math.abs(exitVec.purityRunes - purityRunes) < 1e-12, `F${floor} purityRunes`);
     const rolloutVp = rolloutMod.resolveValueParams({ currentFloor: floor });
     assert.ok(
-      Math.abs(rolloutVp.exitValue - valuesMod.valueOfRewardVector(exitVec)) < 1e-9,
+      Math.abs(rolloutVp.exitValue - routePlan.valueOfRewardVector(exitVec)) < 1e-9,
       `F${floor} rollout/values exitValue mismatch`
     );
   }
 
   // Passing any non-token mode still stays on token_equivalent.
-  const vpForced = valuesMod.buildPlannerValueParams(obs, {
+  const vpForced = routePlan.buildPlannerValueParams(obs, {
     pricing: { mode: "market", refundUnusedSupplies: true, tokenWeights: { shroud: 12, beacon: 4 } }
   });
-  assert.equal(vpForced.pricingMode, valuesMod.PRICING_MODE.TOKEN_EQUIVALENT);
+  assert.equal(vpForced.pricingMode, routePlan.PRICING_MODE.TOKEN_EQUIVALENT);
   assert.equal(vpForced.shroudDirectCost, 12);
   assert.equal(vpForced.beaconDirectCost, 4);
   assert.ok(vpForced.exitValue > vpForced.treasureValue);
 });
 
-test("跨层价值表：3D 保序单调化、JSON 导入导出与精确差分影子价格", () => {
+test("跨层价值表：3D 保序单调化、JSON 导入导出与插值查询", () => {
   const nS = 3;
   const nB = 3;
   const buckets = [0, 5, 20];
@@ -72,7 +73,7 @@ test("跨层价值表：3D 保序单调化、JSON 导入导出与精确差分影
       }
     }
   }
-  const mono = valuesMod.enforceMonotone3D(raw, nS, nB, nT);
+  const mono = rulesExt.enforceMonotone3D(raw, nS, nB, nT);
   const idx = (s, b, t) => (s * nB + b) * nT + t;
   for (let s = 0; s < nS; s++) {
     for (let b = 0; b < nB; b++) {
@@ -84,21 +85,24 @@ test("跨层价值表：3D 保序单调化、JSON 导入导出与精确差分影
     }
   }
 
-  const exported = valuesMod.exportValueTable({
+  const exported = rulesExt.exportValueTable({
     characterFingerprint: "test-char",
-    pricingMode: valuesMod.PRICING_MODE.TOKEN_EQUIVALENT,
+    pricingMode: routePlan.PRICING_MODE.TOKEN_EQUIVALENT,
     maxShrouds: nS - 1,
     maxBeacons: nB - 1,
     torchBuckets: buckets,
     variants: rules.DEFAULT_VARIANTS,
     floors: { 12: mono }
   });
-  const imported = valuesMod.importValueTable(JSON.stringify(exported));
-  const shadow = valuesMod.getShadowPrices(imported, 11, 2, 2, 20);
-  assert.equal(shadow.source, "value_table");
-  assert.equal(shadow.estimated, false);
-  assert.ok(shadow.shroud > 0);
-  assert.ok(shadow.beacon > 0);
+  const imported = rulesExt.importValueTable(JSON.stringify(exported));
+  const v22 = rulesExt.lookupFloorValue(imported, 12, 2, 2, 20);
+  const v12 = rulesExt.lookupFloorValue(imported, 12, 1, 2, 20);
+  const v21 = rulesExt.lookupFloorValue(imported, 12, 2, 1, 20);
+  const vLo = rulesExt.lookupFloorValue(imported, 12, 2, 2, 5);
+  const vMid = rulesExt.lookupFloorValue(imported, 12, 2, 2, 10);
+  assert.ok(v22 - v12 > 0, "shroud marginal value should be positive");
+  assert.ok(v22 - v21 > 0, "beacon marginal value should be positive");
+  assert.ok(vMid >= vLo && vMid <= v22, "torch bucket interpolation should stay bounded");
 });
 
 test("沙盒批量回测（固定小种子集）：第 11 层新规划器相对三条基线提升，低层不退步", async () => {

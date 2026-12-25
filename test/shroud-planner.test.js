@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { plan, neighbors } = require("../src/core.js");
-const shrouds = require("../src/runtime/shrouds.js");
+const { plan, neighbors } = require("../src/planner/path-solver.js");
+const { shroudSuccessRate, applyShrouds } = require("../src/planner/rules.js");
 function board(n) {
   const cells = Array.from({ length: n * n }, () => ({
     type: "challenge",
@@ -138,11 +138,11 @@ test("小图独立穷举核对最少道具、最少新格与成功率", () => {
   }
 });
 test("道具适用等级、数量及 DOM 地图读取，不读取隐藏等级", () => {
-  assert.equal(shrouds.success("/items/basic_shroud", 50), 1);
-  assert.equal(shrouds.success("/items/basic_shroud", 75), 0.5);
-  assert.equal(shrouds.success("/items/advanced_shroud", 150), 0);
-  assert.equal(shrouds.success("/items/expert_shroud", 120), 1);
-  assert.equal(shrouds.success("/items/unknown", 10), null);
+  assert.equal(shroudSuccessRate("/items/basic_shroud", 50), 1);
+  assert.equal(shroudSuccessRate("/items/basic_shroud", 75), 0.5);
+  assert.equal(shroudSuccessRate("/items/advanced_shroud", 150), 0);
+  assert.equal(shroudSuccessRate("/items/expert_shroud", 120), 1);
+  assert.equal(shroudSuccessRate("/items/unknown", 10), null);
   const b = board(3);
   b.cells[1].label = "";
   b.cells[1].revealed = false;
@@ -154,14 +154,14 @@ test("道具适用等级、数量及 DOM 地图读取，不读取隐藏等级", 
       roomData: Array.from({ length: 3 }, () => Array(3).fill({ recommendedLevel: 1 }))
     }
   };
-  shrouds.apply(b, state);
+  applyShrouds(b, state);
   assert.equal(b.shroudCount, 2);
   assert.equal(b.cells[1].forceChance, null);
   assert.equal(b.cells[2].forceChance, 1);
   state.characterLabyrinth.shroudCount = 0;
-  shrouds.apply(b, state);
+  applyShrouds(b, state);
   assert.equal(b.shroudCount, 0);
-  shrouds.apply(b, null);
+  applyShrouds(b, null);
   assert.equal(b.shroudCount, null);
   assert.equal(b.shroudInfoKnown, false);
 });

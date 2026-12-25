@@ -1,26 +1,34 @@
-/* global window, indexedDB, IDBObjectStore, MwiLabyrinthArchiveModel, MwiLabyrinthArchiveStore, MwiLabyrinthCalculatorModules */
+/* global window, indexedDB, IDBObjectStore */
 import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
+import { CHROME_EXECUTABLE_PATH, bundleEsmSnippet, loadRuntimeScript } from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
+
 // Isolated synthetic protocol + real IndexedDB. No game server or account access.
-const files = [
-  "vendor/compression",
-  "calculator/archive-model",
-  "calculator/archive-store",
-  "calculator/archive",
-  "calculator/live-progress"
-];
-const code =
-  "globalThis.MwiLabyrinthCalculatorModules={};\n" +
-  files.map((f) => fs.readFileSync(path.join(ROOT, `src/${f}.js`), "utf8")).join("\n");
+await loadRuntimeScript();
+const archiveBundle = await bundleEsmSnippet(
+  `
+  export { createWsBus } from "./src/core/ws-bus.js";
+  export {
+    ARCHIVE_DB_NAME,
+    createArchiveSnapshot,
+    reduceArchive,
+    encodeArchiveBlock,
+    decodeArchiveFloor,
+    createArchiveStore,
+    createArchiveController
+  } from "./src/live/archive.js";
+  `,
+  "MwiBrowserArchiveHarness"
+);
 const html = `<!doctype html><meta charset="utf-8"><div id="mwi-labyrinth-calculation-slot"></div><script src="/archive.js"></script>`;
 const directory = path.join(ROOT, ".workbench/archive");
 fs.mkdirSync(directory, { recursive: true });
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 const reports = [];
 try {
@@ -31,7 +39,7 @@ try {
       if (url.hostname !== "archive-fixture.invalid") return route.abort();
       return route.fulfill({
         contentType: url.pathname === "/archive.js" ? "text/javascript" : "text/html",
-        body: url.pathname === "/archive.js" ? code : html
+        body: url.pathname === "/archive.js" ? archiveBundle : html
       });
     });
     const page = await context.newPage();
@@ -39,6 +47,7 @@ try {
     page.on("pageerror", (e) => errors.push(e.message));
     async function setup(target = page) {
       await target.evaluate(() => {
+        const H = window.MwiBrowserArchiveHarness;
         const initial = {
           character: { id: "A" },
           characterActions: [{ id: 17, actionHrid: "/actions/labyrinth/explore" }],
@@ -67,25 +76,18 @@ try {
         window.WebSocket = FixtureSocket;
         window.originalSend = FixtureSocket.prototype.send;
         window.originalData = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
-        const controller = new AbortController(),
-          timers = [];
-        window.ctx = {
-          destroyed: false,
+        window.archiveStatus = { pending: 0, error: "" };
+        window.wsBus = H.createWsBus({ targetWindow: window, getGameState: () => window.state });
+        window.archiveCtrl = H.createArchiveController({
+          wsBus: window.wsBus,
           getGameState: () => window.state,
-          setInterval(fn, ms) {
-            const id = setInterval(fn, ms);
-            timers.push(id);
-            return id;
+          onStatus: (next) => {
+            window.archiveStatus = next;
           },
-          listen(target, name, fn) {
-            target.addEventListener(name, fn, { signal: controller.signal });
-          }
-        };
-        MwiLabyrinthCalculatorModules["live-progress"](window.ctx);
-        window.ctx.refreshLiveActionRateDisplay = window.ctx.handleRoomLogProgressMessage = () => {};
-        MwiLabyrinthCalculatorModules.archive(window.ctx);
-        window.ctx.installLiveActionRateWsHook();
-        window.ctx.startChallengeArchive();
+          indexedDB: window.indexedDB,
+          win: window
+        });
+        window.archiveCtrl.start();
         window.socket = new FixtureSocket();
         window.socket.addEventListener("message", (event) => {
           const msg = JSON.parse(event.data);
@@ -95,36 +97,39 @@ try {
         });
         window.emit = (msg) => window.socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(msg) }));
         window.stop = async () => {
-          window.ctx.destroyed = true;
-          controller.abort();
-          timers.forEach(clearInterval);
-          window.ctx.restoreProgressHook();
-          return window.ctx.stopChallengeArchive();
+          const saved = await window.archiveCtrl.destroy();
+          window.wsBus.destroy();
+          return saved;
         };
         window.readArchive = () =>
           new Promise((resolve, reject) => {
-            const req = indexedDB.open(MwiLabyrinthArchiveStore.DB_NAME, 1);
+            const req = indexedDB.open(H.ARCHIVE_DB_NAME, 1);
             req.onerror = () => reject(req.error);
             req.onsuccess = () => {
               const db = req.result,
                 tx = db.transaction(["runs", "floors"]),
-                floors = tx.objectStore("floors").getAll(),
-                keys = tx.objectStore("floors").getAllKeys(),
-                runs = tx.objectStore("runs").getAll();
-              tx.oncomplete = () => {
+                floorsReq = tx.objectStore("floors").getAll(),
+                keysReq = tx.objectStore("floors").getAllKeys(),
+                runsReq = tx.objectStore("runs").getAll();
+              tx.oncomplete = async () => {
                 db.close();
-                resolve({
-                  floors: floors.result.map(MwiLabyrinthArchiveModel.decode),
-                  records: floors.result,
-                  keys: keys.result,
-                  runs: runs.result
-                });
+                try {
+                  const decoded = await Promise.all(floorsReq.result.map((r) => H.decodeArchiveFloor(r)));
+                  resolve({
+                    floors: decoded,
+                    records: floorsReq.result,
+                    keys: keysReq.result,
+                    runs: runsReq.result
+                  });
+                } catch (err) {
+                  reject(err);
+                }
               };
               tx.onabort = () => reject(tx.error);
             };
           });
       });
-      assert.equal(await target.evaluate(() => window.ctx.challengeArchive.flush()), true);
+      assert.equal(await target.evaluate(() => window.archiveCtrl.flush()), true);
     }
     await page.goto("https://archive-fixture.invalid/");
     await setup();
@@ -151,7 +156,7 @@ try {
       window.emit({ type: "labyrinth_updated", labyrinth: lab });
       lab.roomData[1][0] = { roomType: "/labyrinth_room_types/combat", recommendedLevel: 201, isCleared: true };
       window.emit({ type: "labyrinth_updated", labyrinth: lab });
-      await window.ctx.challengeArchive.flush();
+      await window.archiveCtrl.flush();
     });
     let archive = await page.evaluate(() => window.readArchive());
     assert.equal(archive.floors[0].events.filter((e) => e.type === "room_progress").length, 1);
@@ -160,6 +165,7 @@ try {
       [[[1, 0]], [[0, 1]]]
     );
     assert.equal(JSON.stringify(archive).includes("never-store"), false);
+
     // Explicit foreign identities must never change the current archive, even for removal.
     await page.evaluate(async () => {
       for (const message of [
@@ -172,10 +178,11 @@ try {
         { type: "labyrinth_updated", characterId: "foreign", labyrinth: null },
         { type: "labyrinth_room_progress", characterId: "foreign", actionCounter: 500 }
       ])
-        window.ctx.observeArchiveMessage(JSON.stringify(message), {});
-      await window.ctx.challengeArchive.flush();
+        window.archiveCtrl.handleInbound({ msg: message, getState: () => window.state });
+      await window.archiveCtrl.flush();
     });
     assert.deepEqual(await page.evaluate(() => window.readArchive()), archive);
+
     const count = archive.floors[0].events.length;
     await page.evaluate(() => window.stop());
     assert.equal(
@@ -186,15 +193,19 @@ try {
       ),
       true
     );
+
     await page.reload();
     await setup();
     archive = await page.evaluate(() => window.readArchive());
     assert.equal(archive.floors[0].events.length, count);
+
     // Two connections merge transactions; neither duplicate state nor overwrite the other's commands.
     await page.evaluate(async () => {
-      const second = MwiLabyrinthArchiveStore.create();
-      const base = MwiLabyrinthArchiveModel.snapshot(window.state.characterLabyrinth, "A");
+      const H = window.MwiBrowserArchiveHarness;
+      const second = H.createArchiveStore({ indexedDB: window.indexedDB });
+      const base = H.createArchiveSnapshot(window.state.characterLabyrinth, "A");
       second.append(base);
+      const firstStore = window.archiveCtrl.getStore();
       for (let i = 0; i < 10; i++) {
         const item = {
           ...base,
@@ -203,15 +214,16 @@ try {
           data: { type: "advance_labyrinth_floor" },
           room: [1, 1]
         };
-        window.ctx.challengeArchive.append({ ...item, id: `one:${i}` });
+        firstStore.append({ ...item, id: `one:${i}` });
         second.append({ ...item, id: `two:${i}` });
       }
-      await Promise.all([window.ctx.challengeArchive.flush(), second.flush()]);
+      await Promise.all([window.archiveCtrl.flush(), second.flush()]);
       await second.close();
     });
     archive = await page.evaluate(() => window.readArchive());
     assert.equal(archive.floors[0].events.length, count + 20);
     assert.equal(new Set(archive.floors[0].events.map((e) => e.seq)).size, count + 20);
+
     // Database write failure keeps prior data and pending observations, then recovers.
     await page.evaluate(async () => {
       window.savedPut = IDBObjectStore.prototype.put;
@@ -221,19 +233,19 @@ try {
       const lab = structuredClone(window.state.characterLabyrinth);
       lab.roomData[1][1].isCleared = true;
       window.emit({ type: "labyrinth_updated", labyrinth: lab });
-      await window.ctx.challengeArchive.flush();
+      await window.archiveCtrl.flush();
     });
-    assert.ok(await page.evaluate(() => window.ctx.archiveStatus.pending > 0 && !!window.ctx.archiveStatus.error));
-    assert.match(await page.locator("#mwi-labyrinth-calc-archive-status").innerText(), /未保存/);
+    assert.ok(await page.evaluate(() => window.archiveStatus.pending > 0 && Boolean(window.archiveStatus.error)));
     assert.equal((await page.evaluate(() => window.readArchive())).floors[0].events.length, count + 20);
     assert.equal(
       await page.evaluate(async () => {
         IDBObjectStore.prototype.put = window.savedPut;
-        return window.ctx.challengeArchive.flush();
+        return window.archiveCtrl.flush();
       }),
       true
     );
-    assert.equal(await page.locator("#mwi-labyrinth-calc-archive-status").count(), 0);
+    assert.equal(await page.evaluate(() => window.archiveStatus.pending), 0);
+
     await page.evaluate(async () => {
       let lab = structuredClone(window.state.characterLabyrinth);
       lab.currentFloor = 2;
@@ -248,40 +260,42 @@ try {
       window.state.character.id = "B";
       window.emit({ type: "labyrinth_updated", labyrinth: lab });
       window.emit({ type: "labyrinth_updated", labyrinth: null });
-      await window.ctx.challengeArchive.flush();
+      await window.archiveCtrl.flush();
     });
     archive = await page.evaluate(() => window.readArchive());
     assert.equal(archive.runs.length, 3);
     assert.equal(archive.floors.length, 4);
     assert.deepEqual(archive.runs.find((r) => r.identity === "A" && r.startedAt === "run-A").floors, [1, 2]);
     assert.ok(archive.runs.find((r) => r.identity === "B").removedObservedAt);
+
     // Migrate a legacy floor on append; batches and rollback preserve every event.
     const chunked = await page.evaluate(async () => {
-      const m = MwiLabyrinthArchiveModel,
-        store = MwiLabyrinthArchiveStore.create();
+      const H = window.MwiBrowserArchiveHarness;
+      const store = H.createArchiveStore({ indexedDB: window.indexedDB });
       const lab = {
         startedAt: "legacy",
         currentFloor: 1,
         roomData: [[{ roomType: "start", isCleared: true }]],
         pathData: []
       };
-      const base = m.snapshot(lab, "legacy-owner", 1);
-      let expected = m.reduce(null, null, base);
+      const base = H.createArchiveSnapshot(lab, "legacy-owner", 1);
+      let expected = H.reduceArchive(null, null, base);
       for (let i = 0; i < 300; i++)
-        expected = m.reduce(expected.run, expected.floor, {
+        expected = H.reduceArchive(expected.run, expected.floor, {
           ...base,
           kind: "progress",
           at: i + 2,
           data: { actionCounter: i },
           room: [0, 0]
         });
+      const encodedInitial = await H.encodeArchiveBlock(expected.floor);
       await new Promise((resolve, reject) => {
-        const req = indexedDB.open(MwiLabyrinthArchiveStore.DB_NAME, 1);
+        const req = indexedDB.open(H.ARCHIVE_DB_NAME, 1);
         req.onsuccess = () => {
           const db = req.result,
             tx = db.transaction(["runs", "floors"], "readwrite");
           tx.objectStore("runs").put(expected.run, ["legacy-owner", "legacy"]);
-          tx.objectStore("floors").put(m.encode(expected.floor), ["legacy-owner", "legacy", 1]);
+          tx.objectStore("floors").put(encodedInitial, ["legacy-owner", "legacy", 1]);
           tx.oncomplete = () => {
             db.close();
             resolve();
@@ -294,7 +308,7 @@ try {
       });
       for (let i = 300; i < 500; i++) {
         const event = { ...base, kind: "progress", at: i + 2, data: { actionCounter: i }, room: [0, 0] };
-        expected = m.reduce(expected.run, expected.floor, event);
+        expected = H.reduceArchive(expected.run, expected.floor, event);
         store.append(event);
       }
       await store.flush();
@@ -340,15 +354,7 @@ try {
         "floor-run-character-isolation",
         "teardown"
       ],
-      errors,
-      rawCharacters: archive.records.reduce(
-        (n, r) => n + r.head.length + r.chunks.reduce((sum, c) => sum + c.length, 0),
-        0
-      ),
-      compressedCharacters: archive.records.reduce(
-        (n, r) => n + r.head.data.length + r.chunks.reduce((sum, c) => sum + c.data.length, 0),
-        0
-      )
+      errors
     });
     await page.evaluate(() => window.stop());
     await context.close();

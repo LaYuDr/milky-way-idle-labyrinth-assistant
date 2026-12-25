@@ -1,20 +1,20 @@
 /* global window, document */
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { outputs } from "./build.mjs";
+import {
+  CHROME_EXECUTABLE_PATH,
+  loadOfflineClientData,
+  loadRuntimeScript,
+  loadSkillSpriteSvg
+} from "./browser-common.mjs";
 import { ROOT } from "./project.mjs";
 // All requests are fulfilled locally or blocked; no account, cookies, or real game operations.
 const directory = path.join(ROOT, ".workbench/calculator-browser");
 fs.mkdirSync(directory, { recursive: true });
-const engineSource = fs.readFileSync(path.join(ROOT, "src/calculator/combat-engine.js"), "utf8");
-const embeddedData = JSON.parse(
-  zlib.gunzipSync(Buffer.from(engineSource.match(/ctx\.MWISIM_DATA_GZ_BASE64\s*=\s*"([^"]+)"/)[1], "base64"))
-);
-const gameData = { ...embeddedData.fallbackData, ...embeddedData.originalMaps };
-const runtime = outputs()["runtime.js"];
+const gameData = loadOfflineClientData();
+const runtime = await loadRuntimeScript();
 const html = fs
   .readFileSync(path.join(ROOT, "tools/harness/calculator.html"), "utf8")
   .replace(
@@ -23,38 +23,10 @@ const html = fs
   )
   .replace("<title>", '<script src="/static/js/main.fixture.chunk.js"></script><title>');
 // An optional local copy permits visual checks with real game art; offline runs still test every symbol link.
-const spritePath = path.join(ROOT, ".workbench/skills-sprite.svg");
-const skillSprite = fs.existsSync(spritePath)
-  ? fs.readFileSync(spritePath, "utf8")
-  : '<svg xmlns="http://www.w3.org/2000/svg">' +
-    [
-      "milking",
-      "foraging",
-      "woodcutting",
-      "cheesesmithing",
-      "crafting",
-      "tailoring",
-      "cooking",
-      "brewing",
-      "alchemy",
-      "enhancing",
-      "shadow_archer",
-      "pyre_hunter",
-      "frost_sniper",
-      "siren",
-      "salamander",
-      "dryad",
-      "giant_scorpion",
-      "giant_mantis",
-      "cyclops",
-      "mimic"
-    ]
-      .map((key) => `<symbol id="${key}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#a9baff"/></symbol>`)
-      .join("") +
-    "</svg>";
+const skillSprite = loadSkillSpriteSvg();
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.MWI_TEST_CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  executablePath: CHROME_EXECUTABLE_PATH
 });
 try {
   for (const width of [1440, 390]) {
@@ -94,7 +66,7 @@ try {
     await change("规划使用数量", "3");
     for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "放大地图", exact: true }).click();
     await page.getByRole("checkbox", { name: "自动路线", exact: true }).uncheck();
-    await page.locator(".mwi-lab-floor-toggle").click();
+    await page.locator('.mwi-lab-strategy-btn[data-strategy="speed"]').click();
     // Persist the user toggle then reload immediately, rather than waiting for the optional distribution scan.
     await page.getByRole("checkbox", { name: "胜率分布", exact: true }).evaluate((input) => {
       input.checked = true;
@@ -108,7 +80,10 @@ try {
     assert.equal(await page.getByRole("button", { name: "恢复地图大小至 100%", exact: true }).textContent(), "130%");
     assert.equal(await page.getByRole("checkbox", { name: "自动路线", exact: true }).isChecked(), false);
     assert.equal(await page.getByRole("checkbox", { name: "胜率分布", exact: true }).isChecked(), true);
-    assert.equal(await page.locator(".mwi-lab-floor-toggle").getAttribute("aria-pressed"), "true");
+    assert.equal(
+      await page.locator('.mwi-lab-strategy-btn[data-strategy="speed"]').getAttribute("aria-checked"),
+      "true"
+    );
     // Restore an intentionally unlocked count only on the same floor.
     await change("规划使用数量", "4");
     const plus = page.getByRole("button", { name: "增加一盏", exact: true });
@@ -122,9 +97,9 @@ try {
       window.draw();
     });
     await page.waitForFunction(() => document.querySelector("#mwi-lab-beacon-quantity").value === "4");
-    assert.equal(await page.locator(".mwi-lab-floor-toggle").getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator('.mwi-lab-strategy-btn[data-strategy="off"]').getAttribute("aria-checked"), "true");
     assert.equal(
-      await page.evaluate(() => JSON.parse(localStorage.getItem("mwi-labyrinth:beacon-quantity:v1")).quantity),
+      await page.evaluate(() => JSON.parse(localStorage.getItem("mwi-labyrinth:beacon-count:v1")).quantity),
       5
     );
     await change("规划使用数量", "0");
@@ -132,7 +107,8 @@ try {
     await prepare();
     assert.equal(await page.getByLabel("规划使用数量", { exact: true }).inputValue(), "0");
     await page.evaluate(() => {
-      localStorage.setItem("mwi-labyrinth:beacon-quantity:v1", '{"quantity":-3}');
+      localStorage.setItem("mwi-labyrinth:beacon-count:v1", '{"quantity":-3}');
+      localStorage.removeItem("mwi-labyrinth:beacon-quantity:v1");
       localStorage.setItem("mwi-labyrinth:route-display:v2", "broken");
       localStorage.removeItem("mwi-labyrinth:route-display:v1");
     });
@@ -176,7 +152,7 @@ try {
     });
     await page.waitForFunction(() => document.querySelector("#mwi-lab-beacon-quantity").value === "3");
     assert.equal(
-      await page.evaluate(() => JSON.parse(localStorage.getItem("mwi-labyrinth:beacon-quantity:v1")).quantity),
+      await page.evaluate(() => JSON.parse(localStorage.getItem("mwi-labyrinth:beacon-count:v1")).quantity),
       4,
       "换层时只限制可用数量，不把不同楼层的余量变化当作使用"
     );

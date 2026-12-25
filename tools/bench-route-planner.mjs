@@ -10,11 +10,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { Worker as NodeWorker } from "node:worker_threads";
 import { ROOT } from "./project.mjs";
+import { buildRuntimeBundle } from "./build.mjs";
+import * as core from "../src/planner/path-solver.js";
+import * as rules from "../src/planner/rules.js";
+import { createDeepPlannerHost } from "../src/planner/worker-host.js";
 
 const require = createRequire(import.meta.url);
-const core = require("../src/core.js");
-const rules = require("../src/planner/rules.js");
-const deepWorker = require("../src/runtime/deep-planner-worker.js");
 const S = require("./harness/sandbox/engine.js");
 
 class ThreadBlobWorker {
@@ -127,9 +128,11 @@ async function main() {
   const speedP95 = percentile(speedTimes, 0.95);
 
   // 2. First result (coarse stage) p95 <= 100ms on warm multi-core pool
+  const { workerCode } = await buildRuntimeBundle();
   const coarseWorkers = Math.min(8, cpus);
-  const coarseHost = deepWorker.createHost({
+  const coarseHost = createDeepPlannerHost({
     Worker: ThreadBlobWorker,
+    workerSource: workerCode,
     workerCount: coarseWorkers,
     idleReleaseMs: 60000
   });
@@ -158,7 +161,12 @@ async function main() {
   const counts = [1, 4, ...(cpus >= 8 ? [8] : [])];
   const rolloutResults = {};
   for (const wc of counts) {
-    const host = deepWorker.createHost({ Worker: ThreadBlobWorker, workerCount: wc, idleReleaseMs: 60000 });
+    const host = createDeepPlannerHost({
+      Worker: ThreadBlobWorker,
+      workerSource: workerCode,
+      workerCount: wc,
+      idleReleaseMs: 60000
+    });
     try {
       // Warmup 1 small run so thread creation & JIT are excluded from steady-state throughput (workers stay resident per §5.8)
       await runHostJob(
