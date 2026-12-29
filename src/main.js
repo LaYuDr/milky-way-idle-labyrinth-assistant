@@ -91,21 +91,16 @@ import { createArchiveController } from "./live/archive.js";
 import {
   createProgressTracker,
   formatLiveEstimateTitle,
-  getCurrentPathRoomKey,
   getEffectiveRestartTiming,
   getLabyrinthDisplaySignature,
-  getRestartAdviceState,
-  getRoomAtKey,
-  isRoomChallengeRunning
+  getRestartAdviceState
 } from "./live/progress-tracker.js";
 import { createQuickRestartController } from "./live/quick-restart.js";
 import {
-  computeSkillingRoomExperiencePerRoom,
   createRoomLogTracker,
   getCombatMonsterDisplayName,
   getCurrentCombatRoomContext,
-  getCurrentSkillingRoomContext,
-  getRoomLogRunKey
+  getCurrentSkillingRoomContext
 } from "./live/room-log.js";
 
 import {
@@ -114,7 +109,6 @@ import {
   getAutomationCombatBaseLevel,
   resolveAutomationSkipThreshold
 } from "./features/automation-solver.js";
-import { createExperienceStatsController } from "./features/experience-stats.js";
 import * as externalBridgeModule from "./features/external-bridge.js";
 import { computeMapFingerprint, computeMapHoverFingerprint, readMap } from "./features/map-reader.js";
 import { createResultsStore } from "./features/results-store.js";
@@ -735,37 +729,6 @@ export function createAssistant(options = {}) {
     win
   });
 
-  const experienceStats = createExperienceStatsController({
-    wsBus,
-    storage,
-    getGameState: () => stateReader.getGameState(),
-    getInitClientData: () => stateReader.getInitClientData(),
-    getIdentity,
-    getLatestLiveEstimate: () => progressTracker.getLatestEstimate(),
-    getLiveContextActive: () => progressTracker.isLiveContextActive(),
-    getSavedRoomResult: (s, k) => resultsStore.getSavedRoomResult(s, k),
-    hasSavedRoomResult: (s, k) => resultsStore.hasSavedRoomResult(s, k),
-    getRoomLogSession: () => roomLog.getActiveSession?.() || null,
-    getRoomLogRunKey,
-    getCurrentPathRoomKey,
-    getRoomAtKey,
-    isRoomChallengeRunning,
-    getCurrentSkillingRoomContext,
-    computeSkillingRoomExperiencePerRoom,
-    getCombatMonsterDisplayName,
-    lookupCombatLevelSync: (profile, lv, minT) => curveEngine.lookupCombatLevelSync?.(profile, lv, minT) || null,
-    extractCombatProfile: (s, init, monsterHrid) =>
-      fingerprintTracker.extractCombatProfile?.(s, init, monsterHrid, buildMaxEnhancementByItem(s)) || null,
-    getRoomCombatTrialTarget: () => DEFAULT_COMBAT_SIM_TRIALS,
-    wakePoll: () => domScheduler.wake(100),
-    onQueueUpdated: (s) => {
-      quickRestart.syncOnState(s);
-    },
-    indexedDB: win?.indexedDB,
-    win,
-    doc
-  });
-
   // ---------- Layer 6: 自动化求解器与代币控制器 ----------
   const automationSolver = createAutomationSolver({
     getGameState: () => stateReader.getGameState(),
@@ -1303,10 +1266,8 @@ export function createAssistant(options = {}) {
       text.textContent = t("pending");
       progressWrap.append(track, text);
 
-      const xpBtn = experienceStats.createButton();
-      if (xpBtn) root.append(xpBtn, calcBtn, logBtn, distLabel, progressWrap);
-      else root.append(calcBtn, logBtn, distLabel, progressWrap);
-      controlUi = { root, xpBtn, calcBtn, logBtn, distCheckbox, progressWrap, track, bar, text };
+      root.append(calcBtn, logBtn, distLabel, progressWrap);
+      controlUi = { root, calcBtn, logBtn, distCheckbox, progressWrap, track, bar, text };
     }
 
     if (controlUi.root.parentElement !== dock) {
@@ -2166,7 +2127,6 @@ export function createAssistant(options = {}) {
     if (destroyed || !doc || doc.hidden) return;
     const state = stateReader.getGameState();
     archiveController.observeState(state);
-    experienceStats.observeState(state);
 
     const { identity } = syncCharacterAndProfiles(state);
     if (state?.characterLabyrinth) {
@@ -2179,7 +2139,6 @@ export function createAssistant(options = {}) {
     if (historyView.isVisible()) historyView.refresh();
 
     const hasMap = refreshMapAndPlanner(state);
-    experienceStats.syncEntry(hasMap ? lastGrid : null);
     const hasAuto = automationView.refresh();
     const hasShop = Boolean(tokenView.refresh());
     if (hasShop) tokenController.refresh();
@@ -2214,8 +2173,7 @@ export function createAssistant(options = {}) {
       manualUpdateRunning ||
       automationSolver.isRunning() ||
       progressTracker.isLiveContextActive() ||
-      quickRestart.hasActiveSession() ||
-      experienceStats.needsPoll()
+      quickRestart.hasActiveSession()
     );
     domScheduler.setActive(isActiveSurface);
   }
@@ -2228,7 +2186,6 @@ export function createAssistant(options = {}) {
     installTooltipDelegate(doc);
     roomLog.initialize();
     archiveController.start();
-    experienceStats.start();
     sidebarController.start();
 
     domScheduler.onDomChange((flags) => refreshAll(flags));
@@ -2240,7 +2197,6 @@ export function createAssistant(options = {}) {
         resultsStore.flushAll();
         roomLog.flushStorage();
         tokenController.flushAll();
-        experienceStats.flush();
         void curveEngine.flush();
       }
     });
@@ -2256,7 +2212,6 @@ export function createAssistant(options = {}) {
     resultsStore.flushAll();
     roomLog.flushStorage();
     tokenController.flushAll();
-    experienceStats.flush();
     void curveEngine.flush();
 
     // 2. 终止异步任务、Worker、定时器与观测器
@@ -2269,7 +2224,6 @@ export function createAssistant(options = {}) {
     quickRestart.destroy();
     roomLog.destroy();
     tokenController.destroy();
-    experienceStats.destroy();
     gameTimingLoader.destroy();
     stateReader.destroy();
     sidebarController.destroy();

@@ -5,7 +5,6 @@ const { normalizeChance } = require("../src/core/utils.js");
 const { createWsBus } = require("../src/core/ws-bus.js");
 const { evaluateResumedCombatState } = require("../src/engine/restart-model.js");
 const { computeActionSpeedDeltaForOneMoreAttempt } = require("../src/engine/skilling-solver.js");
-const { createExperienceStatsController } = require("../src/features/experience-stats.js");
 const { createResultsStore } = require("../src/features/results-store.js");
 const { readLiveCombatHpSnapshot } = require("../src/live/combat-tracker.js");
 const { readRowRecommendationForPrefill } = require("../src/ui/automation-view.js");
@@ -198,34 +197,4 @@ test("domScheduler 排除 LabyrinthPanel_roomTab 子树内的动画变更", () =
   observerCb([{ type: "attributes", target: roomTabTarget }]);
   assert.equal(domHits, 0);
   scheduler.destroy();
-});
-
-test("experienceStats 正确记录本次楼层经验并在销毁时安全清理", () => {
-  const mem = new Map();
-  const state = {
-    character: { id: "c1" },
-    characterActions: [{ id: 1, actionHrid: "/actions/labyrinth/explore", isDone: false, isPaused: false }],
-    characterLabyrinth: { startedAt: 1700000000000, currentFloor: 2, isActive: true },
-    characterSkillMap: new Map([["/skills/milking", { experience: 1000 }]])
-  };
-  const xp = createExperienceStatsController({
-    storage: {
-      getItem: (k, who) => mem.get(`${who}:${k}`) ?? null,
-      setItem: (k, v, who) => {
-        mem.set(`${who}:${k}`, v);
-        return true;
-      }
-    },
-    getGameState: () => state,
-    indexedDB: null,
-    doc: null,
-    win: { setTimeout, clearTimeout }
-  });
-  xp.start();
-  assert.equal(xp.needsPoll(), true);
-  state.characterSkillMap.set("/skills/milking", { experience: 1500 });
-  xp.observeState(state);
-  xp.destroy();
-  const saved = JSON.parse(mem.get("c1:mwi-labyrinth:xp-current:v1"));
-  assert.equal(saved.run.floors[2].xp[0], 500);
 });
