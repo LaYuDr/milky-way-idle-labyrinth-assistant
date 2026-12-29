@@ -2,7 +2,7 @@
 // @name         迷宫助手
 // @description  银河奶牛迷宫助手：规划迷宫路线，估算房间胜率与通关耗时，提供推荐等级。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.13.2
+// @version      0.13.3
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
@@ -29218,8 +29218,6 @@ const OVERVIEW_WIDE = `${OVERVIEW_ROOT}[data-mwi-lab-overview="wide"]`;
 const OVERVIEW_WIDE_ROOM = `${OVERVIEW_WIDE} ${OVERVIEW_ROOM_TAB}`;
 const OVERVIEW_COMPACT = `${OVERVIEW_ROOT}[data-mwi-lab-overview="compact"]`;
 
-const OVERVIEW_HITS_CSS = `:where(${OVERVIEW_WIDE_ROOM}, ${OVERVIEW_WIDE_ROOM} :has(${OVERVIEW_BATTLE})) > :where(:not(${OVERVIEW_BATTLE}, :has(${OVERVIEW_BATTLE}))){pointer-events:auto;}`;
-
 const PLANNER_ID = DOM_IDS.PLANNER_PANEL;
 const CALC_DOCK_ID = DOM_IDS.CALC_DOCK;
 const CONTROL_ID = DOM_IDS.CONTROL;
@@ -39758,55 +39756,13 @@ function createPlannerPanel({
   });
   launcherHead.append(launcherTitle, companion.button);
 
-  const overviewButton = doc.createElement("button");
-  overviewButton.type = "button";
-  overviewButton.className = "mwi-lab-overview-toggle";
-  overviewButton.textContent = "同屏";
-  const overviewKey = "mwi-labyrinth:overview:v1";
-  let overviewEnabled = false;
-  let overviewHost = null;
-  let lastOverviewMode = "";
-  let lastOverviewVars = null;
-  try {
-    overviewEnabled = store?.getItem?.(overviewKey) === "true";
-  } catch {
-    /* 存储受限时保持本次会话可用 */
-  }
-  function syncOverviewButton() {
-    overviewButton.setAttribute("aria-pressed", String(overviewEnabled));
-    setElementTooltip(
-      overviewButton,
-      overviewEnabled ? "关闭同屏，恢复迷宫布局" : "在迷宫中显示当前房间和自动化跳过等级"
-    );
-  }
-  syncOverviewButton();
-
-  const overviewHitStyle = doc.createElement("style");
-  overviewHitStyle.id = "mwi-labyrinth-overview-hits";
-  overviewHitStyle.textContent =
-    typeof win?.CSSScopeRule === "function"
-      ? `@scope ([data-mwi-lab-overview="wide"]) { ${OVERVIEW_HITS_CSS} }`
-      : OVERVIEW_HITS_CSS;
-
-  function onOverviewClick() {
-    overviewEnabled = !overviewEnabled;
-    syncOverviewButton();
-    position();
-    try {
-      store?.setItem?.(overviewKey, String(overviewEnabled));
-    } catch {
-      /* 忽略存储异常 */
-    }
-  }
-  overviewButton.addEventListener("click", onOverviewClick);
-
   const collapseBtn = doc.createElement("button");
   collapseBtn.type = "button";
   collapseBtn.className = "mwi-lab-panel-collapse";
   collapseBtn.setAttribute("aria-controls", content.id);
   collapseBtn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>';
 
-  launcher.append(launcherHead, zoomControls, overviewButton, collapseBtn);
+  launcher.append(launcherHead, zoomControls, collapseBtn);
   companion.attachHost(launcher);
 
   let lastMap = null;
@@ -39918,18 +39874,6 @@ function createPlannerPanel({
     setElementTooltip(collapseBtn, label);
   }
 
-  function clearOverview() {
-    overviewHitStyle.remove();
-    if (!overviewHost) return;
-    delete overviewHost.dataset.mwiLabOverview;
-    for (const key of ["top", "height", "side", "gap"]) {
-      overviewHost.style.removeProperty(`--mwi-overview-${key}`);
-    }
-    overviewHost = null;
-    lastOverviewMode = "";
-    lastOverviewVars = null;
-  }
-
   function position() {
     if (!anchor?.isConnected && !isFloating()) return;
 
@@ -39937,8 +39881,7 @@ function createPlannerPanel({
     const anchorConnected = Boolean(anchor?.isConnected);
     const panelConnected = Boolean(panel.isConnected);
     const anchorVisible = anchorConnected ? anchor.getClientRects().length > 0 : false;
-    const anchorRect = anchorVisible ? anchor.getBoundingClientRect() : null;
-    const anchorWidth = anchorRect ? anchorRect.width : 0;
+    const anchorWidth = !floatingNow && anchorVisible ? anchor.getBoundingClientRect().width : 0;
     const hostClientWidth = !floatingNow && layoutHost ? layoutHost.clientWidth : 0;
     const anchorClientWidth = anchorConnected ? (anchor.clientWidth ?? -1) : -1;
     const anchorClientHeight = anchorConnected ? (anchor.clientHeight ?? -1) : -1;
@@ -39947,67 +39890,13 @@ function createPlannerPanel({
     const vpHeight = Number(win?.innerHeight) || doc.documentElement?.clientHeight || 720;
     const panelRect = floatingNow && panelConnected ? panel.getBoundingClientRect() : null;
 
-    const nextHidden = anchorConnected ? !anchorVisible : panel.hidden;
-    const nextOverviewHost =
-      overviewEnabled && !nextHidden && layoutHost?.closest?.('[class*="TabsComponent_tabPanelsContainer"]')
-        ? layoutHost.closest('[class*="TabsComponent_tabPanelsContainer"]')
-        : null;
-    let overviewMeasure = null;
-    if (nextOverviewHost && anchorRect && layoutHost) {
-      const rem = parseFloat(win?.getComputedStyle?.(doc.documentElement)?.fontSize) || 16;
-      const side = Math.max(270, 18.5 * rem) + 16;
-      const gap = anchorWidth + 16;
-      const mode = nextOverviewHost.clientWidth >= gap + 2 * (side + 8 * rem) ? "wide" : "compact";
-      if (mode === "wide") {
-        const gridBox = layoutHost.getBoundingClientRect();
-        const runBox = layoutHost.parentElement ? layoutHost.parentElement.getBoundingClientRect() : gridBox;
-        const hostBox = nextOverviewHost.getBoundingClientRect();
-        const top = Math.max(gridBox.top, runBox.top);
-        const bottom = Math.min(gridBox.bottom, runBox.bottom);
-        overviewMeasure = {
-          mode,
-          top: `${Math.round(top - hostBox.top + (nextOverviewHost.scrollTop || 0))}px`,
-          height: `${Math.round(Math.max(0, bottom - top))}px`,
-          side: `${Math.round(side)}px`,
-          gap: `${Math.round(gap)}px`
-        };
-      } else {
-        overviewMeasure = { mode };
-      }
-    }
-
     syncCollapseUi();
     const floatingStr = String(floatingNow);
     if (panel.dataset.mwiLabFloating !== floatingStr) panel.dataset.mwiLabFloating = floatingStr;
 
-    if (anchorConnected && panel.hidden !== nextHidden) {
-      panel.hidden = nextHidden;
-    }
-
-    if (nextOverviewHost !== overviewHost) clearOverview();
-    if (nextOverviewHost && overviewMeasure) {
-      overviewHost = nextOverviewHost;
-      if (overviewMeasure.mode !== lastOverviewMode || overviewHost.dataset.mwiLabOverview !== overviewMeasure.mode) {
-        overviewHost.dataset.mwiLabOverview = overviewMeasure.mode;
-        lastOverviewMode = overviewMeasure.mode;
-      }
-      if (overviewMeasure.mode === "compact") {
-        overviewHitStyle.remove();
-        if (lastOverviewVars?.gap) {
-          overviewHost.style.removeProperty("--mwi-overview-gap");
-          lastOverviewVars = null;
-        }
-      } else {
-        if (!overviewHitStyle.isConnected && doc.head) doc.head.append(overviewHitStyle);
-        const prev = lastOverviewVars || {};
-        if (prev.top !== overviewMeasure.top) overviewHost.style.setProperty("--mwi-overview-top", overviewMeasure.top);
-        if (prev.height !== overviewMeasure.height)
-          overviewHost.style.setProperty("--mwi-overview-height", overviewMeasure.height);
-        if (prev.side !== overviewMeasure.side)
-          overviewHost.style.setProperty("--mwi-overview-side", overviewMeasure.side);
-        if (prev.gap !== overviewMeasure.gap) overviewHost.style.setProperty("--mwi-overview-gap", overviewMeasure.gap);
-        lastOverviewVars = overviewMeasure;
-      }
+    if (anchorConnected) {
+      const nextHidden = !anchorVisible;
+      if (panel.hidden !== nextHidden) panel.hidden = nextHidden;
     }
 
     if (floatingNow) {
@@ -40280,7 +40169,6 @@ function createPlannerPanel({
   const resizeObserver = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(schedulePosition) : null;
 
   function releaseLayout() {
-    clearOverview();
     resizeObserver?.disconnect();
     layoutHost?.classList.remove("mwi-labyrinth-map-group");
     if (layoutHost) delete layoutHost.dataset.mwiLabyrinthStacked;
@@ -40314,7 +40202,7 @@ function createPlannerPanel({
   }
 
   function onScroll(event) {
-    if ((!isFloating() && !overviewEnabled) || !anchor?.isConnected) return;
+    if (!isFloating() || !anchor?.isConnected) return;
     const target = event?.target;
     if (
       target &&
@@ -40726,7 +40614,6 @@ function createPlannerPanel({
     clearRouteMarkers();
     tooltipDelegate?.hide?.();
     cancelDrag(false);
-    overviewButton.removeEventListener("click", onOverviewClick);
     collapseBtn.removeEventListener("click", onCollapseClick);
     launcher.removeEventListener("pointerdown", onLauncherPointerDown);
     launcher.removeEventListener("dblclick", onLauncherDblClick);
@@ -43724,7 +43611,7 @@ function createAssistant(options = {}) {
   }
 
   const publicHandle = Object.freeze({
-    version: "0.13.2",
+    version: "0.13.3",
     status: "ready",
     plan: plan,
     refresh: () => refreshAll(null),

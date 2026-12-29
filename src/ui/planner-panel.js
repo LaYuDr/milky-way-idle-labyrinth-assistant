@@ -6,7 +6,6 @@
 //   position() 严格分离 DOM 读与写，拖拽阶段复用缓存尺寸 + rAF 节流彻底消除强制同步回流。
 
 import { DOM_IDS, STORAGE_KEYS } from "../core/config.js";
-import { OVERVIEW_HITS_CSS } from "./theme.js";
 import {
   LOADOUT_ASSISTANT_TOOL,
   PLANNER_PRIMARY_ORIGIN,
@@ -548,55 +547,13 @@ export function createPlannerPanel({
   });
   launcherHead.append(launcherTitle, companion.button);
 
-  const overviewButton = doc.createElement("button");
-  overviewButton.type = "button";
-  overviewButton.className = "mwi-lab-overview-toggle";
-  overviewButton.textContent = "同屏";
-  const overviewKey = "mwi-labyrinth:overview:v1";
-  let overviewEnabled = false;
-  let overviewHost = null;
-  let lastOverviewMode = "";
-  let lastOverviewVars = null;
-  try {
-    overviewEnabled = store?.getItem?.(overviewKey) === "true";
-  } catch {
-    /* 存储受限时保持本次会话可用 */
-  }
-  function syncOverviewButton() {
-    overviewButton.setAttribute("aria-pressed", String(overviewEnabled));
-    setElementTooltip(
-      overviewButton,
-      overviewEnabled ? "关闭同屏，恢复迷宫布局" : "在迷宫中显示当前房间和自动化跳过等级"
-    );
-  }
-  syncOverviewButton();
-
-  const overviewHitStyle = doc.createElement("style");
-  overviewHitStyle.id = "mwi-labyrinth-overview-hits";
-  overviewHitStyle.textContent =
-    typeof win?.CSSScopeRule === "function"
-      ? `@scope ([data-mwi-lab-overview="wide"]) { ${OVERVIEW_HITS_CSS} }`
-      : OVERVIEW_HITS_CSS;
-
-  function onOverviewClick() {
-    overviewEnabled = !overviewEnabled;
-    syncOverviewButton();
-    position();
-    try {
-      store?.setItem?.(overviewKey, String(overviewEnabled));
-    } catch {
-      /* 忽略存储异常 */
-    }
-  }
-  overviewButton.addEventListener("click", onOverviewClick);
-
   const collapseBtn = doc.createElement("button");
   collapseBtn.type = "button";
   collapseBtn.className = "mwi-lab-panel-collapse";
   collapseBtn.setAttribute("aria-controls", content.id);
   collapseBtn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>';
 
-  launcher.append(launcherHead, zoomControls, overviewButton, collapseBtn);
+  launcher.append(launcherHead, zoomControls, collapseBtn);
   companion.attachHost(launcher);
 
   // 状态
@@ -714,19 +671,7 @@ export function createPlannerPanel({
     setElementTooltip(collapseBtn, label);
   }
 
-  function clearOverview() {
-    overviewHitStyle.remove();
-    if (!overviewHost) return;
-    delete overviewHost.dataset.mwiLabOverview;
-    for (const key of ["top", "height", "side", "gap"]) {
-      overviewHost.style.removeProperty(`--mwi-overview-${key}`);
-    }
-    overviewHost = null;
-    lastOverviewMode = "";
-    lastOverviewVars = null;
-  }
-
-  // P1 修复：严格分离 DOM 读阶段与 DOM 写阶段，将 grid.clientWidth/Height 及同屏尺寸读取前移，零强制同步回流
+  // P1 修复：严格分离 DOM 读阶段与 DOM 写阶段，将 grid.clientWidth/Height 读取前移，彻底消除第 3 次强制回流
   function position() {
     if (!anchor?.isConnected && !isFloating()) return;
 
@@ -735,8 +680,7 @@ export function createPlannerPanel({
     const anchorConnected = Boolean(anchor?.isConnected);
     const panelConnected = Boolean(panel.isConnected);
     const anchorVisible = anchorConnected ? anchor.getClientRects().length > 0 : false;
-    const anchorRect = anchorVisible ? anchor.getBoundingClientRect() : null;
-    const anchorWidth = anchorRect ? anchorRect.width : 0;
+    const anchorWidth = !floatingNow && anchorVisible ? anchor.getBoundingClientRect().width : 0;
     const hostClientWidth = !floatingNow && layoutHost ? layoutHost.clientWidth : 0;
     const anchorClientWidth = anchorConnected ? (anchor.clientWidth ?? -1) : -1;
     const anchorClientHeight = anchorConnected ? (anchor.clientHeight ?? -1) : -1;
@@ -745,68 +689,14 @@ export function createPlannerPanel({
     const vpHeight = Number(win?.innerHeight) || doc.documentElement?.clientHeight || 720;
     const panelRect = floatingNow && panelConnected ? panel.getBoundingClientRect() : null;
 
-    const nextHidden = anchorConnected ? !anchorVisible : panel.hidden;
-    const nextOverviewHost =
-      overviewEnabled && !nextHidden && layoutHost?.closest?.('[class*="TabsComponent_tabPanelsContainer"]')
-        ? layoutHost.closest('[class*="TabsComponent_tabPanelsContainer"]')
-        : null;
-    let overviewMeasure = null;
-    if (nextOverviewHost && anchorRect && layoutHost) {
-      const rem = parseFloat(win?.getComputedStyle?.(doc.documentElement)?.fontSize) || 16;
-      const side = Math.max(270, 18.5 * rem) + 16;
-      const gap = anchorWidth + 16;
-      const mode = nextOverviewHost.clientWidth >= gap + 2 * (side + 8 * rem) ? "wide" : "compact";
-      if (mode === "wide") {
-        const gridBox = layoutHost.getBoundingClientRect();
-        const runBox = layoutHost.parentElement ? layoutHost.parentElement.getBoundingClientRect() : gridBox;
-        const hostBox = nextOverviewHost.getBoundingClientRect();
-        const top = Math.max(gridBox.top, runBox.top);
-        const bottom = Math.min(gridBox.bottom, runBox.bottom);
-        overviewMeasure = {
-          mode,
-          top: `${Math.round(top - hostBox.top + (nextOverviewHost.scrollTop || 0))}px`,
-          height: `${Math.round(Math.max(0, bottom - top))}px`,
-          side: `${Math.round(side)}px`,
-          gap: `${Math.round(gap)}px`
-        };
-      } else {
-        overviewMeasure = { mode };
-      }
-    }
-
     // Phase 2: 纯写阶段
     syncCollapseUi();
     const floatingStr = String(floatingNow);
     if (panel.dataset.mwiLabFloating !== floatingStr) panel.dataset.mwiLabFloating = floatingStr;
 
-    if (anchorConnected && panel.hidden !== nextHidden) {
-      panel.hidden = nextHidden;
-    }
-
-    if (nextOverviewHost !== overviewHost) clearOverview();
-    if (nextOverviewHost && overviewMeasure) {
-      overviewHost = nextOverviewHost;
-      if (overviewMeasure.mode !== lastOverviewMode || overviewHost.dataset.mwiLabOverview !== overviewMeasure.mode) {
-        overviewHost.dataset.mwiLabOverview = overviewMeasure.mode;
-        lastOverviewMode = overviewMeasure.mode;
-      }
-      if (overviewMeasure.mode === "compact") {
-        overviewHitStyle.remove();
-        if (lastOverviewVars?.gap) {
-          overviewHost.style.removeProperty("--mwi-overview-gap");
-          lastOverviewVars = null;
-        }
-      } else {
-        if (!overviewHitStyle.isConnected && doc.head) doc.head.append(overviewHitStyle);
-        const prev = lastOverviewVars || {};
-        if (prev.top !== overviewMeasure.top) overviewHost.style.setProperty("--mwi-overview-top", overviewMeasure.top);
-        if (prev.height !== overviewMeasure.height)
-          overviewHost.style.setProperty("--mwi-overview-height", overviewMeasure.height);
-        if (prev.side !== overviewMeasure.side)
-          overviewHost.style.setProperty("--mwi-overview-side", overviewMeasure.side);
-        if (prev.gap !== overviewMeasure.gap) overviewHost.style.setProperty("--mwi-overview-gap", overviewMeasure.gap);
-        lastOverviewVars = overviewMeasure;
-      }
+    if (anchorConnected) {
+      const nextHidden = !anchorVisible;
+      if (panel.hidden !== nextHidden) panel.hidden = nextHidden;
     }
 
     if (floatingNow) {
@@ -1083,7 +973,6 @@ export function createPlannerPanel({
   const resizeObserver = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(schedulePosition) : null;
 
   function releaseLayout() {
-    clearOverview();
     resizeObserver?.disconnect();
     layoutHost?.classList.remove("mwi-labyrinth-map-group");
     if (layoutHost) delete layoutHost.dataset.mwiLabyrinthStacked;
@@ -1117,7 +1006,7 @@ export function createPlannerPanel({
   }
 
   function onScroll(event) {
-    if ((!isFloating() && !overviewEnabled) || !anchor?.isConnected) return;
+    if (!isFloating() || !anchor?.isConnected) return;
     const target = event?.target;
     if (
       target &&
@@ -1533,7 +1422,6 @@ export function createPlannerPanel({
     clearRouteMarkers();
     tooltipDelegate?.hide?.();
     cancelDrag(false);
-    overviewButton.removeEventListener("click", onOverviewClick);
     collapseBtn.removeEventListener("click", onCollapseClick);
     launcher.removeEventListener("pointerdown", onLauncherPointerDown);
     launcher.removeEventListener("dblclick", onLauncherDblClick);
