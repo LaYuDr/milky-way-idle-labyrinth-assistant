@@ -89,8 +89,27 @@ export function createFloatingWindow({
   let currentLeft = VIEWPORT_MARGIN;
   let currentTop = VIEWPORT_MARGIN;
   let drag = null;
+  let dragListenersBound = false;
   let dragRafId = null;
   let resizeRafId = null;
+
+  function bindDragListeners() {
+    if (dragListenersBound) return;
+    dragListenersBound = true;
+    win?.addEventListener?.("pointermove", onWindowPointerMove);
+    win?.addEventListener?.("pointerup", onWindowPointerUp);
+    win?.addEventListener?.("pointercancel", onWindowPointerUp);
+    win?.addEventListener?.("blur", onWindowBlur);
+  }
+
+  function unbindDragListeners() {
+    if (!dragListenersBound) return;
+    dragListenersBound = false;
+    win?.removeEventListener?.("pointermove", onWindowPointerMove);
+    win?.removeEventListener?.("pointerup", onWindowPointerUp);
+    win?.removeEventListener?.("pointercancel", onWindowPointerUp);
+    win?.removeEventListener?.("blur", onWindowBlur);
+  }
 
   function viewportSize() {
     return {
@@ -177,6 +196,7 @@ export function createFloatingWindow({
   }
 
   function cancelDrag(persist = true) {
+    unbindDragListeners();
     if (!drag) return;
     flushDragFrame();
     const shouldSave = persist && drag.moved;
@@ -211,6 +231,7 @@ export function createFloatingWindow({
       moved: false
     };
     element.dataset.mwiLabDragging = "true";
+    bindDragListeners();
     if (typeof header.setPointerCapture === "function" && event.pointerId != null) {
       try {
         header.setPointerCapture(event.pointerId);
@@ -297,10 +318,6 @@ export function createFloatingWindow({
 
   closeButton.addEventListener("click", onCloseClick);
   header.addEventListener("pointerdown", onHeaderPointerDown);
-  win?.addEventListener?.("pointermove", onWindowPointerMove);
-  win?.addEventListener?.("pointerup", onWindowPointerUp);
-  win?.addEventListener?.("pointercancel", onWindowPointerUp);
-  win?.addEventListener?.("blur", onWindowBlur);
   win?.addEventListener?.("resize", onWindowResize);
 
   function destroy() {
@@ -313,10 +330,6 @@ export function createFloatingWindow({
     }
     closeButton.removeEventListener("click", onCloseClick);
     header.removeEventListener("pointerdown", onHeaderPointerDown);
-    win?.removeEventListener?.("pointermove", onWindowPointerMove);
-    win?.removeEventListener?.("pointerup", onWindowPointerUp);
-    win?.removeEventListener?.("pointercancel", onWindowPointerUp);
-    win?.removeEventListener?.("blur", onWindowBlur);
     win?.removeEventListener?.("resize", onWindowResize);
     element.remove();
   }

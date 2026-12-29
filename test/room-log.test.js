@@ -342,9 +342,20 @@ test("历史未完成记录不再每秒全量重建 DOM，进行中会话仅独�
     assert.equal(activeWrap.hidden, false);
     const activeCardAtT0 = activeWrap.children[0];
 
+    const activeTimeBefore = activeCardAtT0.findByClass("mwi-labyrinth-calc-clear-rate-control__log-item__time")[0]
+      ?.textContent;
+
     fakeNow += 2000;
     view.refresh();
-    assert.notStrictEqual(activeWrap.children[0], activeCardAtT0, "active card refreshed on elapsed second");
+    assert.strictEqual(
+      activeWrap.children[0],
+      activeCardAtT0,
+      "active card DOM node reused in place on elapsed second"
+    );
+    const activeTimeAfter = activeWrap.children[0].findByClass(
+      "mwi-labyrinth-calc-clear-rate-control__log-item__time"
+    )[0]?.textContent;
+    assert.notEqual(activeTimeAfter, activeTimeBefore, "active card elapsed time updated in place");
     assert.strictEqual(historyWrap.children[0], historyCardDuringActive, "history list NOT rebuilt on active tick");
   } finally {
     Date.now = origDateNow;

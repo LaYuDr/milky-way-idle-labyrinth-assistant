@@ -46,6 +46,19 @@ export const UPGRADE_SYMBOLS = Object.freeze({
 });
 
 const isNonNegInt = (value) => Number.isSafeInteger(value) && value >= 0;
+const TOKEN_PLAN_SAVE_DEBOUNCE_MS = 250;
+const EMPTY_NATIVE_NAME_MAP = new Map();
+const tokenBalanceCache = new WeakMap();
+const shopOutputCountCache = new WeakMap();
+const nativeShopNamesCache = new WeakMap();
+
+function iterateContainerValues(container) {
+  if (!container) return null;
+  if (isMapObject(container) || (typeof container.values === "function" && typeof container.get === "function")) {
+    return container.values();
+  }
+  return typeof container === "object" ? Object.values(container) : null;
+}
 
 function containerValues(container) {
   if (!container) return null;
@@ -114,18 +127,57 @@ export function buildTokenCatalog(state, initClientData, resolveItemName = (hrid
 }
 
 export function readTokenBalance(state) {
-  const list = containerValues(state?.characterItemMap);
-  if (!list) return null;
+  const container = state?.characterItemMap;
+  if (!container || typeof container !== "object") return null;
   const owner = state?.character?.id ?? state?.characterId;
-  if (owner != null && list.some((item) => item?.characterId != null && String(item.characterId) !== String(owner))) {
-    return null;
+  const ownerStr = owner != null ? String(owner) : null;
+  const isMap =
+    isMapObject(container) || (typeof container.values === "function" && typeof container.get === "function");
+  const size = isMap && typeof container.size === "number" ? container.size : -1;
+
+  const cached = tokenBalanceCache.get(container);
+  if (cached && cached.ownerStr === ownerStr && (!isMap || cached.size === size)) {
+    if (!cached.valid) return null;
+    if (cached.tokenEntries.length === 0) return 0;
+    let sum = 0;
+    let stillValid = true;
+    for (let i = 0; i < cached.tokenEntries.length; i += 1) {
+      const entry = cached.tokenEntries[i];
+      if (
+        entry?.itemHrid !== TOKEN_HRID ||
+        entry.itemLocationHrid !== "/item_locations/inventory" ||
+        !isNonNegInt(entry.count)
+      ) {
+        stillValid = false;
+        break;
+      }
+      sum += entry.count;
+    }
+    if (stillValid && isNonNegInt(sum)) return sum;
+    if (!stillValid) return null;
   }
-  const matches = list.filter(
-    (item) => item?.itemHrid === TOKEN_HRID && item.itemLocationHrid === "/item_locations/inventory"
-  );
-  if (matches.some((item) => !isNonNegInt(item.count))) return null;
-  const count = matches.reduce((sum, item) => sum + item.count, 0);
-  return isNonNegInt(count) ? count : null;
+
+  const iter = iterateContainerValues(container);
+  if (!iter) return null;
+  let sum = 0;
+  const tokenEntries = [];
+  for (const item of iter) {
+    if (ownerStr !== null && item?.characterId != null && String(item.characterId) !== ownerStr) {
+      tokenBalanceCache.set(container, { ownerStr, size, valid: false, tokenEntries: [] });
+      return null;
+    }
+    if (item?.itemHrid === TOKEN_HRID && item.itemLocationHrid === "/item_locations/inventory") {
+      if (!isNonNegInt(item.count)) {
+        tokenBalanceCache.set(container, { ownerStr, size, valid: false, tokenEntries: [] });
+        return null;
+      }
+      tokenEntries.push(item);
+      sum += item.count;
+    }
+  }
+  const ok = isNonNegInt(sum);
+  tokenBalanceCache.set(container, { ownerStr, size, valid: ok, tokenEntries });
+  return ok ? sum : null;
 }
 
 export function createEmptyTokenPlan() {
@@ -261,28 +313,79 @@ export function extractShopCardSlug(
   return "";
 }
 
+function getShopOutputByItemMap(initClientData) {
+  const shopMap = initClientData?.labyrinthShopItemDetailMap;
+  if (!shopMap || typeof shopMap !== "object") return EMPTY_NATIVE_NAME_MAP;
+  const cached = shopOutputCountCache.get(shopMap);
+  if (cached) return cached;
+  const outputByItem = new Map();
+  const iter = iterateContainerValues(shopMap);
+  if (iter) {
+    for (const entry of iter) {
+      if (entry?.itemHrid && Number.isSafeInteger(entry.outputCount) && entry.outputCount > 1) {
+        outputByItem.set(entry.itemHrid, entry.outputCount);
+      }
+    }
+  }
+  shopOutputCountCache.set(shopMap, outputByItem);
+  return outputByItem;
+}
+
 export function readNativeShopItemNames(
   doc,
   initClientData,
   shopSelector = '[class*="LabyrinthPanel_labyrinthShopTab"]'
 ) {
+  if (!doc?.querySelectorAll) return EMPTY_NATIVE_NAME_MAP;
+  const shopDetailMap = initClientData?.labyrinthShopItemDetailMap || null;
+  const lang = doc.documentElement?.lang || "";
+  let itemNodes = null;
+  let shopContainer = null;
+
+  if (typeof doc.querySelector === "function") {
+    shopContainer = doc.querySelector(shopSelector);
+    if (!shopContainer) return EMPTY_NATIVE_NAME_MAP;
+    itemNodes = shopContainer.querySelectorAll('[class*="LabyrinthPanel_item"]');
+    const firstNode = itemNodes[0] || null;
+    const lastNode = itemNodes.length > 0 ? itemNodes[itemNodes.length - 1] : null;
+    const cached = nativeShopNamesCache.get(shopContainer);
+    if (
+      cached &&
+      cached.lang === lang &&
+      cached.shopDetailMap === shopDetailMap &&
+      cached.count === itemNodes.length &&
+      cached.firstNode === firstNode &&
+      cached.lastNode === lastNode
+    ) {
+      return cached.names;
+    }
+  } else {
+    itemNodes = doc.querySelectorAll(`${shopSelector} [class*="LabyrinthPanel_item"]`);
+  }
+
   const native = new Map();
-  if (!doc?.querySelectorAll) return native;
-  const outputByItem = new Map();
-  for (const entry of containerValues(initClientData?.labyrinthShopItemDetailMap) || []) {
-    if (entry?.itemHrid && Number.isSafeInteger(entry.outputCount) && entry.outputCount > 1) {
-      outputByItem.set(entry.itemHrid, entry.outputCount);
+  if (itemNodes && itemNodes.length > 0) {
+    const outputByItem = getShopOutputByItemMap(initClientData);
+    for (const item of itemNodes) {
+      let name = item.querySelector('[class*="LabyrinthPanel_name"]')?.textContent.trim();
+      if (!name) continue;
+      const slug = extractShopCardSlug(item);
+      if (!slug) continue;
+      const itemHrid = `/items/${slug}`;
+      const output = outputByItem.get(itemHrid);
+      if (output && name.startsWith(`${output} `)) name = name.slice(String(output).length + 1).trim();
+      native.set(itemHrid, name);
     }
   }
-  for (const item of doc.querySelectorAll(`${shopSelector} [class*="LabyrinthPanel_item"]`)) {
-    let name = item.querySelector('[class*="LabyrinthPanel_name"]')?.textContent.trim();
-    if (!name) continue;
-    const slug = extractShopCardSlug(item);
-    if (!slug) continue;
-    const itemHrid = `/items/${slug}`;
-    const output = outputByItem.get(itemHrid);
-    if (output && name.startsWith(`${output} `)) name = name.slice(String(output).length + 1).trim();
-    native.set(itemHrid, name);
+  if (shopContainer) {
+    nativeShopNamesCache.set(shopContainer, {
+      lang,
+      shopDetailMap,
+      count: itemNodes.length,
+      firstNode: itemNodes[0] || null,
+      lastNode: itemNodes.length > 0 ? itemNodes[itemNodes.length - 1] : null,
+      names: native
+    });
   }
   return native;
 }
@@ -450,7 +553,9 @@ export function createTokenController({
   getItemDetailByHrid = null,
   indexedDB = globalThis.indexedDB,
   doc = globalThis.document || null,
-  onUpdate = null
+  onUpdate = null,
+  saveDebounceMs = TOKEN_PLAN_SAVE_DEBOUNCE_MS,
+  timers = globalThis
 } = {}) {
   const store = createTokenStore({ indexedDB });
   const sessions = new Map();
@@ -474,10 +579,30 @@ export function createTokenController({
         error: "",
         revision: 0,
         savedRevision: 0,
-        retryAt: 0
+        retryAt: 0,
+        saveTimer: null
       });
     }
     return sessions.get(owner);
+  }
+
+  function clearSessionSaveTimer(s) {
+    if (s?.saveTimer !== null && s?.saveTimer !== undefined) {
+      timers.clearTimeout(s.saveTimer);
+      s.saveTimer = null;
+    }
+  }
+
+  function scheduleFlushSession(s) {
+    if (destroyed || !s?.loaded) return;
+    clearSessionSaveTimer(s);
+    s.saveTimer = timers.setTimeout(() => {
+      s.saveTimer = null;
+      if (!destroyed && s.loaded && s.revision !== s.savedRevision) {
+        void flushSession(s);
+      }
+    }, saveDebounceMs);
+    if (typeof s.saveTimer?.unref === "function") s.saveTimer.unref();
   }
 
   function emit(state, force = false) {
@@ -583,7 +708,7 @@ export function createTokenController({
     if (owner) {
       const s = getSession(owner);
       if (!s.loaded) void loadSession(s);
-      else if (s.revision !== s.savedRevision) void flushSession(s);
+      else if (s.revision !== s.savedRevision && s.saveTimer === null) void flushSession(s);
     }
     emit(state, force);
   }
@@ -595,7 +720,7 @@ export function createTokenController({
     s.plan = validateTokenPlan(nextPlan);
     s.revision += 1;
     s.retryAt = 0;
-    void flushSession(s);
+    scheduleFlushSession(s);
     emit(getGameState(), true);
     return true;
   }
@@ -603,6 +728,7 @@ export function createTokenController({
   function retry() {
     if (destroyed || !currentOwner) return;
     const s = getSession(currentOwner);
+    clearSessionSaveTimer(s);
     s.retryAt = 0;
     s.error = "";
     if (!s.loaded) void loadSession(s);
@@ -612,6 +738,7 @@ export function createTokenController({
   function reloadCurrentOwner() {
     if (destroyed || !currentOwner) return;
     const s = getSession(currentOwner);
+    clearSessionSaveTimer(s);
     s.loaded = false;
     s.retryAt = 0;
     void loadSession(s);
@@ -619,14 +746,16 @@ export function createTokenController({
 
   function flushAll() {
     for (const s of sessions.values()) {
+      clearSessionSaveTimer(s);
       if (s.loaded && s.revision !== s.savedRevision) void flushSession(s);
     }
   }
 
   function destroy() {
     if (destroyed) return;
-    destroyed = true;
     flushAll();
+    destroyed = true;
+    for (const s of sessions.values()) clearSessionSaveTimer(s);
     store.close();
   }
 

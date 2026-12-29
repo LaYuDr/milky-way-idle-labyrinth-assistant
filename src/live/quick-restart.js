@@ -100,9 +100,10 @@ export function evaluateStartPreconditions(state, options = {}) {
   if (!isLabyrinthActive(lab)) {
     return { ok: false, reason: "当前不在进行中的迷宫" };
   }
-  const path = parseLabyrinthPathData(lab.pathData);
-  const headKey = pointToRoomKey(path[0]);
-  const headRoom = getRoomAtKeyString(lab.roomData, headKey);
+  const hasResolved = Boolean(options._resolved);
+  const headKey = hasResolved ? options._resolved.headKey : pointToRoomKey(parseLabyrinthPathData(lab.pathData)[0]);
+  const headRoom = hasResolved ? options._resolved.headRoom : getRoomAtKeyString(lab.roomData, headKey);
+  const runKey = hasResolved ? options._resolved.runKey : getFloorRunKey(lab);
   if (!headKey || !headRoom) {
     return { ok: false, reason: "当前路径为空，无法重新进入" };
   }
@@ -127,7 +128,7 @@ export function evaluateStartPreconditions(state, options = {}) {
       actionId: queuedExplore.id,
       headKey,
       headRoom,
-      runKey: getFloorRunKey(lab)
+      runKey
     };
   }
   if (!canStart) {
@@ -145,19 +146,19 @@ export function evaluateStartPreconditions(state, options = {}) {
     }
     if (afterCancelingFirst) {
       if (queueCap <= 0 || countNonPartyActions(rawActions) < queueCap) {
-        return { ok: true, mode: "enqueue_first", headKey, headRoom, runKey: getFloorRunKey(lab) };
+        return { ok: true, mode: "enqueue_first", headKey, headRoom, runKey };
       }
       if (nonPartyCount < queueCap) {
-        return { ok: true, mode: "stop_then_enqueue", headKey, headRoom, runKey: getFloorRunKey(lab) };
+        return { ok: true, mode: "stop_then_enqueue", headKey, headRoom, runKey };
       }
       return { ok: false, reason: "动作队列已满，无法添加队列" };
     }
     if (queueCap <= 0 || nonPartyCount < queueCap) {
-      return { ok: true, mode: "enqueue", headKey, headRoom, runKey: getFloorRunKey(lab) };
+      return { ok: true, mode: "enqueue", headKey, headRoom, runKey };
     }
     return { ok: false, reason: "动作队列已满，无法添加队列" };
   }
-  return { ok: true, mode: "start", headKey, headRoom, runKey: getFloorRunKey(lab) };
+  return { ok: true, mode: "start", headKey, headRoom, runKey };
 }
 
 export function planQuickRestart(state, runtime = {}) {
@@ -271,7 +272,8 @@ export function planQuickRestart(state, runtime = {}) {
       afterCancelingFirst: false,
       canStart,
       canPromote,
-      expectedRoomKey: session.roomKey || ""
+      expectedRoomKey: session.roomKey || "",
+      _resolved: { headKey, headRoom, runKey }
     });
     if (!startCheck.ok) {
       return {
@@ -400,7 +402,8 @@ export function planQuickRestart(state, runtime = {}) {
   const startCheck = evaluateStartPreconditions(state, {
     afterCancelingFirst: true,
     canStart,
-    canPromote
+    canPromote,
+    _resolved: { headKey, headRoom, runKey }
   });
   if (!startCheck.ok) {
     return {
@@ -604,6 +607,7 @@ export function createQuickRestartController({
   }
 
   function syncOnState(stateOverride = null) {
+    if (!pending && !session) return false;
     const state = stateOverride && typeof stateOverride === "object" ? stateOverride : getGameState();
     let changed = false;
 

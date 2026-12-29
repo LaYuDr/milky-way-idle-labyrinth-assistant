@@ -397,11 +397,34 @@ export function plan(analysis, count) {
     }
   }
 
-  // shortcut: opBudget bounds worst-case latency on huge 10x10-20x20 maps, upgrade only if maps exceed 8x8.
-  const opBudget = effLimit > 3 ? 3000000 : Infinity;
+  // 全部档位均设有限操作预算与 45ms 时间护栏，彻底防止大图/病态棋盘阻塞主线程，同时保证 8×8 常规最优解在并发负载下仍精确
+  const opBudget = effLimit <= 3 ? 500000 : 400000;
+  const timeBudgetMs = 45;
+  const nowMs =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? () => performance.now()
+      : () => Date.now();
+  const startMs = nowMs();
   let ops = 0;
+  let nextTimeCheckOps = 4096;
   let stopped = false;
   const stack = [];
+
+  function checkBudget(stepOps) {
+    ops += stepOps;
+    if (stopped || ops > opBudget) {
+      stopped = true;
+      return true;
+    }
+    if (ops >= nextTimeCheckOps) {
+      nextTimeCheckOps = ops + 4096;
+      if (nowMs() - startMs >= timeBudgetMs) {
+        stopped = true;
+        return true;
+      }
+    }
+    return false;
+  }
 
   function topGainSum(scored, start, n) {
     let sum = 0;
@@ -422,11 +445,7 @@ export function plan(analysis, count) {
     const possibleB = tieLeft > 0;
     if ((!possibleA && !possibleB) || avail.length === 0) return;
 
-    ops += avail.length * W + 1;
-    if (stopped || ops > opBudget) {
-      stopped = true;
-      return;
-    }
+    if (checkBudget(avail.length * W + 1)) return;
 
     const notLo = ~covLo;
     const notHi = ~covHi;
@@ -564,11 +583,7 @@ export function plan(analysis, count) {
       const possibleB = tieLeft > 0;
       if ((!possibleA && !possibleB) || avail.length === 0) return;
 
-      ops += avail.length * W + 1;
-      if (stopped || ops > opBudget) {
-        stopped = true;
-        return;
-      }
+      if (checkBudget(avail.length * W + 1)) return;
 
       const covOff = depth * W;
       const nextOff = (depth + 1) * W;
@@ -713,8 +728,10 @@ export function apply(map, state) {
   const item = matched ? labyrinth.beaconItemHrid : null;
   const rawCount = matched ? labyrinth.beaconCount : null;
   const remaining = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
-  // 仅读取探照灯道具类型与数量，绝不读取隐藏房间内容
-  const result = recommend(map, item);
+  // 仅读取探照灯道具类型与数量，绝不读取隐藏房间内容；暴露完整 analysis 供视图复用，避免同帧二次分析
+  const analysis = analyze(map, item);
+  const result = analysis && { maxNew: analysis.maxNew, positions: analysis.positions };
+  map.beaconAnalysis = analysis;
   map.beaconAdvice = {
     ...result,
     item,

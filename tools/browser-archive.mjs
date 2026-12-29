@@ -13,6 +13,8 @@ const archiveBundle = await bundleEsmSnippet(
   export { createWsBus } from "./src/core/ws-bus.js";
   export {
     ARCHIVE_DB_NAME,
+    ARCHIVE_DB_VERSION,
+    ARCHIVE_CHUNKS_STORE,
     createArchiveSnapshot,
     reduceArchive,
     encodeArchiveBlock,
@@ -103,18 +105,42 @@ try {
         };
         window.readArchive = () =>
           new Promise((resolve, reject) => {
-            const req = indexedDB.open(H.ARCHIVE_DB_NAME, 1);
+            const req = indexedDB.open(H.ARCHIVE_DB_NAME);
             req.onerror = () => reject(req.error);
             req.onsuccess = () => {
-              const db = req.result,
-                tx = db.transaction(["runs", "floors"]),
-                floorsReq = tx.objectStore("floors").getAll(),
-                keysReq = tx.objectStore("floors").getAllKeys(),
-                runsReq = tx.objectStore("runs").getAll();
+              const db = req.result;
+              const hasChunksStore = db.objectStoreNames.contains(H.ARCHIVE_CHUNKS_STORE);
+              const stores = hasChunksStore ? ["runs", "floors", H.ARCHIVE_CHUNKS_STORE] : ["runs", "floors"];
+              const tx = db.transaction(stores);
+              const floorsReq = tx.objectStore("floors").getAll();
+              const keysReq = tx.objectStore("floors").getAllKeys();
+              const runsReq = tx.objectStore("runs").getAll();
+              const chunksReq = hasChunksStore ? tx.objectStore(H.ARCHIVE_CHUNKS_STORE).getAll() : null;
+              const chunkKeysReq = hasChunksStore ? tx.objectStore(H.ARCHIVE_CHUNKS_STORE).getAllKeys() : null;
               tx.oncomplete = async () => {
                 db.close();
                 try {
-                  const decoded = await Promise.all(floorsReq.result.map((r) => H.decodeArchiveFloor(r)));
+                  const chunksByFloor = new Map();
+                  if (chunksReq && chunkKeysReq) {
+                    for (let i = 0; i < chunkKeysReq.result.length; i += 1) {
+                      const ck = chunkKeysReq.result[i];
+                      const fk = JSON.stringify(ck.slice(0, 3));
+                      let list = chunksByFloor.get(fk);
+                      if (!list) {
+                        list = [];
+                        chunksByFloor.set(fk, list);
+                      }
+                      list.push({ idx: ck[3], chunk: chunksReq.result[i] });
+                    }
+                    for (const list of chunksByFloor.values()) list.sort((a, b) => a.idx - b.idx);
+                  }
+                  const decoded = await Promise.all(
+                    floorsReq.result.map((r, idx) => {
+                      const fk = JSON.stringify(keysReq.result[idx]);
+                      const ext = (chunksByFloor.get(fk) || []).map((entry) => entry.chunk);
+                      return H.decodeArchiveFloor(r, ext);
+                    })
+                  );
                   resolve({
                     floors: decoded,
                     records: floorsReq.result,
@@ -290,7 +316,8 @@ try {
         });
       const encodedInitial = await H.encodeArchiveBlock(expected.floor);
       await new Promise((resolve, reject) => {
-        const req = indexedDB.open(H.ARCHIVE_DB_NAME, 1);
+        const req = indexedDB.open(H.ARCHIVE_DB_NAME);
+        req.onerror = () => reject(req.error);
         req.onsuccess = () => {
           const db = req.result,
             tx = db.transaction(["runs", "floors"], "readwrite");
@@ -328,9 +355,15 @@ try {
       const unchanged = before === JSON.stringify(after.records[index]);
       await store.flush();
       await store.close();
+      const rec = saved.records[index];
+      const chunkCount = Number.isInteger(rec?.sealedChunkCount)
+        ? rec.sealedChunkCount
+        : Array.isArray(rec?.chunks)
+          ? rec.chunks.length
+          : 0;
       return {
         matches: JSON.stringify(floor) === JSON.stringify(expected.floor),
-        chunks: saved.records[index].chunks.length,
+        chunks: chunkCount,
         failed,
         unchanged
       };

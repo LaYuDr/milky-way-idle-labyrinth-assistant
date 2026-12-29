@@ -8,6 +8,26 @@ export const STORAGE_KEY = STORAGE_KEYS.ANNOTATIONS;
 const LEGACY_STORAGE_KEY = "mwi-labyrinth:map-annotations:v1";
 export const MAX_FLOORS = 6;
 export const DEFAULT_MAX_HISTORY = 40;
+const SAVE_DEBOUNCE_MS = 200;
+
+const storageCache = new WeakMap();
+const dirtyStorageEntries = new Set();
+let lifecycleFlushBound = false;
+
+function ensureLifecycleFlushListeners() {
+  if (lifecycleFlushBound) return;
+  const win = globalThis.window;
+  const doc = globalThis.document;
+  if (!win && !doc) return;
+  lifecycleFlushBound = true;
+  const flushAll = () => {
+    flushFloorStorage();
+  };
+  win?.addEventListener?.("pagehide", flushAll);
+  doc?.addEventListener?.("visibilitychange", () => {
+    if (doc.hidden) flushAll();
+  });
+}
 
 export const TOOLS = Object.freeze([
   Object.freeze({ id: "path", label: "画路线", key: "1", tone: "teal", color: "#91d8e4" }),
@@ -273,30 +293,111 @@ function parseStoreJson(raw) {
   }
 }
 
-function readStore(storage) {
-  if (!storage || typeof storage.getItem !== "function") return { order: [], floors: {} };
+function readStoreRaw(storage) {
+  if (!storage || typeof storage.getItem !== "function") {
+    return { raw: null, parsed: { order: [], floors: {} } };
+  }
   try {
-    const current = parseStoreJson(storage.getItem(STORAGE_KEY));
-    if (current) return current;
+    const raw = storage.getItem(STORAGE_KEY);
+    const current = parseStoreJson(raw);
+    if (current) return { raw, parsed: current };
+    if (raw) return { raw, parsed: { order: [], floors: {} } };
     const legacy = parseStoreJson(storage.getItem(LEGACY_STORAGE_KEY));
-    return legacy || { order: [], floors: {} };
+    return { raw: null, parsed: legacy || { order: [], floors: {} } };
   } catch {
-    return { order: [], floors: {} };
+    return { raw: null, parsed: { order: [], floors: {} } };
   }
 }
 
-export function loadFloor(storage, floorKey, maxCells = null) {
-  if (typeof floorKey !== "string" || !floorKey) return createEmpty();
-  const store = readStore(storage);
-  return normalize(store.floors[floorKey], maxCells);
+function getCacheEntry(storage, { checkExternal = false } = {}) {
+  let entry = storageCache.get(storage);
+  if (!entry) {
+    const { raw, parsed } = readStoreRaw(storage);
+    entry = {
+      storage,
+      parsed,
+      lastWrittenRaw: raw,
+      hasWritten: false,
+      lastWriteAt: 0,
+      lastOk: true,
+      dirty: false,
+      timer: null
+    };
+    storageCache.set(storage, entry);
+    return entry;
+  }
+  if (checkExternal && typeof storage.getItem === "function") {
+    try {
+      const currentRaw = storage.getItem(STORAGE_KEY);
+      if (currentRaw !== entry.lastWrittenRaw) {
+        if (entry.timer !== null) {
+          clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        entry.dirty = false;
+        dirtyStorageEntries.delete(entry);
+        const { raw, parsed } = readStoreRaw(storage);
+        entry.parsed = parsed;
+        entry.lastWrittenRaw = raw;
+      }
+    } catch {
+      /* 保留当前内存缓存 */
+    }
+  }
+  return entry;
 }
 
-export function saveFloor(storage, floorKey, data, maxCells = null) {
+function writeCacheEntryNow(entry) {
+  if (entry.timer !== null) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  dirtyStorageEntries.delete(entry);
+  const raw = JSON.stringify({ order: entry.parsed.order, floors: entry.parsed.floors });
+  try {
+    entry.storage.setItem(STORAGE_KEY, raw);
+    entry.lastWrittenRaw = raw;
+    entry.hasWritten = true;
+    entry.lastWriteAt = Date.now();
+    entry.lastOk = true;
+    entry.dirty = false;
+    return true;
+  } catch {
+    entry.lastOk = false;
+    entry.dirty = false;
+    return false;
+  }
+}
+
+export function flushFloorStorage(storage = null) {
+  if (storage && typeof storage === "object") {
+    const entry = storageCache.get(storage);
+    if (!entry) return true;
+    if (!entry.dirty && entry.timer === null) return entry.lastOk;
+    return writeCacheEntryNow(entry);
+  }
+  let allOk = true;
+  for (const entry of [...dirtyStorageEntries]) {
+    if (!writeCacheEntryNow(entry)) allOk = false;
+  }
+  return allOk;
+}
+
+export function loadFloor(storage, floorKey, maxCells = null) {
+  if (!storage || typeof storage.getItem !== "function" || typeof floorKey !== "string" || !floorKey) {
+    return createEmpty();
+  }
+  const entry = getCacheEntry(storage, { checkExternal: true });
+  return normalize(entry.parsed.floors[floorKey], maxCells);
+}
+
+export function saveFloor(storage, floorKey, data, maxCells = null, options = null) {
   if (!storage || typeof storage.setItem !== "function" || typeof floorKey !== "string" || !floorKey) return false;
-  const store = readStore(storage);
+  ensureLifecycleFlushListeners();
+  const entry = getCacheEntry(storage, { checkExternal: false });
   const cleaned = normalize(data, maxCells);
-  const order = store.order.filter((key) => key !== floorKey);
-  const floors = { ...store.floors };
+  const order = entry.parsed.order.filter((key) => key !== floorKey);
+  const floors = { ...entry.parsed.floors };
   if (isEmpty(cleaned)) {
     delete floors[floorKey];
   } else {
@@ -307,12 +408,26 @@ export function saveFloor(storage, floorKey, data, maxCells = null) {
       delete floors[oldest];
     }
   }
-  try {
-    storage.setItem(STORAGE_KEY, JSON.stringify({ order, floors }));
-    return true;
-  } catch {
-    return false;
+  entry.parsed = { order, floors };
+
+  const now = Date.now();
+  const immediate =
+    Boolean(options?.immediate) || !entry.hasWritten || !entry.lastOk || now - entry.lastWriteAt >= SAVE_DEBOUNCE_MS;
+  if (immediate) {
+    return writeCacheEntryNow(entry);
   }
+
+  entry.dirty = true;
+  dirtyStorageEntries.add(entry);
+  if (entry.timer === null) {
+    const delay = Math.max(10, SAVE_DEBOUNCE_MS - (now - entry.lastWriteAt));
+    entry.timer = setTimeout(() => {
+      entry.timer = null;
+      if (entry.dirty) writeCacheEntryNow(entry);
+    }, delay);
+    if (typeof entry.timer?.unref === "function") entry.timer.unref();
+  }
+  return true;
 }
 
 export function resolveBeaconPattern(itemHrid, patternsMap = DEFAULT_BEACON_PATTERNS) {
@@ -456,6 +571,12 @@ export function createAnnotationState({
     return true;
   }
 
+  function flush() {
+    const ok = flushFloorStorage(getStorage());
+    storageError = !ok;
+    return ok;
+  }
+
   return Object.freeze({
     syncFloor,
     pushSnapshot,
@@ -463,6 +584,7 @@ export function createAnnotationState({
     undo,
     redo,
     clear,
+    flush,
     getData: () => data,
     getFloorKey: () => floorKey,
     canUndo: () => undoStack.length > 0,

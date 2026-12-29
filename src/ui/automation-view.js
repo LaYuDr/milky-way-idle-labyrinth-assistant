@@ -5,6 +5,7 @@
 // - 整合 recommendation-prefill.js：不再自建全文档 MutationObserver，随统一调度器 refresh() 同步；
 //   仅在用户点击当前行原生“编辑”按钮时写入本地推荐值，绝不自动保存或提交。
 
+import { PHONE_MEDIA } from "./theme.js";
 import {
   DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS,
   DEFAULT_AUTOMATION_TARGET_SECONDS,
@@ -116,8 +117,8 @@ export function getAutomationAdjustment(current, recommendation) {
 
 function parseSkipThresholdFromRow(row) {
   if (!row) return NaN;
-  const cells = row.querySelectorAll("td");
-  const rawText = String(cells[2]?.textContent || "");
+  const cell = row.cells?.[2] ?? row.children?.[2] ?? row.querySelectorAll("td")?.[2];
+  const rawText = String(cell?.textContent || "");
   const match = rawText.match(/-?\d+/);
   return match ? Math.floor(finiteNumber(Number(match[0]), NaN)) : NaN;
 }
@@ -135,6 +136,7 @@ export function readRowRecommendationForPrefill(row) {
   const cells = row.querySelectorAll(`td.${DOM_CLASSES.AUTO_RECOMMEND_CELL}`);
   if (cells.length !== 1) return null;
   const cell = cells[0];
+  if (typeof cell.getClientRects === "function" && !cell.getClientRects().length) return null;
   const text = (cell.querySelector("strong") || cell).textContent.trim();
   const setting = cell.getAttribute(RECOMMEND_SETTING_ATTR);
   const token = cell.getAttribute(RECOMMEND_TOKEN_ATTR);
@@ -167,11 +169,19 @@ export function createAutomationView({
   const estimateByKey = new Map();
   const savedThresholds = new WeakMap();
   const boundTables = new WeakSet();
+  const boundPreviewMeta = new WeakMap();
   const spriteCache = { skill: "", monster: "" };
 
+  let cachedTableEl = null;
   let cachedPanelEl = null;
   let cachedPanelFiberKey = "";
   let cachedPanelInstance = null;
+  let cachedPanelFailEl = null;
+  let cachedPanelFailUntil = 0;
+  let lastSpriteFallbackScanAt = 0;
+  let lastCurveBtnSig = "";
+  let lastStatusSig = "";
+  let lastStatusPaintAt = 0;
 
   let estimateColumnEnabled = false;
   let recommendColumnEnabled = false;
@@ -212,29 +222,55 @@ export function createAutomationView({
       cachedPanelInstance = null;
     }
     if (!panelEl) return null;
+    const now = Date.now();
+    if (panelEl === cachedPanelFailEl && now < cachedPanelFailUntil) {
+      return null;
+    }
     let reactKey = cachedPanelFiberKey;
     if (!reactKey || !(reactKey in panelEl)) {
       reactKey = Object.keys(panelEl).find((k) => k.startsWith("__reactFiber$")) || "";
       cachedPanelFiberKey = reactKey;
     }
-    if (!reactKey) return null;
+    if (!reactKey) {
+      cachedPanelFailEl = panelEl;
+      cachedPanelFailUntil = now + 2000;
+      return null;
+    }
     cachedPanelInstance = findLabyrinthPanelInstanceFromFiber(panelEl[reactKey]);
+    if (!cachedPanelInstance) {
+      cachedPanelFailEl = panelEl;
+      cachedPanelFailUntil = now + 2000;
+      return null;
+    }
+    cachedPanelFailEl = null;
+    cachedPanelFailUntil = 0;
     return cachedPanelInstance;
   }
 
   function getAutomationTable() {
     if (!doc) return null;
+    if (cachedTableEl?.isConnected && cachedTableEl.matches?.(TABLE_SELECTOR)) return cachedTableEl;
     const direct = doc.querySelector(TABLE_SELECTOR);
-    if (direct) return direct;
+    if (direct) {
+      cachedTableEl = direct;
+      return direct;
+    }
     const panel = doc.querySelector('div[class*="LabyrinthPanel_labyrinthPanel"]');
-    if (!panel) return null;
+    if (!panel) {
+      cachedTableEl = null;
+      return null;
+    }
     for (const table of panel.querySelectorAll("table")) {
       const headers = [...table.querySelectorAll("thead th")].map((th) => String(th.textContent || "").trim());
       if (!headers.length) continue;
       const hasRoomType = headers.some((txt) => /房间类型|room\s*type/i.test(txt));
       const hasSkip = headers.some((txt) => /跳过如果高出等级|跳过等级|skip.*level|skip\s*if/i.test(txt));
-      if (hasRoomType && hasSkip) return table;
+      if (hasRoomType && hasSkip) {
+        cachedTableEl = table;
+        return table;
+      }
     }
+    cachedTableEl = null;
     return null;
   }
 
@@ -368,7 +404,7 @@ export function createAutomationView({
     if (!prefillToggleLabel) {
       const label = doc.createElement("label");
       label.className = PREFILL_TOGGLE_CLASS;
-      label.title = "点击当前行“编辑”时自动填入本地推荐值（仍需手动保存）";
+      label.title = "仅在推荐等级列可见时预填。同屏编辑沿用已保存的跳过等级。修改后需手动保存。";
       const checkbox = doc.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = prefillEnabled;
@@ -382,7 +418,7 @@ export function createAutomationView({
         label.title =
           saved === false
             ? "预填开关保存失败，本次会话仍有效。"
-            : "点击当前行“编辑”时自动填入本地推荐值（仍需手动保存）";
+            : "仅在推荐等级列可见时预填。同屏编辑沿用已保存的跳过等级。修改后需手动保存。";
       });
       prefillToggleLabel = label;
     }
@@ -397,8 +433,13 @@ export function createAutomationView({
 
   function syncCurveActionButton(status = curveEngine?.getPrecomputeStatus?.()) {
     if (!ui?.curveButton) return;
-    ui.curveButton.textContent = formatCurveActionLabel(status);
-    ui.curveButton.dataset.stage = String(status?.stage || "idle");
+    const label = formatCurveActionLabel(status);
+    const stage = String(status?.stage || "idle");
+    const sig = `${label}|${stage}`;
+    if (sig === lastCurveBtnSig) return;
+    lastCurveBtnSig = sig;
+    ui.curveButton.textContent = label;
+    ui.curveButton.dataset.stage = stage;
   }
 
   const unsubCurveStatus = curveEngine?.onStatusChange?.((nextStatus) => {
@@ -407,19 +448,45 @@ export function createAutomationView({
 
   function syncExperienceSpriteIcons(form) {
     if (!form || !doc) return;
+    if (
+      spriteCache.skill &&
+      spriteCache.monster &&
+      form.dataset.skillSpriteBase === spriteCache.skill &&
+      form.dataset.monsterSpriteBase === spriteCache.monster
+    ) {
+      return;
+    }
     const specs = [
       ["skill", /\/skills_sprite[^/#]*\.svg#/],
       ["monster", /\/combat_monsters_sprite[^/#]*\.svg#/]
     ];
-    let allUses = null;
+    let panelUses = null;
+    let docUses = null;
+    const findInList = (list, pattern) =>
+      list.find((node) => {
+        const href = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
+        return !form.contains(node) && pattern.test(href);
+      });
+
     for (const [kind, pattern] of specs) {
       let base = spriteCache[kind];
       if (!base) {
-        if (!allUses) allUses = [...doc.querySelectorAll("svg use")];
-        const nativeIcon = allUses.find((node) => {
-          const href = node.getAttribute("href") || node.getAttribute("xlink:href") || "";
-          return !form.contains(node) && pattern.test(href);
-        });
+        if (!panelUses) {
+          const panelRoot =
+            (cachedPanelEl && cachedPanelEl.isConnected ? cachedPanelEl : null) ||
+            doc.querySelector?.('div[class*="LabyrinthPanel_labyrinthPanel"]') ||
+            null;
+          panelUses = panelRoot ? [...panelRoot.querySelectorAll("svg use")] : [];
+        }
+        let nativeIcon = findInList(panelUses, pattern);
+        if (!nativeIcon) {
+          const now = Date.now();
+          if (docUses === null && now - lastSpriteFallbackScanAt >= 5000) {
+            lastSpriteFallbackScanAt = now;
+            docUses = [...doc.querySelectorAll("svg use")];
+          }
+          if (docUses) nativeIcon = findInList(docUses, pattern);
+        }
         if (!nativeIcon) continue;
         const href = nativeIcon.getAttribute("href") || nativeIcon.getAttribute("xlink:href") || "";
         base = href.slice(0, href.indexOf("#"));
@@ -798,8 +865,6 @@ export function createAutomationView({
     }
     syncExperienceSpriteIcons(ui.experienceForm);
     syncExperienceSettingsUi();
-    syncCurveActionButton();
-    syncCompanionBanner();
     return controlRoot;
   }
 
@@ -823,19 +888,23 @@ export function createAutomationView({
     return createAutomationRoomFromEntry(entry, roomLevel);
   }
 
-  function bindAutomationCellPreview(cell, key, record) {
-    if (!cell) return;
-    if (previewTooltip?.bindCellPreview) {
-      if (!key && !record) {
-        previewTooltip.unbindCellPreview?.(cell);
-        return;
-      }
-      previewTooltip.bindCellPreview(
-        cell,
-        record ? { type: "automation", estimate: record, skipped: record.status === "skipped" } : null,
-        { getRoom: () => resolveRoomForCell(key, record) }
-      );
+  function bindAutomationCellPreview(cell, key, record, tokenChanged = false) {
+    if (!cell || !previewTooltip?.bindCellPreview) return;
+    if (!key && !record) {
+      boundPreviewMeta.delete(cell);
+      previewTooltip.unbindCellPreview?.(cell);
+      return;
     }
+    const prev = boundPreviewMeta.get(cell);
+    if (!tokenChanged && prev && prev.key === key && prev.record === record) {
+      return;
+    }
+    boundPreviewMeta.set(cell, { key, record });
+    previewTooltip.bindCellPreview(
+      cell,
+      record ? { type: "automation", estimate: record, skipped: record.status === "skipped" } : null,
+      { getRoom: () => resolveRoomForCell(key, record) }
+    );
   }
 
   function bindTableFallbackContextMenu(table) {
@@ -907,7 +976,7 @@ export function createAutomationView({
         : `ready:${Math.max(1, Math.floor(finiteNumber(estimate.roomLevel, 1)))}:${Math.round(
             clamp01(estimate.clearChance) * 100
           )}:${estimate.etaText || ETA_INFINITE_TEXT}`;
-    if (cell.getAttribute(ESTIMATE_TOKEN_ATTR) === token) return;
+    if (cell.getAttribute(ESTIMATE_TOKEN_ATTR) === token) return false;
     cell.setAttribute(ESTIMATE_TOKEN_ATTR, token);
     cell.removeAttribute("title");
     cell.textContent = "";
@@ -917,7 +986,7 @@ export function createAutomationView({
       span.className = `${DOM_CLASSES.AUTO_ESTIMATE_CELL}__text`;
       span.textContent = estimate ? String(estimate.message || t("pending")) : "--";
       cell.append(span);
-      return;
+      return true;
     }
 
     const chanceNode = doc.createElement("span");
@@ -933,6 +1002,7 @@ export function createAutomationView({
     chanceNode.classList.toggle(DOM_CLASSES.AUTO_ESTIMATE_ETA_DANGER, isDanger);
     etaNode.classList.toggle(DOM_CLASSES.AUTO_ESTIMATE_ETA_DANGER, isDanger);
     cell.append(chanceNode, etaNode);
+    return true;
   }
 
   function renderRecommendCell(cell, rec) {
@@ -962,7 +1032,7 @@ export function createAutomationView({
               Math.floor(finiteNumber(rec.roomLevel, 1))
             )}:${Math.round(clamp01(finiteNumber(rec.clearChance, 0)) * 1000) / 10}`;
 
-    if (cell.getAttribute(RECOMMEND_TOKEN_ATTR) === token) return;
+    if (cell.getAttribute(RECOMMEND_TOKEN_ATTR) === token) return false;
     cell.setAttribute(RECOMMEND_TOKEN_ATTR, token);
     cell.removeAttribute("title");
     cell.textContent = "";
@@ -973,7 +1043,7 @@ export function createAutomationView({
 
     if (!rec) {
       cell.textContent = "--";
-      return;
+      return true;
     }
 
     if (isExp) {
@@ -1000,7 +1070,7 @@ export function createAutomationView({
           a.scanMode === "quick" ? "快速扫描" : "完整扫描"
         } · 已检查 Lv.${a.minLevel}–${a.maxLevel}${stopNote}`;
       }
-      return;
+      return true;
     }
 
     if (rec.status !== "ready") {
@@ -1008,11 +1078,12 @@ export function createAutomationView({
       const isNotMet = rec.status === "error" && NOT_MET_MESSAGES.has(rawMessage);
       cell.textContent = isNotMet ? "未达标" : rawMessage;
       if (isNotMet) cell.title = "扫描范围内未达到目标";
-      return;
+      return true;
     }
     cell.textContent = prefill
       ? prefill.text
       : formatAutomationSignedDelta(Math.floor(finiteNumber(rec.levelDelta, 0)) + 1);
+    return true;
   }
 
   function renderMaxFloorCell(cell, estimate) {
@@ -1035,6 +1106,104 @@ export function createAutomationView({
     } else if (node.getAttribute(name) !== value) {
       node.setAttribute(name, value);
     }
+  }
+
+  function renderSingleRow(row, i, entry, prevEntry, state, panel) {
+    if (!row) return;
+    const key = entry?.key || "";
+
+    setAttr(row, GROUP_START_ATTR, entry?.isCombat && i > 0 && prevEntry?.isCombat === false ? "true" : null);
+    const firstInGroup = entry && (i === 0 || Boolean(entry.isCombat) !== Boolean(prevEntry?.isCombat));
+    setAttr(row.children[0], ROOM_GROUP_ATTR, firstInGroup ? (entry.isCombat ? "战斗" : "生活") : null);
+
+    if (estimateColumnEnabled) {
+      const estimate = key ? estimateByKey.get(key) || null : null;
+      let estCell = row.querySelector(`td.${DOM_CLASSES.AUTO_ESTIMATE_CELL}`);
+      let floorCell = row.querySelector(`td.${DOM_CLASSES.AUTO_MAX_FLOOR_CELL}`);
+      if (!floorCell) {
+        floorCell = doc.createElement("td");
+        floorCell.className = DOM_CLASSES.AUTO_MAX_FLOOR_CELL;
+        if (estCell) row.insertBefore(floorCell, estCell);
+        else row.append(floorCell);
+      }
+      if (!estCell) {
+        estCell = doc.createElement("td");
+        estCell.className = DOM_CLASSES.AUTO_ESTIMATE_CELL;
+        row.append(estCell);
+      }
+      renderMaxFloorCell(floorCell, estimate);
+      setAttr(estCell, ROOM_KEY_ATTR, key);
+      const tokenChanged = renderEstimateCell(estCell, estimate);
+      bindAutomationCellPreview(estCell, key, estimate, tokenChanged);
+    }
+
+    let currentThreshold = NaN;
+    const editingInput = row.children[2]?.querySelector("input");
+    if (!editingInput) {
+      currentThreshold = parseSkipThresholdFromRow(row);
+    } else {
+      const rawVal =
+        panel?.getSkipThresholdForRoomType?.(key) ?? state?.characterSetting?.[`labyrinthSkip${toPascalCase(key)}`];
+      if (rawVal !== null && rawVal !== undefined && String(rawVal).trim() !== "" && Number.isFinite(Number(rawVal))) {
+        currentThreshold = Number(rawVal);
+      } else if (savedThresholds.get(row)?.key === key) {
+        currentThreshold = savedThresholds.get(row).value;
+      }
+    }
+    if (Number.isSafeInteger(currentThreshold)) {
+      savedThresholds.set(row, { key, value: currentThreshold });
+    }
+
+    if (recommendColumnEnabled) {
+      const rec = key ? resultsStore?.getRecommendationResult?.(key) || null : null;
+      let recCell = row.querySelector(`td.${DOM_CLASSES.AUTO_RECOMMEND_CELL}`);
+      if (!recCell) {
+        recCell = doc.createElement("td");
+        recCell.className = DOM_CLASSES.AUTO_RECOMMEND_CELL;
+        row.append(recCell);
+      }
+      setAttr(recCell, ROOM_KEY_ATTR, key);
+      const tokenChanged = renderRecommendCell(recCell, rec);
+      bindAutomationCellPreview(recCell, key, rec, tokenChanged);
+
+      const adjustment = !running ? getAutomationAdjustment(currentThreshold, rec) : null;
+      setAttr(row, ADJUST_ATTR, adjustment?.direction || null);
+      const hintLabel = adjustment
+        ? `当前 ${currentThreshold} → 推荐 ${adjustment.target}（${adjustment.direction === "up" ? "+" : "-"}${Math.abs(
+            adjustment.difference
+          )}）`
+        : null;
+      setAttr(recCell, "data-mwi-labyrinth-adjust-hint", hintLabel);
+      setAttr(recCell, "aria-label", hintLabel);
+    } else {
+      setAttr(row, ADJUST_ATTR, null);
+    }
+  }
+
+  function renderTableRowByKey(table, entries, roomKey) {
+    if (!table || !entries.length) return;
+    const idx = entries.findIndex((e) => e.key === roomKey);
+    if (idx < 0) return;
+    const hasExpectedHeader = estimateColumnEnabled
+      ? Boolean(table.querySelector(`thead th.${DOM_CLASSES.AUTO_ESTIMATE_HEADER}`))
+      : recommendColumnEnabled
+        ? Boolean(table.querySelector(`thead th.${DOM_CLASSES.AUTO_RECOMMEND_HEADER}`))
+        : true;
+    if (!hasExpectedHeader) {
+      renderTable(table, entries);
+      return;
+    }
+    const rows = table.querySelectorAll("tbody tr");
+    const row = rows[idx];
+    if (!row) return;
+    renderSingleRow(
+      row,
+      idx,
+      entries[idx],
+      idx > 0 ? entries[idx - 1] : null,
+      stateReader?.getGameState?.() || null,
+      getLabyrinthPanelInstance()
+    );
   }
 
   function renderTable(table, entries) {
@@ -1069,81 +1238,7 @@ export function createAutomationView({
     const rows = [...table.querySelectorAll("tbody tr")];
 
     for (let i = 0; i < rows.length; i += 1) {
-      const row = rows[i];
-      const entry = entries[i] || null;
-      const key = entry?.key || "";
-
-      setAttr(row, GROUP_START_ATTR, entry?.isCombat && i > 0 && entries[i - 1]?.isCombat === false ? "true" : null);
-      const firstInGroup = entry && (i === 0 || Boolean(entry.isCombat) !== Boolean(entries[i - 1]?.isCombat));
-      setAttr(row.children[0], ROOM_GROUP_ATTR, firstInGroup ? (entry.isCombat ? "战斗" : "生活") : null);
-
-      if (estimateColumnEnabled) {
-        const estimate = key ? estimateByKey.get(key) || null : null;
-        let estCell = row.querySelector(`td.${DOM_CLASSES.AUTO_ESTIMATE_CELL}`);
-        let floorCell = row.querySelector(`td.${DOM_CLASSES.AUTO_MAX_FLOOR_CELL}`);
-        if (!floorCell) {
-          floorCell = doc.createElement("td");
-          floorCell.className = DOM_CLASSES.AUTO_MAX_FLOOR_CELL;
-          if (estCell) row.insertBefore(floorCell, estCell);
-          else row.append(floorCell);
-        }
-        if (!estCell) {
-          estCell = doc.createElement("td");
-          estCell.className = DOM_CLASSES.AUTO_ESTIMATE_CELL;
-          row.append(estCell);
-        }
-        renderMaxFloorCell(floorCell, estimate);
-        setAttr(estCell, ROOM_KEY_ATTR, key);
-        renderEstimateCell(estCell, estimate);
-        bindAutomationCellPreview(estCell, key, estimate);
-      }
-
-      let currentThreshold = NaN;
-      const editingInput = row.children[2]?.querySelector("input");
-      if (!editingInput) {
-        currentThreshold = parseSkipThresholdFromRow(row);
-      } else {
-        const rawVal =
-          panel?.getSkipThresholdForRoomType?.(key) ?? state?.characterSetting?.[`labyrinthSkip${toPascalCase(key)}`];
-        if (
-          rawVal !== null &&
-          rawVal !== undefined &&
-          String(rawVal).trim() !== "" &&
-          Number.isFinite(Number(rawVal))
-        ) {
-          currentThreshold = Number(rawVal);
-        } else if (savedThresholds.get(row)?.key === key) {
-          currentThreshold = savedThresholds.get(row).value;
-        }
-      }
-      if (Number.isSafeInteger(currentThreshold)) {
-        savedThresholds.set(row, { key, value: currentThreshold });
-      }
-
-      if (recommendColumnEnabled) {
-        const rec = key ? resultsStore?.getRecommendationResult?.(key) || null : null;
-        let recCell = row.querySelector(`td.${DOM_CLASSES.AUTO_RECOMMEND_CELL}`);
-        if (!recCell) {
-          recCell = doc.createElement("td");
-          recCell.className = DOM_CLASSES.AUTO_RECOMMEND_CELL;
-          row.append(recCell);
-        }
-        setAttr(recCell, ROOM_KEY_ATTR, key);
-        renderRecommendCell(recCell, rec);
-        bindAutomationCellPreview(recCell, key, rec);
-
-        const adjustment = !running ? getAutomationAdjustment(currentThreshold, rec) : null;
-        setAttr(row, ADJUST_ATTR, adjustment?.direction || null);
-        const hintLabel = adjustment
-          ? `当前 ${currentThreshold} → 推荐 ${adjustment.target}（${adjustment.direction === "up" ? "+" : "-"}${Math.abs(
-              adjustment.difference
-            )}）`
-          : null;
-        setAttr(recCell, "data-mwi-labyrinth-adjust-hint", hintLabel);
-        setAttr(recCell, "aria-label", hintLabel);
-      } else {
-        setAttr(row, ADJUST_ATTR, null);
-      }
+      renderSingleRow(rows[i], i, entries[i] || null, i > 0 ? entries[i - 1] : null, state, panel);
     }
   }
 
@@ -1151,6 +1246,10 @@ export function createAutomationView({
 
   function setStatus(status = {}) {
     if (destroyed) return;
+    const prevRunning = running;
+    const prevMode = runningMode;
+    const prevBasis = recommendBasis;
+
     if (Object.prototype.hasOwnProperty.call(status, "running")) {
       running = Boolean(status.running);
     }
@@ -1172,34 +1271,57 @@ export function createAutomationView({
     }
 
     if (!ui) return;
+
+    const statusSig = `${running ? 1 : 0}|${runningMode}|${recommendBasis}|${shownMessage}|${
+      recommendColumnEnabled ? 1 : 0
+    }`;
+    const isProgressOnly =
+      running && prevRunning && runningMode === prevMode && recommendBasis === prevBasis && !status.force;
+    const now = win?.performance?.now?.() ?? Date.now();
+    if (statusSig === lastStatusSig) {
+      syncCurveActionButton();
+      syncCompanionBanner();
+      return;
+    }
+    if (isProgressOnly && now - lastStatusPaintAt < 80) {
+      return;
+    }
+    lastStatusSig = statusSig;
+    lastStatusPaintAt = now;
+
     const isEstimateRunning = running && runningMode === "estimate";
     const isRecommendRunning = running && runningMode === "recommend";
 
-    ui.calcButton.disabled = running;
-    ui.calcButton.textContent = isEstimateRunning ? t("calculating") : t("calcChance");
-    ui.stopButton.hidden = !running;
-    if (!running) ui.stopButton.disabled = false;
+    if (ui.calcButton.disabled !== running) ui.calcButton.disabled = running;
+    const calcText = isEstimateRunning ? t("calculating") : t("calcChance");
+    if (ui.calcButton.textContent !== calcText) ui.calcButton.textContent = calcText;
+    if (ui.stopButton.hidden !== !running) ui.stopButton.hidden = !running;
+    if (!running && ui.stopButton.disabled) ui.stopButton.disabled = false;
 
-    ui.rateInput.disabled = running;
-    ui.secInput.disabled = running;
-    for (const input of ui.experienceInputs) input.disabled = running;
-    ui.scanCheckbox.disabled = running;
+    if (ui.rateInput.disabled !== running) ui.rateInput.disabled = running;
+    if (ui.secInput.disabled !== running) ui.secInput.disabled = running;
+    for (const input of ui.experienceInputs) {
+      if (input.disabled !== running) input.disabled = running;
+    }
+    if (ui.scanCheckbox.disabled !== running) ui.scanCheckbox.disabled = running;
 
-    ui.rateButton.disabled = running;
-    ui.rateButton.textContent =
-      isRecommendRunning && recommendBasis === "winRate" ? t("calculating") : t("recommendDelta");
+    if (ui.rateButton.disabled !== running) ui.rateButton.disabled = running;
+    const rateBtnText = isRecommendRunning && recommendBasis === "winRate" ? t("calculating") : t("recommendDelta");
+    if (ui.rateButton.textContent !== rateBtnText) ui.rateButton.textContent = rateBtnText;
 
-    ui.secButton.disabled = running;
-    ui.secButton.textContent =
-      isRecommendRunning && recommendBasis === "seconds" ? t("calculating") : t("recommendBySeconds");
+    if (ui.secButton.disabled !== running) ui.secButton.disabled = running;
+    const secBtnText = isRecommendRunning && recommendBasis === "seconds" ? t("calculating") : t("recommendBySeconds");
+    if (ui.secButton.textContent !== secBtnText) ui.secButton.textContent = secBtnText;
 
-    ui.expButton.disabled = running;
-    ui.expButton.textContent = isRecommendRunning && recommendBasis === "experience" ? t("calculating") : "按经验推荐";
+    if (ui.expButton.disabled !== running) ui.expButton.disabled = running;
+    const expBtnText = isRecommendRunning && recommendBasis === "experience" ? t("calculating") : "按经验推荐";
+    if (ui.expButton.textContent !== expBtnText) ui.expButton.textContent = expBtnText;
 
     if (ui.statusNode.textContent !== shownMessage) {
       ui.statusNode.textContent = shownMessage;
     }
-    ui.statusNode.hidden = !running && ["", t("pending"), t("calcDone")].includes(shownMessage);
+    const statusHidden = !running && ["", t("pending"), t("calcDone")].includes(shownMessage);
+    if (ui.statusNode.hidden !== statusHidden) ui.statusNode.hidden = statusHidden;
 
     syncCurveActionButton();
     syncCompanionBanner();
@@ -1243,7 +1365,7 @@ export function createAutomationView({
         if (destroyed) return;
         estimateByKey.set(entry.key, record);
         const liveTable = getAutomationTable();
-        if (liveTable) renderTable(liveTable, entries);
+        if (liveTable) renderTableRowByKey(liveTable, entries, entry.key);
       },
       onStatus: (next) => setStatus(next)
     });
@@ -1286,7 +1408,7 @@ export function createAutomationView({
         if (destroyed) return;
         resultsStore?.setRecommendationResult?.(entry.key, record);
         const liveTable = getAutomationTable();
-        if (liveTable) renderTable(liveTable, entries);
+        if (liveTable) renderTableRowByKey(liveTable, entries, entry.key);
       },
       onStatus: (next) => setStatus(next)
     });
@@ -1297,6 +1419,64 @@ export function createAutomationView({
   }
 
   // ---------- 统一刷新入口（由单一 domScheduler 驱动） ----------
+
+  const phoneQuery = typeof win?.matchMedia === "function" ? win.matchMedia(PHONE_MEDIA) : null;
+  const mountedMobileFolds = new Set();
+
+  function ensureMobileFold(key, label, target, insertBefore = false) {
+    if (!target || !doc) return null;
+    const selector = `button.mwi-lab-mobile-fold[data-mwi-lab-fold="${key}"]`;
+    const host = insertBefore ? target.parentElement : target;
+    if (!host) return null;
+    let button = host.querySelector?.(selector) || null;
+    if (!button) {
+      button = doc.createElement("button");
+      button.type = "button";
+      button.className = "mwi-lab-mobile-fold";
+      button.dataset.mwiLabFold = key;
+      button.textContent = label;
+      const storageKey = `mwi-labyrinth:mobile-fold:${key}`;
+      let expanded = false;
+      try {
+        expanded = win?.localStorage?.getItem?.(storageKey) === "true";
+      } catch {
+        /* 忽略存储受限 */
+      }
+      button.setAttribute("aria-expanded", String(expanded));
+      listen(button, "click", () => {
+        const next = button.getAttribute("aria-expanded") !== "true";
+        button.setAttribute("aria-expanded", String(next));
+        try {
+          win?.localStorage?.setItem?.(storageKey, String(next));
+        } catch {
+          /* 忽略 */
+        }
+      });
+      if (insertBefore) target.before(button);
+      else target.append(button);
+      mountedMobileFolds.add(button);
+    }
+    return button;
+  }
+
+  function syncMobileFolds(table) {
+    if (!phoneQuery?.matches) return;
+    const autoTab = table?.closest?.('div[class*="LabyrinthPanel_automationTab"]');
+    if (autoTab) ensureMobileFold("rooms", "跳过等级", autoTab, true);
+    const goalsHeading = doc?.querySelector?.(
+      "#mwi-labyrinth-calc-experience-goals .mwi-labyrinth-calc-experience-heading"
+    );
+    if (goalsHeading) ensureMobileFold("goals", "经验目标", goalsHeading, false);
+  }
+
+  if (phoneQuery && typeof phoneQuery.addEventListener === "function") {
+    listen(phoneQuery, "change", () => {
+      if (!destroyed && phoneQuery.matches) {
+        const table = getAutomationTable();
+        if (table) syncMobileFolds(table);
+      }
+    });
+  }
 
   function refresh() {
     if (destroyed || !doc) return false;
@@ -1339,6 +1519,7 @@ export function createAutomationView({
 
     ensurePrefillToggle(table);
     ensureControl(section, table);
+    syncMobileFolds(table);
     setStatus({ running, mode: runningMode, basis: recommendBasis, message: statusMessage });
     renderTable(table, entries);
     return true;
@@ -1369,10 +1550,16 @@ export function createAutomationView({
     controlRoot = null;
     prefillToggleLabel?.remove();
     prefillToggleLabel = null;
+    for (const btn of mountedMobileFolds) btn.remove();
+    mountedMobileFolds.clear();
     ui = null;
     estimateByKey.clear();
     cachedPanelEl = null;
     cachedPanelInstance = null;
+    cachedPanelFailEl = null;
+    cachedPanelFailUntil = 0;
+    lastCurveBtnSig = "";
+    lastStatusSig = "";
   }
 
   return Object.freeze({

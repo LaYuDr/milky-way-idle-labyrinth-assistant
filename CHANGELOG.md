@@ -1,5 +1,23 @@
 # 变更记录
 
+## 0.13.2
+
+- 新增「同屏」显示模式与移动端自适应布局：
+  - 迷宫地图面板顶部新增「同屏」按钮，在地图页同步呈现当前房间战斗/生活画面与自动化跳过等级表（宽屏排布两侧、窄屏与手机自动上下排布），完整保留自动路线、地图标记与探照灯功能；
+  - 宽屏同屏采用读写分离测量、CSS 变量脏检与按需动态挂载 `@scope` 样式表，避免影响非迷宫页面；手机端新增跳过等级表与经验目标折叠按钮，格子胜率徽章支持容器查询自适应缩窄；
+  - 自动化设置页支持宽屏多列容器查询排版，推荐等级预填在推荐列不可见（同屏精简态）时自动沿用游戏已保存跳过等级。
+- 新增「迷宫经验统计」功能（`src/features/experience-stats.js`）：
+  - 实时按「本次迷宫 / 历史每趟 / 逐层」统计全生活技能与 7 项战斗技能已得经验、每小时经验（暂停不计时）、本房预计经验与预计时薪，支持一键悬浮投屏至迷宫地图正上方与可拖拽浮窗查看；
+  - 支持本地同步检查点 + IndexedDB 历史归档、高水位去重、2.5s 尾包归属修正以及与游戏原生战利品经验日志自动对账。
+- 全面治理运行期卡顿、高 CPU 占用与内存/磁盘开销，并补齐多处计算与追踪边界修复：
+  - 修复 `dom-scheduler` 活跃态放行全页任意 `childList` 变更、未排除 `LabyrinthPanel_roomTab` 房间高频动画子树、隐藏页未真断连 Observer/定时器及 `pauseWhile` 频繁撕毁重连的问题；新增窗口聚焦 100ms 速醒并将挑战档案并入统一心跳共享状态快照；`ws-bus` 改为前 96 字符快速提取消息类型、非迷宫战斗动态门控跳过 `battle_updated`，出站零解析快筛跳过非迷宫 `new_character_action` 并配合轻量 `peekGameState()`，消除普通游戏过程重复 `JSON.parse` 与 Fiber 遍历；
+  - 彻底修复战斗中局 4000 场 WASM 续算 `.then()` 0ms 自激死循环，续算键改按包到达时间推进避免网络卡顿空跑，补齐 `capturedAtMs` 排队时效校验、最小冷却节流与 warmup 降频；生活房进度包改用 `queueMicrotask` 让路游戏原生处理；
+  - 后台曲线预计算默认改为仅按当前楼层怪物与附近等级窗口懒建、实局战斗自动暂停并降低后台占空比；`curve-store` 只读命中不再覆写 38KB 曲线数据并新增离线清空与待写队列上限淘汰防内存泄漏；`curve-engine` 补齐 `curveCovers()` / 种子隔离 / Stage-2 循环精算与悬停场次对齐；`combat-worker-pool` 新增按标签 `cancelByTag` 取消、滑窗分片派发、单 Blob URL 复用与队列清空自动释放空闲 Worker，同角色切层保留热线程；
+  - 整层与增量计算直接跳过已通关房间，异步回填前二次校验房间仍匹配；重写 `computeCalculationSignature` 移出高频噪声、补全符石槽位字典键并加 5s 短路过期兜底；热路径缓存 `roomGrid`/`actionName`/`automationTable` 引用，`findRoomGridCells` 按 `data-room-x`/`data-room-y` 坐标排布防乱序，`restoreSavedRoomResults` 零 `rows.flat()`；
+  - 界面与交互全面消回流：`theme` 样式注入改为 `WeakMap` O(1) 跳过并移除卡片与浮窗的 `backdrop-filter` 与 `box-shadow` 过渡；`token-view` 增加状态脏检、卡片节点缓存与单层事件委托；`tooltip` 增加 280ms 悬停防抖、升级计算失败 3s 冷却防死循环重试、同步更新 `liveCombatBaseline`、拆分渲染与光标移动并修复旧楼层 DOM 内存泄漏；`planner-panel` / `beacon-view` / `annotation-view` / `deep-planner-view` 消除重复更新、按格差量更新路线标记、解除收益规划与批量算房乒乓互锁、修复 `steiner` 高斗篷缓冲抖动与 `evalSig` 补入 `avgFailSeconds`；`automation-view` / `distribution-view` / `history-view` / `floating-window` 全面差量更新、时间片让步与按需绑定拖拽监听；
+  - 修复 `normalizeChance` 误除 `(1, 100]` 比率、生活房预计通关耗时补回 1s 入场时间与毫秒取整提速阈值、路线规划器利用 `durationSuccessComomentSeconds` 精确拆分战斗房胜负耗时、战斗追踪补齐血量空值拒绝 / `isPerDamageDealt` 实伤缩放 / 异场包顺序校验 / 超时终态清零残留概率与 `lastWsBattleId` 前置检查；
+  - 挑战档案升级至只追加 `floor_chunks` 独立分块存储（100% 兼容历史旧档且只增不删），根治每次写入全层重校验重写的 O(M²) 退化；`room-log` 缓存历史序列化片段并拆分进行中/历史版本号，消除每动作全量写盘与日志窗全量重建。
+
 ## 0.13.1
 
 - 大幅优化右键房间跳转规划助手的打开速度与握手稳定性：

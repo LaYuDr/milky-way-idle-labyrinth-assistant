@@ -150,7 +150,8 @@ export function createFingerprintTracker({ getCachedInitClientDataRaw = null, st
       skillId,
       actionTypeHrid,
       snapshot.maxEnhancementByItem,
-      fallbackMetrics
+      fallbackMetrics,
+      { snapshot }
     );
     const crateMetrics = getSkillingBuffMetrics(skillId, crateBuffs);
     const combinedMetrics = createEmptySkillingMetrics();
@@ -185,7 +186,8 @@ export function createFingerprintTracker({ getCachedInitClientDataRaw = null, st
       crateMetrics,
       false,
       snapshot.labyrinthExperienceBonus,
-      epiphany
+      epiphany,
+      globalMetrics
     );
     const experienceBonus = finiteNumber(experienceBonusDetail?.totalBonus, 0);
     const experienceMultiplier = Math.max(0, finiteNumber(experienceBonusDetail?.multiplier, 1));
@@ -267,10 +269,23 @@ export function createFingerprintTracker({ getCachedInitClientDataRaw = null, st
     if (!playerData?.playerDto) return null;
 
     const mazeCrateItemHrids = snapshot.combatCrate.combatCrateItemHrids.slice();
-    const normalized = normalizeCombatProfilePayload(playerData.playerDto, mazeCrateItemHrids);
     const gameDataHash = options.gameDataHash || getSyncGameDataHash(initClientData);
     const engineSignature = `${COMBAT_MODEL_SIGNATURE}|${MWISIM_ENGINE_TAG}`;
-    const playerProfileHash = hash128(JSON.stringify([engineSignature, gameDataHash, normalized]));
+    const loadoutInfo = playerData.loadoutInfo;
+    const hashCache = options.combatHashCache instanceof Map ? options.combatHashCache : null;
+    const hashCacheKey = hashCache
+      ? loadoutInfo?.source === "current"
+        ? "__current__"
+        : loadoutInfo?.loadoutId > 0
+          ? loadoutInfo.loadoutId
+          : loadoutInfo?.loadout || null
+      : null;
+    let playerProfileHash = hashCacheKey !== null ? hashCache.get(hashCacheKey) : undefined;
+    if (!playerProfileHash) {
+      const normalized = normalizeCombatProfilePayload(playerData.playerDto, mazeCrateItemHrids);
+      playerProfileHash = hash128(JSON.stringify([engineSignature, gameDataHash, normalized]));
+      if (hashCacheKey !== null) hashCache.set(hashCacheKey, playerProfileHash);
+    }
     const characterId = String(options.identity ?? snapshot.identity ?? "");
     const curveKey = characterId ? `${characterId}:${monsterHrid}:${playerProfileHash}` : "";
 
@@ -312,10 +327,11 @@ export function createFingerprintTracker({ getCachedInitClientDataRaw = null, st
       };
     }
 
-    // 一次提取全局快照并跨全部 20 个房间类型复用
+    // 一次提取全局快照并跨全部 20 个房间类型复用（同 loadoutId 复用装备/能力/符石解析与战斗指纹）
     const snapshot = createCharacterSnapshot(state, initClientData, { storage, ...options, identity });
     const gameDataHash = getSyncGameDataHash(initClientData);
-    const sharedOpts = { ...options, identity, snapshot, gameDataHash };
+    const combatHashCache = new Map();
+    const sharedOpts = { ...options, identity, snapshot, gameDataHash, combatHashCache };
 
     const skillProfiles = new Map();
     const combatProfiles = new Map();

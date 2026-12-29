@@ -345,19 +345,22 @@ test("dom-scheduler：非迷宫态自动降频、pauseWhile 防自激、隐藏�
   }
   assert.equal(domCalls, 1);
 
-  // Hidden tab hibernation: ticks and mutations do nothing while doc.hidden = true
+  // Hidden tab hibernation: disconnects observer and stops tick timer completely while doc.hidden = true
   doc.hidden = true;
   doc.emit("visibilitychange");
   assert.deepEqual(visEvents, [false]);
-  [...intervals.values()][0].fn();
-  assert.equal(tickCalls, 0);
+  assert.equal(intervals.size, 0, "tick timer must be cleared while hidden");
+  assert.equal(obs.active, false, "MutationObserver must be disconnected while hidden");
   obs.trigger([{ type: "childList", target: gridEl, addedNodes: [makeEl("cell")], removedNodes: [] }]);
   assert.equal(frames.size, 0);
+  assert.equal(tickCalls, 0);
 
-  // Returning to visible notifies listeners and schedules immediate catch-up flush
+  // Returning to visible notifies listeners, reconnects observer/timer, and schedules immediate catch-up flush
   doc.hidden = false;
   doc.emit("visibilitychange");
   assert.deepEqual(visEvents, [false, true]);
+  assert.equal(obs.active, true, "MutationObserver must reconnect when visible");
+  assert.equal(intervals.size, 1, "tick timer must resume when visible");
   assert.equal(frames.size, 1);
   [...intervals.values()][0].fn();
   assert.equal(tickCalls, 1);

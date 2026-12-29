@@ -6,6 +6,7 @@
 //   position() 严格分离 DOM 读与写，拖拽阶段复用缓存尺寸 + rAF 节流彻底消除强制同步回流。
 
 import { DOM_IDS, STORAGE_KEYS } from "../core/config.js";
+import { OVERVIEW_HITS_CSS } from "./theme.js";
 import {
   LOADOUT_ASSISTANT_TOOL,
   PLANNER_PRIMARY_ORIGIN,
@@ -103,123 +104,243 @@ function createCompanionPopover({ doc, win, storage, onExternalOpen = null }) {
   button.innerHTML =
     '<svg class="mwi-lab-companion-trigger-svg" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6.5 3.5H3.5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>';
 
-  const popover = doc.createElement("div");
-  popover.id = COMPANION_POPOVER_ID;
-  popover.className = "mwi-lab-companion-popover";
-  popover.setAttribute("role", "dialog");
-  popover.setAttribute("aria-label", "配套工具");
-  popover.hidden = true;
-
-  const head = doc.createElement("div");
-  head.className = "mwi-lab-companion-popover-head";
-  const title = doc.createElement("span");
-  title.className = "mwi-lab-companion-title";
-  title.textContent = "配套工具";
-  const closeBtn = doc.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "mwi-lab-companion-close";
-  closeBtn.setAttribute("aria-label", "关闭");
-  closeBtn.textContent = "×";
-  head.append(title, closeBtn);
-
-  const body = doc.createElement("div");
-  body.className = "mwi-lab-companion-popover-body";
-
-  const item = doc.createElement("div");
-  const name = doc.createElement("div");
-  name.className = "mwi-lab-companion-name";
-  name.textContent = "规划助手（网页版）";
-  const desc = doc.createElement("p");
-  desc.className = "mwi-lab-companion-desc";
-  desc.textContent = "自动计算迷宫 10 怪配装与预算优化，配好后回到「自动化」页验证跳过等级。";
-
-  const row = doc.createElement("div");
-  row.className = "mwi-lab-companion-row";
-  const openLink = doc.createElement("a");
-  openLink.className = "mwi-lab-companion-open";
-  openLink.textContent = "打开规划助手 ↗";
-  openLink.target = "_blank";
-  openLink.rel = "noopener noreferrer external";
-  const configToggle = doc.createElement("button");
-  configToggle.type = "button";
-  configToggle.className = "mwi-lab-companion-config-toggle";
-  configToggle.textContent = "设置地址";
-  row.append(openLink, configToggle);
-
-  const configBox = doc.createElement("div");
-  configBox.className = "mwi-lab-companion-config";
-  configBox.hidden = true;
-  const urlInput = doc.createElement("input");
-  urlInput.type = "url";
-  urlInput.className = "mwi-lab-companion-url";
-  urlInput.placeholder = `${PLANNER_PRIMARY_ORIGIN}/#labyrinth`;
-  urlInput.setAttribute("aria-label", "自定义规划助手网址");
-
-  const configActions = doc.createElement("div");
-  configActions.className = "mwi-lab-companion-config-actions";
-  const saveBtn = doc.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "mwi-lab-companion-action";
-  saveBtn.textContent = "保存";
-  const resetBtn = doc.createElement("button");
-  resetBtn.type = "button";
-  resetBtn.className = "mwi-lab-companion-action";
-  resetBtn.textContent = "恢复默认";
-  configActions.append(saveBtn, resetBtn);
-
-  const errorNode = doc.createElement("p");
-  errorNode.className = "mwi-lab-companion-config-error";
-  errorNode.setAttribute("role", "alert");
-  errorNode.hidden = true;
-
-  configBox.append(urlInput, configActions, errorNode);
-  item.append(name, desc, row, configBox);
-
-  const foot = doc.createElement("div");
-  foot.className = "mwi-lab-companion-foot";
-  const subLink = doc.createElement("a");
-  subLink.className = "mwi-lab-companion-sublink";
-  subLink.target = "_blank";
-  subLink.rel = "noopener noreferrer external";
-  let probeState = "pending";
-  let probePending = false;
+  let popoverHost = null;
+  let internal = null;
   let open = false;
   let disposed = false;
 
-  function applySubLink() {
-    const link = resolveLoadoutToolLink(LOADOUT_ASSISTANT_TOOL, { probeState });
-    if (!link.href) return;
-    subLink.href = link.href;
-    subLink.textContent = link.text;
-    setElementTooltip(subLink, link.title);
-    subLink.dataset.source = link.source;
-  }
-  applySubLink();
-  foot.append("建议搭配：", subLink, "（导入子方案/虚拟配装，高亮指引手动切装）");
-  body.append(item, foot);
-  popover.append(head, body);
+  function ensureInternalPopover() {
+    if (internal || disposed) return internal;
 
-  function clearError() {
-    errorNode.textContent = "";
+    const popover = doc.createElement("div");
+    popover.id = COMPANION_POPOVER_ID;
+    popover.className = "mwi-lab-companion-popover";
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", "配套工具");
+    popover.hidden = true;
+
+    const head = doc.createElement("div");
+    head.className = "mwi-lab-companion-popover-head";
+    const title = doc.createElement("span");
+    title.className = "mwi-lab-companion-title";
+    title.textContent = "配套工具";
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "mwi-lab-companion-close";
+    closeBtn.setAttribute("aria-label", "关闭");
+    closeBtn.textContent = "×";
+    head.append(title, closeBtn);
+
+    const body = doc.createElement("div");
+    body.className = "mwi-lab-companion-popover-body";
+
+    const item = doc.createElement("div");
+    const name = doc.createElement("div");
+    name.className = "mwi-lab-companion-name";
+    name.textContent = "规划助手（网页版）";
+    const desc = doc.createElement("p");
+    desc.className = "mwi-lab-companion-desc";
+    desc.textContent = "自动计算迷宫 10 怪配装与预算优化，配好后回到「自动化」页验证跳过等级。";
+
+    const row = doc.createElement("div");
+    row.className = "mwi-lab-companion-row";
+    const openLink = doc.createElement("a");
+    openLink.className = "mwi-lab-companion-open";
+    openLink.textContent = "打开规划助手 ↗";
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer external";
+    const configToggle = doc.createElement("button");
+    configToggle.type = "button";
+    configToggle.className = "mwi-lab-companion-config-toggle";
+    configToggle.textContent = "设置地址";
+    row.append(openLink, configToggle);
+
+    const configBox = doc.createElement("div");
+    configBox.className = "mwi-lab-companion-config";
+    configBox.hidden = true;
+    const urlInput = doc.createElement("input");
+    urlInput.type = "url";
+    urlInput.className = "mwi-lab-companion-url";
+    urlInput.placeholder = `${PLANNER_PRIMARY_ORIGIN}/#labyrinth`;
+    urlInput.setAttribute("aria-label", "自定义规划助手网址");
+
+    const configActions = doc.createElement("div");
+    configActions.className = "mwi-lab-companion-config-actions";
+    const saveBtn = doc.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "mwi-lab-companion-action";
+    saveBtn.textContent = "保存";
+    const resetBtn = doc.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "mwi-lab-companion-action";
+    resetBtn.textContent = "恢复默认";
+    configActions.append(saveBtn, resetBtn);
+
+    const errorNode = doc.createElement("p");
+    errorNode.className = "mwi-lab-companion-config-error";
+    errorNode.setAttribute("role", "alert");
     errorNode.hidden = true;
-    urlInput.removeAttribute("aria-invalid");
-  }
 
-  function sync() {
-    if (disposed) return;
-    const prefs = loadCompanionPrefs(storage);
-    openLink.href = resolveCompanionUrl({ storage });
-    resetBtn.hidden = !prefs.customUrl;
-    if (doc.activeElement !== urlInput) urlInput.value = prefs.customUrl || "";
+    configBox.append(urlInput, configActions, errorNode);
+    item.append(name, desc, row, configBox);
+
+    const foot = doc.createElement("div");
+    foot.className = "mwi-lab-companion-foot";
+    const subLink = doc.createElement("a");
+    subLink.className = "mwi-lab-companion-sublink";
+    subLink.target = "_blank";
+    subLink.rel = "noopener noreferrer external";
+    let probeState = "pending";
+    let probePending = false;
+
+    function applySubLink() {
+      const link = resolveLoadoutToolLink(LOADOUT_ASSISTANT_TOOL, { probeState });
+      if (!link.href) return;
+      subLink.href = link.href;
+      subLink.textContent = link.text;
+      setElementTooltip(subLink, link.title);
+      subLink.dataset.source = link.source;
+    }
+    applySubLink();
+    foot.append("建议搭配：", subLink, "（导入子方案/虚拟配装，高亮指引手动切装）");
+    body.append(item, foot);
+    popover.append(head, body);
+
+    function clearError() {
+      errorNode.textContent = "";
+      errorNode.hidden = true;
+      urlInput.removeAttribute("aria-invalid");
+    }
+
+    function syncInternal() {
+      if (disposed) return;
+      const prefs = loadCompanionPrefs(storage);
+      openLink.href = resolveCompanionUrl({ storage });
+      resetBtn.hidden = !prefs.customUrl;
+      if (doc.activeElement !== urlInput) urlInput.value = prefs.customUrl || "";
+    }
+
+    const onStopProp = (event) => event.stopPropagation();
+    const onClose = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    };
+    const onConfigToggle = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      configBox.hidden = !configBox.hidden;
+      clearError();
+      if (!configBox.hidden) {
+        syncInternal();
+        urlInput.focus();
+      }
+    };
+    const onSave = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const raw = urlInput.value.trim();
+      if (!raw) {
+        saveCompanionPrefs({ customUrl: "" }, storage);
+        configBox.hidden = true;
+        clearError();
+        syncInternal();
+        return;
+      }
+      const valid = validateCompanionUrl(raw, { allowLocalhost: true });
+      if (!valid) {
+        errorNode.textContent = "请输入有效的 https:// 或本机 http://localhost 地址";
+        errorNode.hidden = false;
+        urlInput.setAttribute("aria-invalid", "true");
+        return;
+      }
+      const { ok } = saveCompanionPrefs({ customUrl: valid }, storage);
+      if (!ok) {
+        errorNode.textContent = "地址未能保存到浏览器存储，请检查存储权限。";
+        errorNode.hidden = false;
+        return;
+      }
+      configBox.hidden = true;
+      clearError();
+      syncInternal();
+    };
+    const onReset = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      saveCompanionPrefs({ customUrl: "" }, storage);
+      urlInput.value = "";
+      configBox.hidden = true;
+      clearError();
+      syncInternal();
+    };
+    const onUrlKeyDown = (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        onSave(event);
+      }
+    };
+    const onDocClick = (event) => {
+      if (open && event.target && !button.contains(event.target) && !popover.contains(event.target)) close(false);
+    };
+    const onDocKeyDown = (event) => {
+      if (open && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      }
+    };
+
+    popover.addEventListener("click", onStopProp);
+    closeBtn.addEventListener("click", onClose);
+    configToggle.addEventListener("click", onConfigToggle);
+    saveBtn.addEventListener("click", onSave);
+    resetBtn.addEventListener("click", onReset);
+    urlInput.addEventListener("keydown", onUrlKeyDown);
+    doc.addEventListener("click", onDocClick);
+    doc.addEventListener("keydown", onDocKeyDown);
+    if (popoverHost && popover.parentElement !== popoverHost) popoverHost.append(popover);
+    syncInternal();
+
+    internal = {
+      popover,
+      configBox,
+      clearError,
+      sync: syncInternal,
+      maybeProbe() {
+        if (!probePending && probeState === "pending") {
+          probePending = true;
+          void probeGreasyForkReachable({ sessionStorage: win?.sessionStorage }).then((ok) => {
+            probePending = false;
+            if (disposed) return;
+            probeState = ok ? "reachable" : "unreachable";
+            applySubLink();
+          });
+        }
+      },
+      destroy() {
+        popover.removeEventListener("click", onStopProp);
+        closeBtn.removeEventListener("click", onClose);
+        configToggle.removeEventListener("click", onConfigToggle);
+        saveBtn.removeEventListener("click", onSave);
+        resetBtn.removeEventListener("click", onReset);
+        urlInput.removeEventListener("keydown", onUrlKeyDown);
+        doc.removeEventListener("click", onDocClick);
+        doc.removeEventListener("keydown", onDocKeyDown);
+        popover.remove();
+      }
+    };
+    return internal;
   }
 
   function close(restoreFocus = false) {
     if (!open) return;
     open = false;
-    popover.hidden = true;
-    configBox.hidden = true;
+    if (internal) {
+      internal.popover.hidden = true;
+      internal.configBox.hidden = true;
+      internal.clearError();
+    }
     button.dataset.open = "false";
-    clearError();
     if (restoreFocus && button.isConnected) button.focus();
   }
 
@@ -230,125 +351,48 @@ function createCompanionPopover({ doc, win, storage, onExternalOpen = null }) {
       close(false);
       return;
     }
+    const ui = ensureInternalPopover();
+    if (!ui) return;
     open = !open;
-    popover.hidden = !open;
+    ui.popover.hidden = !open;
     button.dataset.open = String(open);
     if (!open) {
-      configBox.hidden = true;
-      clearError();
+      ui.configBox.hidden = true;
+      ui.clearError();
       return;
     }
-    sync();
-    if (!probePending && probeState === "pending") {
-      probePending = true;
-      void probeGreasyForkReachable({ sessionStorage: win?.sessionStorage }).then((ok) => {
-        probePending = false;
-        if (disposed) return;
-        probeState = ok ? "reachable" : "unreachable";
-        applySubLink();
-      });
-    }
-  };
-  const onStopProp = (event) => event.stopPropagation();
-  const onClose = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    close(true);
-  };
-  const onConfigToggle = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    configBox.hidden = !configBox.hidden;
-    clearError();
-    if (!configBox.hidden) {
-      sync();
-      urlInput.focus();
-    }
-  };
-  const onSave = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    const raw = urlInput.value.trim();
-    if (!raw) {
-      saveCompanionPrefs({ customUrl: "" }, storage);
-      configBox.hidden = true;
-      clearError();
-      sync();
-      return;
-    }
-    const valid = validateCompanionUrl(raw, { allowLocalhost: true });
-    if (!valid) {
-      errorNode.textContent = "请输入有效的 https:// 或本机 http://localhost 地址";
-      errorNode.hidden = false;
-      urlInput.setAttribute("aria-invalid", "true");
-      return;
-    }
-    const { ok } = saveCompanionPrefs({ customUrl: valid }, storage);
-    if (!ok) {
-      errorNode.textContent = "地址未能保存到浏览器存储，请检查存储权限。";
-      errorNode.hidden = false;
-      return;
-    }
-    configBox.hidden = true;
-    clearError();
-    sync();
-  };
-  const onReset = (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    saveCompanionPrefs({ customUrl: "" }, storage);
-    urlInput.value = "";
-    configBox.hidden = true;
-    clearError();
-    sync();
-  };
-  const onUrlKeyDown = (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      onSave(event);
-    }
-  };
-  const onDocClick = (event) => {
-    if (open && event.target && !button.contains(event.target) && !popover.contains(event.target)) close(false);
-  };
-  const onDocKeyDown = (event) => {
-    if (open && event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    }
+    ui.sync();
+    ui.maybeProbe();
   };
 
   button.addEventListener("click", onTrigger);
-  popover.addEventListener("click", onStopProp);
-  closeBtn.addEventListener("click", onClose);
-  configToggle.addEventListener("click", onConfigToggle);
-  saveBtn.addEventListener("click", onSave);
-  resetBtn.addEventListener("click", onReset);
-  urlInput.addEventListener("keydown", onUrlKeyDown);
-  doc.addEventListener("click", onDocClick);
-  doc.addEventListener("keydown", onDocKeyDown);
-  sync();
+  // 未传入外部弹窗回调时才预建内置弹层；传入 onExternalOpen 时零弹层 DOM 与文档监听开销
+  if (typeof onExternalOpen !== "function") {
+    ensureInternalPopover();
+  }
 
   return {
     button,
-    popover,
-    sync,
+    get popover() {
+      return internal?.popover || null;
+    },
+    attachHost(host) {
+      popoverHost = host || null;
+      if (internal && popoverHost && internal.popover.parentElement !== popoverHost) {
+        popoverHost.append(internal.popover);
+      }
+    },
+    sync() {
+      internal?.sync();
+    },
     close: () => close(false),
     destroy() {
       disposed = true;
       close(false);
       button.removeEventListener("click", onTrigger);
-      popover.removeEventListener("click", onStopProp);
-      closeBtn.removeEventListener("click", onClose);
-      configToggle.removeEventListener("click", onConfigToggle);
-      saveBtn.removeEventListener("click", onSave);
-      resetBtn.removeEventListener("click", onReset);
-      urlInput.removeEventListener("keydown", onUrlKeyDown);
-      doc.removeEventListener("click", onDocClick);
-      doc.removeEventListener("keydown", onDocKeyDown);
+      internal?.destroy();
+      internal = null;
       button.remove();
-      popover.remove();
     }
   };
 }
@@ -504,13 +548,56 @@ export function createPlannerPanel({
   });
   launcherHead.append(launcherTitle, companion.button);
 
+  const overviewButton = doc.createElement("button");
+  overviewButton.type = "button";
+  overviewButton.className = "mwi-lab-overview-toggle";
+  overviewButton.textContent = "同屏";
+  const overviewKey = "mwi-labyrinth:overview:v1";
+  let overviewEnabled = false;
+  let overviewHost = null;
+  let lastOverviewMode = "";
+  let lastOverviewVars = null;
+  try {
+    overviewEnabled = store?.getItem?.(overviewKey) === "true";
+  } catch {
+    /* 存储受限时保持本次会话可用 */
+  }
+  function syncOverviewButton() {
+    overviewButton.setAttribute("aria-pressed", String(overviewEnabled));
+    setElementTooltip(
+      overviewButton,
+      overviewEnabled ? "关闭同屏，恢复迷宫布局" : "在迷宫中显示当前房间和自动化跳过等级"
+    );
+  }
+  syncOverviewButton();
+
+  const overviewHitStyle = doc.createElement("style");
+  overviewHitStyle.id = "mwi-labyrinth-overview-hits";
+  overviewHitStyle.textContent =
+    typeof win?.CSSScopeRule === "function"
+      ? `@scope ([data-mwi-lab-overview="wide"]) { ${OVERVIEW_HITS_CSS} }`
+      : OVERVIEW_HITS_CSS;
+
+  function onOverviewClick() {
+    overviewEnabled = !overviewEnabled;
+    syncOverviewButton();
+    position();
+    try {
+      store?.setItem?.(overviewKey, String(overviewEnabled));
+    } catch {
+      /* 忽略存储异常 */
+    }
+  }
+  overviewButton.addEventListener("click", onOverviewClick);
+
   const collapseBtn = doc.createElement("button");
   collapseBtn.type = "button";
   collapseBtn.className = "mwi-lab-panel-collapse";
   collapseBtn.setAttribute("aria-controls", content.id);
   collapseBtn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 10 4-4 4 4"/></svg>';
 
-  launcher.append(launcherHead, zoomControls, collapseBtn, companion.popover);
+  launcher.append(launcherHead, zoomControls, overviewButton, collapseBtn);
+  companion.attachHost(launcher);
 
   // 状态
   let lastMap = null;
@@ -522,6 +609,8 @@ export function createPlannerPanel({
   let anchor = null;
   let layoutHost = null;
   let positionFrame = null;
+  let inBatchUpdate = false;
+  const routeMarkers = new Map();
 
   let lastLayoutGrid = null;
   let lastLayoutWidth = -1;
@@ -536,6 +625,7 @@ export function createPlannerPanel({
     /* 保持默认展开停靠态 */
   }
   let drag = null;
+  let dragListenersBound = false;
   let dragFrame = null;
 
   // 持久化路线策略配置
@@ -558,6 +648,7 @@ export function createPlannerPanel({
     doc,
     win,
     storage: store,
+    managedLayout: true,
     onCountChange() {
       if (effectiveStrategy() === STRATEGIES.GAIN && lastMap) {
         updateDeepView(true);
@@ -573,6 +664,7 @@ export function createPlannerPanel({
     plannerHost,
     onPlanChange(plan) {
       activeGainPlan = plan;
+      if (inBatchUpdate) return;
       if (effectiveStrategy() === STRATEGIES.GAIN) {
         if (lastMap) beaconView.update(lastMap, { strategy: STRATEGIES.GAIN, gainBeacon: plan?.beacon || null });
         drawRoute();
@@ -622,7 +714,19 @@ export function createPlannerPanel({
     setElementTooltip(collapseBtn, label);
   }
 
-  // P1 修复：严格分离 DOM 读阶段与 DOM 写阶段，消除强制同步回流
+  function clearOverview() {
+    overviewHitStyle.remove();
+    if (!overviewHost) return;
+    delete overviewHost.dataset.mwiLabOverview;
+    for (const key of ["top", "height", "side", "gap"]) {
+      overviewHost.style.removeProperty(`--mwi-overview-${key}`);
+    }
+    overviewHost = null;
+    lastOverviewMode = "";
+    lastOverviewVars = null;
+  }
+
+  // P1 修复：严格分离 DOM 读阶段与 DOM 写阶段，将 grid.clientWidth/Height 及同屏尺寸读取前移，零强制同步回流
   function position() {
     if (!anchor?.isConnected && !isFloating()) return;
 
@@ -631,20 +735,78 @@ export function createPlannerPanel({
     const anchorConnected = Boolean(anchor?.isConnected);
     const panelConnected = Boolean(panel.isConnected);
     const anchorVisible = anchorConnected ? anchor.getClientRects().length > 0 : false;
-    const anchorWidth = !floatingNow && anchorVisible ? anchor.getBoundingClientRect().width : 0;
+    const anchorRect = anchorVisible ? anchor.getBoundingClientRect() : null;
+    const anchorWidth = anchorRect ? anchorRect.width : 0;
     const hostClientWidth = !floatingNow && layoutHost ? layoutHost.clientWidth : 0;
+    const anchorClientWidth = anchorConnected ? (anchor.clientWidth ?? -1) : -1;
+    const anchorClientHeight = anchorConnected ? (anchor.clientHeight ?? -1) : -1;
+    const anchorZoom = anchorConnected ? anchor.style?.zoom || "" : "";
     const vpWidth = Number(win?.innerWidth) || doc.documentElement?.clientWidth || 1280;
     const vpHeight = Number(win?.innerHeight) || doc.documentElement?.clientHeight || 720;
     const panelRect = floatingNow && panelConnected ? panel.getBoundingClientRect() : null;
+
+    const nextHidden = anchorConnected ? !anchorVisible : panel.hidden;
+    const nextOverviewHost =
+      overviewEnabled && !nextHidden && layoutHost?.closest?.('[class*="TabsComponent_tabPanelsContainer"]')
+        ? layoutHost.closest('[class*="TabsComponent_tabPanelsContainer"]')
+        : null;
+    let overviewMeasure = null;
+    if (nextOverviewHost && anchorRect && layoutHost) {
+      const rem = parseFloat(win?.getComputedStyle?.(doc.documentElement)?.fontSize) || 16;
+      const side = Math.max(270, 18.5 * rem) + 16;
+      const gap = anchorWidth + 16;
+      const mode = nextOverviewHost.clientWidth >= gap + 2 * (side + 8 * rem) ? "wide" : "compact";
+      if (mode === "wide") {
+        const gridBox = layoutHost.getBoundingClientRect();
+        const runBox = layoutHost.parentElement ? layoutHost.parentElement.getBoundingClientRect() : gridBox;
+        const hostBox = nextOverviewHost.getBoundingClientRect();
+        const top = Math.max(gridBox.top, runBox.top);
+        const bottom = Math.min(gridBox.bottom, runBox.bottom);
+        overviewMeasure = {
+          mode,
+          top: `${Math.round(top - hostBox.top + (nextOverviewHost.scrollTop || 0))}px`,
+          height: `${Math.round(Math.max(0, bottom - top))}px`,
+          side: `${Math.round(side)}px`,
+          gap: `${Math.round(gap)}px`
+        };
+      } else {
+        overviewMeasure = { mode };
+      }
+    }
 
     // Phase 2: 纯写阶段
     syncCollapseUi();
     const floatingStr = String(floatingNow);
     if (panel.dataset.mwiLabFloating !== floatingStr) panel.dataset.mwiLabFloating = floatingStr;
 
-    if (anchorConnected) {
-      const nextHidden = !anchorVisible;
-      if (panel.hidden !== nextHidden) panel.hidden = nextHidden;
+    if (anchorConnected && panel.hidden !== nextHidden) {
+      panel.hidden = nextHidden;
+    }
+
+    if (nextOverviewHost !== overviewHost) clearOverview();
+    if (nextOverviewHost && overviewMeasure) {
+      overviewHost = nextOverviewHost;
+      if (overviewMeasure.mode !== lastOverviewMode || overviewHost.dataset.mwiLabOverview !== overviewMeasure.mode) {
+        overviewHost.dataset.mwiLabOverview = overviewMeasure.mode;
+        lastOverviewMode = overviewMeasure.mode;
+      }
+      if (overviewMeasure.mode === "compact") {
+        overviewHitStyle.remove();
+        if (lastOverviewVars?.gap) {
+          overviewHost.style.removeProperty("--mwi-overview-gap");
+          lastOverviewVars = null;
+        }
+      } else {
+        if (!overviewHitStyle.isConnected && doc.head) doc.head.append(overviewHitStyle);
+        const prev = lastOverviewVars || {};
+        if (prev.top !== overviewMeasure.top) overviewHost.style.setProperty("--mwi-overview-top", overviewMeasure.top);
+        if (prev.height !== overviewMeasure.height)
+          overviewHost.style.setProperty("--mwi-overview-height", overviewMeasure.height);
+        if (prev.side !== overviewMeasure.side)
+          overviewHost.style.setProperty("--mwi-overview-side", overviewMeasure.side);
+        if (prev.gap !== overviewMeasure.gap) overviewHost.style.setProperty("--mwi-overview-gap", overviewMeasure.gap);
+        lastOverviewVars = overviewMeasure;
+      }
     }
 
     if (floatingNow) {
@@ -658,6 +820,13 @@ export function createPlannerPanel({
       const topPx = `${Math.round(pt.y)}px`;
       if (panel.style.left !== leftPx) panel.style.left = leftPx;
       if (panel.style.top !== topPx) panel.style.top = topPx;
+      if (anchorConnected) {
+        syncGridOverlayLayout(anchor, {
+          width: anchorClientWidth,
+          height: anchorClientHeight,
+          zoom: anchorZoom
+        });
+      }
       return;
     }
 
@@ -668,14 +837,18 @@ export function createPlannerPanel({
       const stacked = String(anchorWidth + 300 > hostClientWidth);
       if (layoutHost.dataset.mwiLabyrinthStacked !== stacked) layoutHost.dataset.mwiLabyrinthStacked = stacked;
     }
-    syncGridOverlayLayout(anchor);
+    syncGridOverlayLayout(anchor, {
+      width: anchorClientWidth,
+      height: anchorClientHeight,
+      zoom: anchorZoom
+    });
   }
 
-  function syncGridOverlayLayout(grid) {
+  function syncGridOverlayLayout(grid, measured = null) {
     if (!grid?.isConnected) return;
-    const nextW = grid.clientWidth ?? -1;
-    const nextH = grid.clientHeight ?? -1;
-    const nextZoom = grid.style?.zoom || "";
+    const nextW = measured ? measured.width : (grid.clientWidth ?? -1);
+    const nextH = measured ? measured.height : (grid.clientHeight ?? -1);
+    const nextZoom = measured ? measured.zoom : grid.style?.zoom || "";
     if (
       grid === lastLayoutGrid &&
       nextW === lastLayoutWidth &&
@@ -718,7 +891,26 @@ export function createPlannerPanel({
     }
   }
 
+  function bindDragListeners() {
+    if (dragListenersBound) return;
+    dragListenersBound = true;
+    win?.addEventListener?.("pointermove", onWindowPointerMove);
+    win?.addEventListener?.("pointerup", onWindowPointerUp);
+    win?.addEventListener?.("pointercancel", onWindowPointerUp);
+    win?.addEventListener?.("blur", onWindowBlur);
+  }
+
+  function unbindDragListeners() {
+    if (!dragListenersBound) return;
+    dragListenersBound = false;
+    win?.removeEventListener?.("pointermove", onWindowPointerMove);
+    win?.removeEventListener?.("pointerup", onWindowPointerUp);
+    win?.removeEventListener?.("pointercancel", onWindowPointerUp);
+    win?.removeEventListener?.("blur", onWindowBlur);
+  }
+
   function cancelDrag(persist = true) {
+    unbindDragListeners();
     if (!drag) return;
     flushDragFrame();
     const moved = drag.moved;
@@ -753,6 +945,7 @@ export function createPlannerPanel({
       vpHeight,
       moved: false
     };
+    bindDragListeners();
     event.preventDefault();
     launcher.focus({ preventScroll: true });
   }
@@ -836,10 +1029,6 @@ export function createPlannerPanel({
   launcher.addEventListener("pointerdown", onLauncherPointerDown);
   launcher.addEventListener("dblclick", onLauncherDblClick);
   launcher.addEventListener("keydown", onLauncherKeyDown);
-  win?.addEventListener?.("pointermove", onWindowPointerMove);
-  win?.addEventListener?.("pointerup", onWindowPointerUp);
-  win?.addEventListener?.("pointercancel", onWindowPointerUp);
-  win?.addEventListener?.("blur", onWindowBlur);
   syncCollapseUi();
 
   // ---------- 地图缩放 ----------
@@ -894,6 +1083,7 @@ export function createPlannerPanel({
   const resizeObserver = typeof win?.ResizeObserver === "function" ? new win.ResizeObserver(schedulePosition) : null;
 
   function releaseLayout() {
+    clearOverview();
     resizeObserver?.disconnect();
     layoutHost?.classList.remove("mwi-labyrinth-map-group");
     if (layoutHost) delete layoutHost.dataset.mwiLabyrinthStacked;
@@ -901,6 +1091,7 @@ export function createPlannerPanel({
   }
 
   function mount(grid, { reposition = true } = {}) {
+    const previousAnchor = anchor;
     anchor = grid || null;
     const nextHost = grid?.parentElement || null;
     if (nextHost && layoutHost !== nextHost) {
@@ -910,6 +1101,9 @@ export function createPlannerPanel({
       resizeObserver?.observe(layoutHost);
       resizeObserver?.observe(grid);
       resizeObserver?.observe(panel);
+    } else if (nextHost && previousAnchor !== grid) {
+      if (previousAnchor) resizeObserver?.unobserve(previousAnchor);
+      if (grid) resizeObserver?.observe(grid);
     }
     if (layoutHost && !isFloating() && panel.parentElement !== layoutHost) layoutHost.prepend(panel);
     if (reposition) position();
@@ -923,7 +1117,7 @@ export function createPlannerPanel({
   }
 
   function onScroll(event) {
-    if (!anchor?.isConnected) return;
+    if ((!isFloating() && !overviewEnabled) || !anchor?.isConnected) return;
     const target = event?.target;
     if (
       target &&
@@ -938,7 +1132,7 @@ export function createPlannerPanel({
   }
 
   win?.addEventListener?.("resize", schedulePosition);
-  win?.addEventListener?.("scroll", onScroll, true);
+  win?.addEventListener?.("scroll", onScroll, { capture: true, passive: true });
 
   // ---------- 路线策略与经典地图覆层 ----------
 
@@ -974,17 +1168,21 @@ export function createPlannerPanel({
   }
 
   function clearRouteMarkers() {
-    doc.querySelectorAll(".mwi-lab-route").forEach((node) => node.remove());
+    for (const entry of routeMarkers.values()) entry.marker.remove();
+    routeMarkers.clear();
   }
 
   function updateDisplayControls(strategy) {
     const disabled = !lastMap || !lastResult;
     for (const [id, btn] of strategyButtons.entries()) {
-      btn.setAttribute("aria-checked", String(strategy === id));
-      btn.disabled = disabled;
+      const checkedStr = String(strategy === id);
+      if (btn.getAttribute("aria-checked") !== checkedStr) btn.setAttribute("aria-checked", checkedStr);
+      if (btn.disabled !== disabled) btn.disabled = disabled;
     }
-    floorHelp.hidden = !(lastMap && stopBeforeFloor !== null && lastMap.floor == null);
-    floorHelp.textContent = floorHelp.hidden ? "" : "暂未识别当前层，可手动切换本层策略";
+    const nextHelpHidden = !(lastMap && stopBeforeFloor !== null && lastMap.floor == null);
+    if (floorHelp.hidden !== nextHelpHidden) floorHelp.hidden = nextHelpHidden;
+    const nextHelpText = nextHelpHidden ? "" : "暂未识别当前层，可手动切换本层策略";
+    if (floorHelp.textContent !== nextHelpText) floorHelp.textContent = nextHelpText;
   }
 
   function updateDeepView(force = false) {
@@ -996,51 +1194,55 @@ export function createPlannerPanel({
       calculator: lastExtras.calculator ?? null,
       initClientData: lastExtras.initClientData ?? null,
       skipContext: lastExtras.skipContext ?? null,
+      batchCalculating: Boolean(lastExtras.batchCalculating),
       onLayoutChange: schedulePosition,
       force
     });
   }
 
-  function syncStrategyLifecycle() {
+  function syncStrategyLifecycle({ updateBeacons = true } = {}) {
     const strategy = effectiveStrategy();
     notifyStrategyIfChanged(strategy);
-    if (strategy === STRATEGIES.GAIN && lastMap) {
-      beaconView.update(lastMap, { strategy: STRATEGIES.GAIN, gainBeacon: activeGainPlan?.beacon || null });
-      updateDeepView(false);
-    } else {
-      deepView.hide();
-      activeGainPlan = null;
-      if (lastMap) beaconView.update(lastMap, { strategy: STRATEGIES.SPEED, gainBeacon: null });
+    const prevBatch = inBatchUpdate;
+    inBatchUpdate = true;
+    try {
+      if (strategy === STRATEGIES.GAIN && lastMap) {
+        updateDeepView(false);
+      } else {
+        deepView.hide();
+        activeGainPlan = null;
+      }
+    } finally {
+      inBatchUpdate = prevBatch;
+    }
+    if (updateBeacons && lastMap) {
+      beaconView.update(lastMap, {
+        strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
+        gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
+      });
     }
   }
 
   function renderRoutePlan(plan) {
-    clearRouteMarkers();
-    if (!plan || !lastMap?.nodes) return;
+    if (!plan || !lastMap?.nodes) {
+      clearRouteMarkers();
+      return;
+    }
 
-    const markedIds = new Set();
+    const desired = new Map();
     for (const step of plan.steps || []) {
       const node = lastMap.nodes[step.id];
-      if (!node || markedIds.has(step.id)) continue;
-      markedIds.add(step.id);
+      if (!node || desired.has(step.id)) continue;
 
       const cell = lastMap.cells[step.id];
       const forced = step.action === "shroud";
       const isTreasure = Boolean(cell && cell.type === "treasure" && !cell.visited);
-      const marker = doc.createElement("span");
-      marker.className = "mwi-lab-route";
-      marker.setAttribute("aria-hidden", "true");
-      marker.dataset.known = String(Boolean(step.known));
-      marker.dataset.treasure = String(isTreasure);
-      marker.dataset.force = String(forced);
-
-      if (forced) {
-        const chance = Number.isFinite(step.forceChance) ? Math.round(step.forceChance * 100) : null;
-        setElementTooltip(marker, chance !== null ? `需手动使用斗篷，成功率 ${chance}%` : "需手动使用斗篷");
-      }
-
-      const text = doc.createElement("b");
-      text.textContent = forced
+      const tooltip = forced
+        ? Number.isFinite(step.forceChance)
+          ? `需手动使用斗篷，成功率 ${Math.round(step.forceChance * 100)}%`
+          : "需手动使用斗篷"
+        : null;
+      const text = forced
         ? step.order != null
           ? `${step.order}篷`
           : "篷"
@@ -1051,39 +1253,73 @@ export function createPlannerPanel({
           : step.order != null
             ? String(step.order)
             : "";
-      marker.append(text);
-      node.append(marker);
+
+      desired.set(step.id, {
+        node,
+        known: Boolean(step.known),
+        treasure: isTreasure,
+        force: forced,
+        text,
+        tooltip
+      });
     }
 
     const primaryTreasure = (plan.treasures || []).find((tr) => tr.included && Array.isArray(tr.path));
     if (primaryTreasure) {
-      const seen = new Set();
       for (const id of primaryTreasure.path) {
         const cell = lastMap.cells[id];
-        if (
-          !cell ||
-          id === primaryTreasure.source ||
-          cell.visited ||
-          cell.entered ||
-          seen.has(id) ||
-          markedIds.has(id)
-        ) {
+        if (!cell || id === primaryTreasure.source || cell.visited || cell.entered || desired.has(id)) {
           continue;
         }
-        seen.add(id);
         const node = lastMap.nodes[id];
         if (!node) continue;
+        desired.set(id, {
+          node,
+          known: Boolean(cell.revealed && cell.passable === true),
+          treasure: true,
+          force: false,
+          text: id === primaryTreasure.id ? "宝" : "·",
+          tooltip: null
+        });
+      }
+    }
+
+    // 差量 diff：移除多余/换格旧标记，复用未变格，仅创建/更新变化格
+    for (const [id, entry] of routeMarkers.entries()) {
+      const next = desired.get(id);
+      if (!next || entry.node !== next.node || !entry.marker.isConnected) {
+        entry.marker.remove();
+        routeMarkers.delete(id);
+      }
+    }
+
+    for (const [id, spec] of desired.entries()) {
+      const sig = `${spec.known ? 1 : 0}|${spec.treasure ? 1 : 0}|${spec.force ? 1 : 0}|${spec.text}|${spec.tooltip || ""}`;
+      let entry = routeMarkers.get(id);
+      if (entry && entry.sig === sig && entry.marker.parentElement === spec.node) {
+        continue;
+      }
+      if (!entry) {
         const marker = doc.createElement("span");
         marker.className = "mwi-lab-route";
         marker.setAttribute("aria-hidden", "true");
-        marker.dataset.known = String(Boolean(cell.revealed && cell.passable === true));
-        marker.dataset.treasure = "true";
-        marker.dataset.force = "false";
-        const text = doc.createElement("b");
-        text.textContent = id === primaryTreasure.id ? "宝" : "·";
-        marker.append(text);
-        node.append(marker);
+        const textEl = doc.createElement("b");
+        marker.append(textEl);
+        entry = { node: spec.node, marker, textEl, sig: "" };
+        routeMarkers.set(id, entry);
       }
+      const { marker, textEl } = entry;
+      const knownStr = String(spec.known);
+      if (marker.dataset.known !== knownStr) marker.dataset.known = knownStr;
+      const treasureStr = String(spec.treasure);
+      if (marker.dataset.treasure !== treasureStr) marker.dataset.treasure = treasureStr;
+      const forceStr = String(spec.force);
+      if (marker.dataset.force !== forceStr) marker.dataset.force = forceStr;
+      if (textEl.textContent !== spec.text) textEl.textContent = spec.text;
+      setElementTooltip(marker, spec.tooltip);
+      if (marker.parentElement !== spec.node) spec.node.append(marker);
+      entry.node = spec.node;
+      entry.sig = sig;
     }
   }
 
@@ -1187,6 +1423,12 @@ export function createPlannerPanel({
     return extras;
   }
 
+  function updateHover(map, state) {
+    if (state !== undefined) lastState = state;
+    if (!map) return;
+    beaconView.updateHover(map);
+  }
+
   function updateReveal(map, extras = {}) {
     const opts = normalizeExtras(extras);
     if (opts.state !== undefined) lastState = opts.state;
@@ -1194,12 +1436,20 @@ export function createPlannerPanel({
     attachZoom(map.grid);
     annotationView.update(map);
     const strategy = effectiveStrategy();
+    if (opts.reposition !== false) {
+      const prevBatch = inBatchUpdate;
+      inBatchUpdate = true;
+      try {
+        if (strategy === STRATEGIES.GAIN && lastMap) updateDeepView(false);
+      } finally {
+        inBatchUpdate = prevBatch;
+      }
+    }
     beaconView.update(map, {
-      strategy,
+      strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
       gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
     });
     if (opts.reposition !== false) {
-      if (strategy === STRATEGIES.GAIN && lastMap) updateDeepView(false);
       position();
     }
   }
@@ -1223,14 +1473,12 @@ export function createPlannerPanel({
     if (state !== undefined) lastState = state;
     lastExtras = normalizeExtras(extras);
 
+    // 合并为单趟执行：确保单次 update() 内 beaconView.update()、drawRoute()、position() 各最多执行 1 次
     mount(map.grid, { reposition: false });
-    updateReveal(map, { reposition: false });
-    syncStrategyLifecycle();
+    attachZoom(map.grid);
+    annotationView.update(map);
+    syncStrategyLifecycle({ updateBeacons: true });
     drawRoute();
-
-    // P1 修复：仅当网格引用、尺寸或缩放真正变化时才触发布局重算，不再无条件击穿缓存
-    syncGridOverlayLayout(map.grid || null);
-
     companion.sync();
     position();
   }
@@ -1285,14 +1533,11 @@ export function createPlannerPanel({
     clearRouteMarkers();
     tooltipDelegate?.hide?.();
     cancelDrag(false);
+    overviewButton.removeEventListener("click", onOverviewClick);
     collapseBtn.removeEventListener("click", onCollapseClick);
     launcher.removeEventListener("pointerdown", onLauncherPointerDown);
     launcher.removeEventListener("dblclick", onLauncherDblClick);
     launcher.removeEventListener("keydown", onLauncherKeyDown);
-    win?.removeEventListener?.("pointermove", onWindowPointerMove);
-    win?.removeEventListener?.("pointerup", onWindowPointerUp);
-    win?.removeEventListener?.("pointercancel", onWindowPointerUp);
-    win?.removeEventListener?.("blur", onWindowBlur);
     win?.removeEventListener?.("resize", schedulePosition);
     win?.removeEventListener?.("scroll", onScroll, true);
     if (positionFrame !== null) {
@@ -1313,6 +1558,7 @@ export function createPlannerPanel({
     },
     update,
     updateReveal,
+    updateHover,
     error,
     hide,
     destroy

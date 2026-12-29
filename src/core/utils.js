@@ -15,8 +15,7 @@ export function positiveNumber(value, fallback = 0) {
 }
 
 export function normalizeChance(value) {
-  const n = finiteNumber(value, 0);
-  return n > 1 && n <= 100 ? clamp01(n / 100) : clamp01(n);
+  return clamp01(finiteNumber(value, 0));
 }
 
 export function quantize(value, scale = 1e9) {
@@ -91,7 +90,11 @@ export function stableStringify(value) {
   if (type === "number" || type === "boolean" || type === "string") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((item) => stableStringify(item)).join(",")}]`;
   if (isMapObject(value)) {
-    const entries = Array.from(value.entries()).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    const entries = Array.from(value.entries()).sort((a, b) => {
+      const ka = String(a[0]);
+      const kb = String(b[0]);
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
     return stableStringify(entries);
   }
   if (type === "object") {
@@ -238,9 +241,13 @@ export function createCharacterStorage(getIdentity, storageProvider = () => glob
     setItem(key, value, identity) {
       try {
         const scoped = scopeKey(key, identity);
-        if (scoped) storageProvider()?.setItem(scoped, value);
+        if (!scoped) return false;
+        const store = storageProvider();
+        if (!store) return false;
+        store.setItem(scoped, value);
+        return true;
       } catch {
-        /* 保持会话可用 */
+        return false;
       }
     },
     removeItem(key, identity) {

@@ -18,6 +18,7 @@ export const DRYAD_MONSTER_HRID = "/monsters/dryad";
 
 const SQRT2 = Math.SQRT2;
 const SQRT_PI = Math.sqrt(Math.PI);
+const SKILLING_RESTART_CACHE_MAX = 16;
 const skillingRestartCache = new Map();
 
 function clamp(value, min, max) {
@@ -61,8 +62,13 @@ export function solveSkillingRestart({
   const tail = Math.max(0, duration - count * interval);
   if (count < 1 || count > 1200 || goal > count * 2 || goal * count > 50000 || success === 0) return null;
 
-  const key = JSON.stringify([kind, goal, success, double, interval, duration, restart, retry]);
-  if (skillingRestartCache.has(key)) return skillingRestartCache.get(key);
+  const key = `${kind}|${goal}|${success.toFixed(6)}|${double.toFixed(6)}|${interval.toFixed(6)}|${duration.toFixed(6)}|${restart.toFixed(6)}|${retry.toFixed(6)}`;
+  const cached = skillingRestartCache.get(key);
+  if (cached) {
+    skillingRestartCache.delete(key);
+    skillingRestartCache.set(key, cached);
+    return cached;
+  }
 
   const failure = 1 - success;
   const single = success * (1 - double);
@@ -113,6 +119,7 @@ export function solveSkillingRestart({
   let low = 0;
   let high = baseline;
   for (let i = 0; i < 65; i += 1) {
+    if (high - low < 1e-9) break;
     const mid = (low + high) / 2;
     if (table(mid) > mid) low = mid;
     else high = mid;
@@ -198,8 +205,11 @@ export function solveSkillingRestart({
     }
   };
 
-  if (skillingRestartCache.size >= 64) skillingRestartCache.delete(skillingRestartCache.keys().next().value);
+  skillingRestartCache.delete(key);
   skillingRestartCache.set(key, result);
+  if (skillingRestartCache.size > SKILLING_RESTART_CACHE_MAX) {
+    skillingRestartCache.delete(skillingRestartCache.keys().next().value);
+  }
   return result;
 }
 
@@ -329,6 +339,56 @@ function estimateMeanWinSeconds(extracted, duration) {
   return clamp(meanSpentSeconds, Math.max(0.5, minElapsedSeconds || 0.5), duration);
 }
 
+function resolveCombatTerminalOutcome(
+  baseOut,
+  { remainingHpRatio, playerHpRatio, remainingSeconds, fresh, retry, restartSeconds }
+) {
+  if (remainingHpRatio <= 0) {
+    return {
+      ...baseOut,
+      decision: "done",
+      liveChance: 1,
+      deathRate: 0,
+      timeoutRate: 0,
+      meanRemainingSpentSeconds: 0,
+      expectedRemainingSeconds: 0,
+      continueSeconds: 0,
+      commitSeconds: 0,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: "",
+      isTimeoutCertain: false,
+      confidenceLevel: "exact"
+    };
+  }
+  if (playerHpRatio <= 0 || remainingSeconds <= 0) {
+    const endedByDeath = playerHpRatio <= 0;
+    return {
+      ...baseOut,
+      decision: "ended",
+      liveChance: 0,
+      deathRate: endedByDeath ? 1 : 0,
+      timeoutRate: endedByDeath ? 0 : 1,
+      meanRemainingSpentSeconds: 0,
+      expectedRemainingSeconds: 0,
+      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: "",
+      isTimeoutCertain: !endedByDeath,
+      confidenceLevel: "exact"
+    };
+  }
+  return null;
+}
+
 // WASM 局中续算精确更新理论决策（含 8s 宽限期、低先验样本抑制、Wilson <1%、保守置信界与迟滞）
 export function evaluateResumedCombatState(rawBaselineStats, resumeResult, options = {}) {
   if (!resumeResult || typeof resumeResult !== "object") return null;
@@ -406,37 +466,15 @@ export function evaluateResumedCombatState(rawBaselineStats, resumeResult, optio
     confidenceLevel
   };
 
-  if (remainingHpRatio <= 0) {
-    return {
-      ...baseOut,
-      decision: "done",
-      liveChance: 1,
-      continueSeconds: 0,
-      commitSeconds: 0,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: ""
-    };
-  }
-
-  if (playerHpRatio <= 0) {
-    return {
-      ...baseOut,
-      decision: "ended",
-      liveChance: 0,
-      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: ""
-    };
-  }
+  const terminal = resolveCombatTerminalOutcome(baseOut, {
+    remainingHpRatio,
+    playerHpRatio,
+    remainingSeconds,
+    fresh,
+    retry,
+    restartSeconds
+  });
+  if (terminal) return terminal;
 
   if (
     !extracted ||
@@ -588,36 +626,15 @@ export function evaluateCombatBaselineState(rawBaselineStats, state, options = {
     confidenceLevel: "low"
   };
 
-  if (remainingHpRatio <= 0) {
-    return {
-      ...baseOut,
-      decision: "done",
-      liveChance: 1,
-      continueSeconds: 0,
-      commitSeconds: 0,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: ""
-    };
-  }
-  if (playerHpRatio <= 0) {
-    return {
-      ...baseOut,
-      decision: "ended",
-      liveChance: 0,
-      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: ""
-    };
-  }
+  const terminal = resolveCombatTerminalOutcome(baseOut, {
+    remainingHpRatio,
+    playerHpRatio,
+    remainingSeconds,
+    fresh,
+    retry,
+    restartSeconds
+  });
+  if (terminal) return terminal;
   if (
     !hasTiming ||
     !Number.isFinite(fresh) ||

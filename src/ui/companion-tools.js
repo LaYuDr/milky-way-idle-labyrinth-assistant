@@ -137,6 +137,8 @@ export function createCompanionTools({
       openLink,
       dismissButton,
       lastCopy: "",
+      lastSig: "",
+      lastUrl: "",
       lastOptions: {}
     };
 
@@ -145,29 +147,48 @@ export function createCompanionTools({
       if (nextOptions && typeof nextOptions === "object") {
         state.lastOptions = nextOptions;
       }
-      const url = getActivePlannerUrl();
+      const prefs = loadPrefsFn(rawStorage);
+      const url = externalBridge?.resolveCompanionUrl
+        ? resolveUrlFn({ storage: rawStorage, hostNetwork, hash: "#labyrinth" })
+        : prefs.customUrl || `${hostNetwork?.current?.() || PLANNER_PRIMARY_ORIGIN}/#labyrinth`;
+
       if (!url) {
-        banner.hidden = true;
-        inlineLink.hidden = true;
+        if (state.lastSig === "empty") return;
+        state.lastSig = "empty";
+        if (!banner.hidden) banner.hidden = true;
+        if (!inlineLink.hidden) inlineLink.hidden = true;
         return;
       }
-      const prefs = loadPrefsFn(rawStorage);
-      setExternalLinkAttributes(openLink, url);
-      setExternalLinkAttributes(inlineLink, url);
 
       if (prefs.bannerDismissed) {
-        banner.hidden = true;
-        inlineLink.hidden = false;
+        const sig = `dismissed|${url}`;
+        if (state.lastSig === sig) return;
+        state.lastSig = sig;
+        if (state.lastUrl !== url) {
+          state.lastUrl = url;
+          setExternalLinkAttributes(openLink, url);
+          setExternalLinkAttributes(inlineLink, url);
+        }
+        if (!banner.hidden) banner.hidden = true;
+        if (inlineLink.hidden) inlineLink.hidden = false;
         return;
       }
 
-      inlineLink.hidden = true;
-      banner.hidden = false;
       const opts = state.lastOptions || {};
       if (!opts.isRunning || !state.lastCopy) {
         const evaluation = evaluateContextFn(opts.evaluationContext || opts);
         state.lastCopy = formatCopyFn(evaluation);
       }
+      const sig = `shown|${url}|${state.lastCopy}`;
+      if (state.lastSig === sig) return;
+      state.lastSig = sig;
+      if (state.lastUrl !== url) {
+        state.lastUrl = url;
+        setExternalLinkAttributes(openLink, url);
+        setExternalLinkAttributes(inlineLink, url);
+      }
+      if (!inlineLink.hidden) inlineLink.hidden = true;
+      if (banner.hidden) banner.hidden = false;
       if (copyNode.textContent !== state.lastCopy) {
         copyNode.textContent = state.lastCopy;
       }
@@ -468,7 +489,6 @@ export function createCompanionTools({
     hostNetwork?.resolve?.();
     dialog.syncDialog();
     dialog.floating.show();
-    dialog.floating.centerOrRestore?.();
     triggerLoadoutProbe();
   }
 

@@ -5,10 +5,8 @@ import { neighbors } from "./path-solver.js";
 export const INF = 1e15;
 export const MAX_TERMINALS = 10;
 
-// 驻留软上限（约 2.88 MB / 线程）；超出时单次求解结束后立即回落释放，避免多核长驻百 MB 内存
-const SCRATCH_RETAIN_MAX_STATES = 131072;
-const SCRATCH_SHRINK_CHECK_THRESHOLD = 32768;
-const SCRATCH_SMALL_STREAK_LIMIT = 32;
+// 跨 rollout 步复用软上限（1M 状态 ≈ 22 MB），仅超出极端阈值或显式调用 trimSteinerScratch 时才释放
+const SCRATCH_RETAIN_MAX_STATES = 1048576;
 
 const scratch = {
   dpIn: new Float64Array(0),
@@ -18,11 +16,10 @@ const scratch = {
   activeKCounts: new Uint8Array(0),
   activeKIdx: new Uint8Array(0),
   minPoppedK: new Uint8Array(0),
-  heap: null,
-  smallStreak: 0
+  heap: null
 };
 
-// 显式释放全部 Steiner DP 临时缓冲区（供 Worker 空闲或 trimMemory 消息调用）
+// 显式释放全部 Steiner DP 临时缓冲区（供 Worker 空闲、规划完成或 trimMemory 消息调用）
 export function trimSteinerScratch() {
   scratch.dpIn = new Float64Array(0);
   scratch.dpOut = new Float64Array(0);
@@ -32,22 +29,11 @@ export function trimSteinerScratch() {
   scratch.activeKIdx = new Uint8Array(0);
   scratch.minPoppedK = new Uint8Array(0);
   scratch.heap = null;
-  scratch.smallStreak = 0;
 }
 
-function maybeShrinkScratch(usedStates) {
-  const cap = scratch.dpIn.length;
-  if (cap > SCRATCH_RETAIN_MAX_STATES) {
+function maybeShrinkScratch() {
+  if (scratch.dpIn.length > SCRATCH_RETAIN_MAX_STATES) {
     trimSteinerScratch();
-    return;
-  }
-  if (cap > SCRATCH_SHRINK_CHECK_THRESHOLD && usedStates * 4 <= cap) {
-    scratch.smallStreak += 1;
-    if (scratch.smallStreak >= SCRATCH_SMALL_STREAK_LIMIT) {
-      trimSteinerScratch();
-    }
-  } else {
-    scratch.smallStreak = 0;
   }
 }
 
@@ -118,17 +104,21 @@ function createMinHeap(capacity) {
 
 function ensureScratch(totalStates, numMasksV, V) {
   if (scratch.dpIn.length < totalStates) {
-    scratch.dpIn = new Float64Array(totalStates);
-    scratch.dpOut = new Float64Array(totalStates);
-    scratch.parentIn = new Int32Array(totalStates);
-    scratch.modeOut = new Int8Array(totalStates);
-    scratch.activeKIdx = new Uint8Array(totalStates);
+    const allocStates =
+      totalStates <= SCRATCH_RETAIN_MAX_STATES
+        ? Math.min(SCRATCH_RETAIN_MAX_STATES, Math.max(totalStates, scratch.dpIn.length * 2))
+        : totalStates;
+    scratch.dpIn = new Float64Array(allocStates);
+    scratch.dpOut = new Float64Array(allocStates);
+    scratch.parentIn = new Int32Array(allocStates);
+    scratch.modeOut = new Int8Array(allocStates);
+    scratch.activeKIdx = new Uint8Array(allocStates);
   }
   if (scratch.activeKCounts.length < numMasksV) {
-    scratch.activeKCounts = new Uint8Array(numMasksV);
+    scratch.activeKCounts = new Uint8Array(Math.max(numMasksV, scratch.activeKCounts.length * 2));
   }
   if (scratch.minPoppedK.length < V) {
-    scratch.minPoppedK = new Uint8Array(V);
+    scratch.minPoppedK = new Uint8Array(Math.max(V, scratch.minPoppedK.length * 2));
   }
   if (!scratch.heap) {
     scratch.heap = createMinHeap(Math.max(128, V * 16));
@@ -230,7 +220,7 @@ function contractGridGraph(size, cellConfigs, rootSet) {
   return { V, adj, modes, cellToVertex, vertexCells };
 }
 
-export function solveSteinerTree(problem) {
+export function solveSteinerTree(problem, options = null) {
   const size = Number(problem.size);
   if (!Number.isInteger(size) || size < 2 || size > 20) {
     throw new Error("Steiner 规划网格尺寸无效");
@@ -551,54 +541,89 @@ export function solveSteinerTree(problem) {
       };
     }
 
-    // 仅拷贝根节点切片 (numMasks * K)，确保 scratch 复用或收缩后 querySubset 仍完全安全
-    const rootDpIn = new Float64Array(numMasks * K);
-    for (let mask = 1; mask < numMasks; mask += 1) {
-      const srcOff = mask * strideMask;
-      const dstOff = mask * K;
-      for (let k = 0; k < K; k += 1) rootDpIn[dstOff + k] = dpIn[srcOff + k];
-    }
+    const skipMarginals = Boolean(problem.skipMarginals || options?.skipMarginals) && !problem.extractPresets;
 
+    let rootDpIn = null;
+    let querySubset = null;
     let bestMask = requiredMask === 0 ? 0 : -1;
     let bestK = 0;
     let bestNet = requiredMask === 0 ? freePrize : -Infinity;
     let bestCost = requiredMask === 0 ? 0 : Infinity;
 
-    function querySubset(mask, maxBudget = maxShrouds) {
-      if (mask === 0) return { reachable: true, cost: 0, shroudsUsed: 0, netValue: freePrize };
-      const limit = Math.min(maxShrouds, Math.max(0, Math.floor(maxBudget)));
-      const off = mask * K;
-      let minC = INF;
-      let minK = 0;
-      for (let k = 0; k <= limit; k += 1) {
-        const c = rootDpIn[off + k];
-        if (c < minC - 1e-12) {
-          minC = c;
-          minK = k;
+    if (skipMarginals) {
+      // 快路径：仅选下一步动作时直接扫描 dpIn 根节点切片，跳过 rootDpIn 拷贝与边际成本计算
+      for (let mask = 1; mask < numMasks; mask += 1) {
+        if ((mask & requiredMask) !== requiredMask) continue;
+        const off = mask * strideMask;
+        let minC = INF;
+        let minK = 0;
+        for (let k = 0; k <= maxShrouds; k += 1) {
+          const c = dpIn[off + k];
+          if (c < minC - 1e-12) {
+            minC = c;
+            minK = k;
+          }
+        }
+        if (minC >= INF * 0.5) continue;
+        const net = freePrize + subsetPrize[mask] - minC;
+        if (bestMask < 0 || net > bestNet + 1e-9 || (Math.abs(net - bestNet) <= 1e-9 && minK < bestK)) {
+          bestNet = net;
+          bestMask = mask;
+          bestK = minK;
+          bestCost = minC;
         }
       }
-      if (minC >= INF * 0.5) return { reachable: false, cost: Infinity, shroudsUsed: 0, netValue: -Infinity };
-      return {
-        reachable: true,
-        cost: minC,
-        shroudsUsed: minK,
-        netValue: freePrize + subsetPrize[mask] - minC
-      };
-    }
+    } else {
+      // 仅拷贝根节点切片 (numMasks * K)，确保 scratch 复用或收缩后 querySubset 仍完全安全
+      rootDpIn = new Float64Array(numMasks * K);
+      for (let mask = 1; mask < numMasks; mask += 1) {
+        const srcOff = mask * strideMask;
+        const dstOff = mask * K;
+        for (let k = 0; k < K; k += 1) rootDpIn[dstOff + k] = dpIn[srcOff + k];
+      }
 
-    for (let mask = 1; mask < numMasks; mask += 1) {
-      if ((mask & requiredMask) !== requiredMask) continue;
-      const res = querySubset(mask, maxShrouds);
-      if (!res.reachable) continue;
-      if (
-        bestMask < 0 ||
-        res.netValue > bestNet + 1e-9 ||
-        (Math.abs(res.netValue - bestNet) <= 1e-9 && res.shroudsUsed < bestK)
-      ) {
-        bestNet = res.netValue;
-        bestMask = mask;
-        bestK = res.shroudsUsed;
-        bestCost = res.cost;
+      querySubset = (mask, maxBudget = maxShrouds) => {
+        if (mask === 0) return { reachable: true, cost: 0, shroudsUsed: 0, netValue: freePrize };
+        const limit = Math.min(maxShrouds, Math.max(0, Math.floor(maxBudget)));
+        const off = mask * K;
+        let minC = INF;
+        let minK = 0;
+        for (let k = 0; k <= limit; k += 1) {
+          const c = rootDpIn[off + k];
+          if (c < minC - 1e-12) {
+            minC = c;
+            minK = k;
+          }
+        }
+        if (minC >= INF * 0.5) return { reachable: false, cost: Infinity, shroudsUsed: 0, netValue: -Infinity };
+        return {
+          reachable: true,
+          cost: minC,
+          shroudsUsed: minK,
+          netValue: freePrize + subsetPrize[mask] - minC
+        };
+      };
+
+      for (let mask = 1; mask < numMasks; mask += 1) {
+        if ((mask & requiredMask) !== requiredMask) continue;
+        const off = mask * K;
+        let minC = INF;
+        let minK = 0;
+        for (let k = 0; k <= maxShrouds; k += 1) {
+          const c = rootDpIn[off + k];
+          if (c < minC - 1e-12) {
+            minC = c;
+            minK = k;
+          }
+        }
+        if (minC >= INF * 0.5) continue;
+        const net = freePrize + subsetPrize[mask] - minC;
+        if (bestMask < 0 || net > bestNet + 1e-9 || (Math.abs(net - bestNet) <= 1e-9 && minK < bestK)) {
+          bestNet = net;
+          bestMask = mask;
+          bestK = minK;
+          bestCost = minC;
+        }
       }
     }
 
@@ -826,25 +851,27 @@ export function solveSteinerTree(problem) {
     }
 
     const terminalMarginals = {};
-    for (let i = 0; i < m; i += 1) {
-      const bit = 1 << i;
-      const t = terminals[i];
-      const inBest = (bestMask & bit) !== 0;
-      const withMask = bestMask | bit;
-      const withoutMask = bestMask & ~bit;
-      const qWith = querySubset(withMask, maxShrouds);
-      const qWithout = querySubset(withoutMask, maxShrouds);
-      const marginalCost = qWith.reachable && qWithout.reachable ? qWith.cost - qWithout.cost : Infinity;
-      const marginalNet = qWith.reachable && qWithout.reachable ? qWith.netValue - qWithout.netValue : -Infinity;
-      terminalMarginals[t.id] = {
-        id: t.id,
-        kind: t.kind,
-        prize: t.prize,
-        included: inBest,
-        marginalCost,
-        marginalNet,
-        extraShrouds: qWith.reachable && qWithout.reachable ? qWith.shroudsUsed - qWithout.shroudsUsed : 0
-      };
+    if (!skipMarginals) {
+      for (let i = 0; i < m; i += 1) {
+        const bit = 1 << i;
+        const t = terminals[i];
+        const inBest = (bestMask & bit) !== 0;
+        const withMask = bestMask | bit;
+        const withoutMask = bestMask & ~bit;
+        const qWith = querySubset(withMask, maxShrouds);
+        const qWithout = querySubset(withoutMask, maxShrouds);
+        const marginalCost = qWith.reachable && qWithout.reachable ? qWith.cost - qWithout.cost : Infinity;
+        const marginalNet = qWith.reachable && qWithout.reachable ? qWith.netValue - qWithout.netValue : -Infinity;
+        terminalMarginals[t.id] = {
+          id: t.id,
+          kind: t.kind,
+          prize: t.prize,
+          included: inBest,
+          marginalCost,
+          marginalNet,
+          extraShrouds: qWith.reachable && qWithout.reachable ? qWith.shroudsUsed - qWithout.shroudsUsed : 0
+        };
+      }
     }
 
     return {
@@ -864,7 +891,7 @@ export function solveSteinerTree(problem) {
       querySubset
     };
   } finally {
-    maybeShrinkScratch(totalStates);
+    maybeShrinkScratch();
   }
 }
 

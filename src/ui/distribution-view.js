@@ -213,8 +213,8 @@ export function createDistributionView({
     return floating;
   }
 
-  function render() {
-    if (destroyed || !floating || !floating.isVisible()) return;
+  function render(forceRender = false) {
+    if (destroyed || !floating || (!forceRender && !floating.isVisible())) return;
     const context = getFloorContext();
     const fixedTrials = normalizeCombatSimTrials(AUTOMATION_RECOMMEND_COMBAT_TRIALS);
     const activeFloor = snapshot?.floor ?? context?.floor ?? null;
@@ -302,11 +302,10 @@ export function createDistributionView({
     if (destroyed) return;
     const handle = ensureWindow();
     if (!handle) return;
-    handle.show();
-    handle.centerOrRestore?.();
     persistEnabled(true);
+    render(true);
+    handle.show();
     onVisibilityChange?.(true);
-    render();
   }
 
   function close() {
@@ -451,6 +450,12 @@ export function createDistributionView({
       };
 
       const combatTasks = [];
+      let sliceStart = win?.performance?.now?.() ?? Date.now();
+      const yieldMainThread = () =>
+        new Promise((resolve) => {
+          (win?.setTimeout || setTimeout)(resolve, 0);
+        });
+
       for (const entry of entries) {
         if (isRunStale(true)) return false;
         if (!entry.isCombat) {
@@ -481,6 +486,13 @@ export function createDistributionView({
               failedCount += 1;
             }
             completedCount += 1;
+            const sliceNow = win?.performance?.now?.() ?? Date.now();
+            if (sliceNow - sliceStart >= 12) {
+              syncUi();
+              await yieldMainThread();
+              if (isRunStale(true)) return false;
+              sliceStart = win?.performance?.now?.() ?? Date.now();
+            }
           }
           syncUi();
           continue;

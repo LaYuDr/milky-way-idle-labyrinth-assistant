@@ -38,6 +38,7 @@ import { createWsBus } from "./core/ws-bus.js";
 
 import {
   buildMaxEnhancementByItem,
+  createCharacterSnapshot,
   getAbilityDetailByHrid,
   getActiveCombatCommunityBuffs,
   getActiveGuildCombatShrineLevels,
@@ -90,16 +91,21 @@ import { createArchiveController } from "./live/archive.js";
 import {
   createProgressTracker,
   formatLiveEstimateTitle,
+  getCurrentPathRoomKey,
   getEffectiveRestartTiming,
   getLabyrinthDisplaySignature,
-  getRestartAdviceState
+  getRestartAdviceState,
+  getRoomAtKey,
+  isRoomChallengeRunning
 } from "./live/progress-tracker.js";
 import { createQuickRestartController } from "./live/quick-restart.js";
 import {
+  computeSkillingRoomExperiencePerRoom,
   createRoomLogTracker,
   getCombatMonsterDisplayName,
   getCurrentCombatRoomContext,
-  getCurrentSkillingRoomContext
+  getCurrentSkillingRoomContext,
+  getRoomLogRunKey
 } from "./live/room-log.js";
 
 import {
@@ -108,8 +114,9 @@ import {
   getAutomationCombatBaseLevel,
   resolveAutomationSkipThreshold
 } from "./features/automation-solver.js";
+import { createExperienceStatsController } from "./features/experience-stats.js";
 import * as externalBridgeModule from "./features/external-bridge.js";
-import { computeMapFingerprint, readMap } from "./features/map-reader.js";
+import { computeMapFingerprint, computeMapHoverFingerprint, readMap } from "./features/map-reader.js";
 import { createResultsStore } from "./features/results-store.js";
 import { createTokenController } from "./features/tokens.js";
 
@@ -127,22 +134,19 @@ const LIVE_ROOM_CARD_ID = "mwi-labyrinth-calc-live-card";
 const LIVE_ACTION_RATE_COLOR = "#90ee90";
 const LIVE_ACTION_RATE_FONT_SIZE = "12px";
 
+// 仅保留影响迷宫胜率且不含高频动态噪声（经验/成就计数/消耗品时间戳）的稳定字典
 const SIGNATURE_DICT_KEYS = Object.freeze([
   "characterLoadoutDict",
   "characterTalismanMap",
+  "characterSlottedTalismanIdMap",
+  "slottedTalismanIdMap",
+  "characterTalismanIdMapByType",
   "noncombatStats",
   "abilityCombatTriggersDict",
-  "characterAbilityMap",
   "characterHouseRoomDict",
-  "characterAchievementMap",
   "guildBuildingLevelDict",
   "guildActionTypeBuffsDict",
-  "communityBuffs",
-  "mooPassBuffs",
   "equipmentActionTypeBuffsDict",
-  "skillingActionTypeBuffsDict",
-  "consumableActionTypeBuffsDict",
-  "personalActionTypeBuffsDict",
   "communityActionTypeBuffsDict",
   "houseActionTypeBuffsDict",
   "achievementActionTypeBuffsDict",
@@ -151,11 +155,14 @@ const SIGNATURE_DICT_KEYS = Object.freeze([
 
 const SIGNATURE_REF_KEYS = Object.freeze([
   ...SIGNATURE_DICT_KEYS,
+  "characterAbilityMap",
+  "characterAchievementMap",
+  "communityBuffs",
+  "mooPassBuffs",
   "characterSkillMap",
   "characterItemMap",
   "characterItemByLocationMap",
   "characterSetting",
-  "characterLabyrinth",
   "characterInfo",
   "character",
   "characterGuildBuffDict"
@@ -189,10 +196,53 @@ function stripQueueFromFingerprint(fp) {
   return cIdx < 0 ? fp : `${fp.slice(0, qIdx)}${fp.slice(cIdx)}`;
 }
 
-function findRoomGridCells(doc, totalCells) {
+let cachedRoomGridParent = null;
+let cachedRoomGridDoc = null;
+
+function orderRoomGridCells(parent, totalCells, width = 0) {
+  const raw = [...parent.children].filter((el) => String(el.className || "").includes("LabyrinthPanel_roomCell"));
+  if (raw.length !== totalCells) return raw;
+  const cols = width > 0 ? width : Math.round(Math.sqrt(totalCells));
+  if (cols > 0 && cols * Math.floor(totalCells / cols) === totalCells) {
+    const ordered = Array(totalCells);
+    let mapped = 0;
+    for (const el of raw) {
+      const rx = el.getAttribute?.("data-room-x");
+      const ry = el.getAttribute?.("data-room-y");
+      if (rx === null || rx === "" || ry === null || ry === "") {
+        mapped = -1;
+        break;
+      }
+      const x = Number(rx);
+      const y = Number(ry);
+      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= cols || y < 0) {
+        mapped = -1;
+        break;
+      }
+      const idx = y * cols + x;
+      if (idx < 0 || idx >= totalCells || ordered[idx]) {
+        mapped = -1;
+        break;
+      }
+      ordered[idx] = el;
+      mapped += 1;
+    }
+    if (mapped === totalCells) return ordered;
+  }
+  return raw;
+}
+
+function findRoomGridCells(doc, totalCells, width = 0) {
   if (!doc?.querySelectorAll || totalCells <= 0) return [];
+  if (cachedRoomGridDoc === doc && cachedRoomGridParent?.isConnected) {
+    const quick = orderRoomGridCells(cachedRoomGridParent, totalCells, width);
+    if (quick.length === totalCells) return quick;
+  }
   const allCells = [...doc.querySelectorAll('div[class*="LabyrinthPanel_roomCell"]')];
-  if (!allCells.length) return [];
+  if (!allCells.length) {
+    cachedRoomGridParent = null;
+    return [];
+  }
   const parentCount = new Map();
   for (const cell of allCells) {
     const parent = cell.parentElement;
@@ -202,12 +252,17 @@ function findRoomGridCells(doc, totalCells) {
   for (const [parent, count] of parentCount.entries()) {
     if (count === totalCells) candidates.push(parent);
   }
-  if (!candidates.length) return [];
+  if (!candidates.length) {
+    cachedRoomGridParent = null;
+    return [];
+  }
   const preferred =
     candidates.find((parent) =>
       parent.querySelector('svg[aria-label="Exit"], use[href$="#flag"], use[xlink\\:href$="#flag"]')
     ) || candidates[0];
-  return [...preferred.children].filter((el) => String(el.className || "").includes("LabyrinthPanel_roomCell"));
+  cachedRoomGridDoc = doc;
+  cachedRoomGridParent = preferred;
+  return orderRoomGridCells(preferred, totalCells, width);
 }
 
 function getLoadoutWeaponMetaForRoom(state, initClientData, room) {
@@ -406,6 +461,7 @@ export function createAssistant(options = {}) {
 
   // 地图指纹与路线连续性状态（零 JSON.stringify(map.cells)）
   let lastMapFingerprint = "";
+  let lastMapHoverFingerprint = "";
   let lastBeaconItemSig = "";
   let lastGrid = null;
   let lastNodes = [];
@@ -419,6 +475,8 @@ export function createAssistant(options = {}) {
   const latestRoomEstimates = new Map();
   let lastRestoreSig = "";
   let lastRestoreCells = null;
+  let lastExitCellBound = null;
+  let lastExitFloorBound = null;
   let controlUi = null;
   let plannerVisible = false;
 
@@ -427,7 +485,12 @@ export function createAssistant(options = {}) {
   let lastSigIdentity = "";
   let lastSigFloorStartedAt;
   let lastSigFloorNumber;
+  let lastSigCratesKey = "";
+  let lastSigInitReady = false;
+  let lastSigCheckedAt = 0;
   let lastSigResult = "";
+  let cachedActionNameEl = null;
+  let progressTracker = null;
 
   // ---------- Layer 1 & 2: 核心总线、状态读取、指纹、计时 ----------
   const getIdentity = (stateOverride = null) => {
@@ -449,7 +512,11 @@ export function createAssistant(options = {}) {
 
   const domScheduler = createDomScheduler({ doc, win });
   const stateReader = createStateReader({ doc, win, storage });
-  const wsBus = createWsBus({ targetWindow: win, getGameState: () => stateReader.getGameState() });
+  const wsBus = createWsBus({
+    targetWindow: win,
+    getGameState: () => stateReader.getGameState(),
+    peekGameState: () => stateReader.peekGameState()
+  });
   const fingerprintTracker = createFingerprintTracker({
     getCachedInitClientDataRaw: () => stateReader.getCachedInitClientDataRaw(),
     storage
@@ -496,7 +563,8 @@ export function createAssistant(options = {}) {
     doc,
     getIdentity,
     getTargetTrials: () => DEFAULT_COMBAT_SIM_TRIALS,
-    isSurfaceActive: isLabyrinthSurfaceVisible
+    isSurfaceActive: isLabyrinthSurfaceVisible,
+    isPausedByLiveCombat: () => Boolean(progressTracker?.isInLiveCombat?.())
   });
   const combatRunner = createCombatRunner({
     curveEngine,
@@ -540,6 +608,8 @@ export function createAssistant(options = {}) {
     latestRoomEstimates.clear();
     lastRestoreSig = "";
     lastRestoreCells = null;
+    lastExitCellBound = null;
+    lastExitFloorBound = null;
     if (!doc) return;
     for (const cell of doc.querySelectorAll('div[class*="LabyrinthPanel_roomCell"]')) {
       cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
@@ -591,7 +661,7 @@ export function createAssistant(options = {}) {
     }
   });
 
-  const progressTracker = createProgressTracker({
+  progressTracker = createProgressTracker({
     wsBus,
     getGameState: () => stateReader.getGameState(),
     getInitClientData: () => stateReader.getInitClientData(),
@@ -613,11 +683,13 @@ export function createAssistant(options = {}) {
     getCombatMonsterDisplayName,
     isCalculableRoom,
     onLiveUpdate: (estimate, presentation) => {
+      curveEngine.setLiveCombatPaused?.(progressTracker.isInLiveCombat());
       upsertLiveActionRateDisplay(presentation.text, presentation.title, presentation.adviceState);
       syncLiveRoomCard(estimate);
       syncQuickRestartHeaderBadge();
     },
     onLiveClear: () => {
+      curveEngine.setLiveCombatPaused?.(false);
       removeLiveActionRateDisplay();
       syncLiveRoomCard(null);
       syncQuickRestartHeaderBadge();
@@ -639,6 +711,8 @@ export function createAssistant(options = {}) {
         latestRoomEstimates.clear();
         lastRestoreSig = "";
         lastRestoreCells = null;
+        lastExitCellBound = null;
+        lastExitFloorBound = null;
         for (const cell of doc?.querySelectorAll?.('div[class*="LabyrinthPanel_roomCell"]') || []) {
           cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
         }
@@ -648,11 +722,48 @@ export function createAssistant(options = {}) {
     }
   });
 
+  // 非迷宫战斗期间门控跳过 battle_updated 与技能冷却推送，消除普通副本 24/7 重复 JSON.parse
+  wsBus.setTypeGate?.(["battle_updated", "battle_consumable_ability_updated"], () =>
+    Boolean(progressTracker?.isInLiveCombat?.())
+  );
+
   const archiveController = createArchiveController({
     wsBus,
     getGameState: () => stateReader.getGameState(),
+    useExternalTick: true,
     indexedDB: win?.indexedDB,
     win
+  });
+
+  const experienceStats = createExperienceStatsController({
+    wsBus,
+    storage,
+    getGameState: () => stateReader.getGameState(),
+    getInitClientData: () => stateReader.getInitClientData(),
+    getIdentity,
+    getLatestLiveEstimate: () => progressTracker.getLatestEstimate(),
+    getLiveContextActive: () => progressTracker.isLiveContextActive(),
+    getSavedRoomResult: (s, k) => resultsStore.getSavedRoomResult(s, k),
+    hasSavedRoomResult: (s, k) => resultsStore.hasSavedRoomResult(s, k),
+    getRoomLogSession: () => roomLog.getActiveSession?.() || null,
+    getRoomLogRunKey,
+    getCurrentPathRoomKey,
+    getRoomAtKey,
+    isRoomChallengeRunning,
+    getCurrentSkillingRoomContext,
+    computeSkillingRoomExperiencePerRoom,
+    getCombatMonsterDisplayName,
+    lookupCombatLevelSync: (profile, lv, minT) => curveEngine.lookupCombatLevelSync?.(profile, lv, minT) || null,
+    extractCombatProfile: (s, init, monsterHrid) =>
+      fingerprintTracker.extractCombatProfile?.(s, init, monsterHrid, buildMaxEnhancementByItem(s)) || null,
+    getRoomCombatTrialTarget: () => DEFAULT_COMBAT_SIM_TRIALS,
+    wakePoll: () => domScheduler.wake(100),
+    onQueueUpdated: (s) => {
+      quickRestart.syncOnState(s);
+    },
+    indexedDB: win?.indexedDB,
+    win,
+    doc
   });
 
   // ---------- Layer 6: 自动化求解器与代币控制器 ----------
@@ -664,6 +775,7 @@ export function createAssistant(options = {}) {
     getExperienceRevision: () => resultsStore.getExperienceRevision(),
     getCombatParallelism: () => combatWorkerPool.getParallelism(),
     getActiveWorkerCount: () => combatWorkerPool.getConcurrencyState().active,
+    combatWorkerPool,
     storage,
     fingerprintTracker,
     evaluateSkillingRoom: ({ state, initClientData, room, maxEnhancementByItem, ...rest }) =>
@@ -691,6 +803,7 @@ export function createAssistant(options = {}) {
     stateReader,
     skillingSolver,
     combatRunner,
+    combatWorkerPool,
     experiencePolicy,
     resultsStore,
     externalBridge
@@ -748,9 +861,11 @@ export function createAssistant(options = {}) {
 
   function getLiveActionRateHost() {
     if (!doc) return null;
-    const actionName = doc.querySelector("div[class*='Header_actionName']");
-    if (!actionName) return null;
-    return actionName.querySelector("div[class*='Header_displayName']") || actionName;
+    if (!cachedActionNameEl?.isConnected || !cachedActionNameEl.matches?.("div[class*='Header_actionName']")) {
+      cachedActionNameEl = doc.querySelector("div[class*='Header_actionName']");
+    }
+    if (!cachedActionNameEl) return null;
+    return cachedActionNameEl.querySelector("div[class*='Header_displayName']") || cachedActionNameEl;
   }
 
   function removeLiveActionRateDisplay() {
@@ -767,22 +882,28 @@ export function createAssistant(options = {}) {
       node.id = DOM_IDS.LIVE_ACTION_RATE;
       node.className = DOM_CLASSES.LIVE_ACTION_RATE;
       node.style.whiteSpace = "nowrap";
+      node.style.fontSize = LIVE_ACTION_RATE_FONT_SIZE;
       host.append(node);
     }
     if (node.textContent !== text) node.textContent = text;
-    node.dataset.restartAdvice = adviceState;
-    node.style.color = adviceState === "restart" ? "#e9c487" : LIVE_ACTION_RATE_COLOR;
-    node.style.fontSize = LIVE_ACTION_RATE_FONT_SIZE;
-    node.title = title || "";
+    if (node.dataset.restartAdvice !== adviceState) node.dataset.restartAdvice = adviceState;
+    const nextColor = adviceState === "restart" ? "#e9c487" : LIVE_ACTION_RATE_COLOR;
+    if (node.style.color !== nextColor) node.style.color = nextColor;
+    const nextTitle = title || "";
+    if (node.title !== nextTitle) node.title = nextTitle;
     return true;
   }
 
   // 修复旧版 QUICK_RESTART_HEADER_ID 未定义 Bug：统一使用 DOM_IDS.QUICK_RESTART_HEADER
   function syncQuickRestartHeaderBadge(stateOverride = null) {
     if (!doc) return;
+    const existing = doc.getElementById(DOM_IDS.QUICK_RESTART_HEADER);
+    if (!quickRestart.hasActiveSession()) {
+      existing?.remove();
+      return;
+    }
     const state = stateOverride || stateReader.getGameState();
     const qr = quickRestart.getView(state, progressTracker.getLatestEstimate());
-    const existing = doc.getElementById(DOM_IDS.QUICK_RESTART_HEADER);
     if (!qr.visible || !qr.compactLabel) {
       existing?.remove();
       return;
@@ -883,14 +1004,18 @@ export function createAssistant(options = {}) {
       body.className = "mwi-labyrinth-calc-live-card__body";
       // 快速重开按钮置顶固定，防止连点时内容变化引起按钮位移
       card.append(actions, body);
+      card._mwiRefs = { body, actions, restartBtn, cancelBtn, hintEl };
       host.prepend(card);
     }
 
-    const body = card.querySelector(".mwi-labyrinth-calc-live-card__body");
-    const actions = card.querySelector(".mwi-labyrinth-calc-live-card__actions");
-    const restartBtn = card.querySelector(".mwi-labyrinth-calc-live-card__restart-btn");
-    const cancelBtn = card.querySelector(".mwi-labyrinth-calc-live-card__cancel-btn");
-    const hintEl = card.querySelector(".mwi-labyrinth-calc-live-card__action-hint");
+    const refs = card._mwiRefs || {
+      body: card.querySelector(".mwi-labyrinth-calc-live-card__body"),
+      actions: card.querySelector(".mwi-labyrinth-calc-live-card__actions"),
+      restartBtn: card.querySelector(".mwi-labyrinth-calc-live-card__restart-btn"),
+      cancelBtn: card.querySelector(".mwi-labyrinth-calc-live-card__cancel-btn"),
+      hintEl: card.querySelector(".mwi-labyrinth-calc-live-card__action-hint")
+    };
+    const { body, actions, restartBtn, cancelBtn, hintEl } = refs;
 
     if (actions && restartBtn && cancelBtn && hintEl) {
       const hideActions = !qr.visible;
@@ -1178,8 +1303,10 @@ export function createAssistant(options = {}) {
       text.textContent = t("pending");
       progressWrap.append(track, text);
 
-      root.append(calcBtn, logBtn, distLabel, progressWrap);
-      controlUi = { root, calcBtn, logBtn, distCheckbox, progressWrap, track, bar, text };
+      const xpBtn = experienceStats.createButton();
+      if (xpBtn) root.append(xpBtn, calcBtn, logBtn, distLabel, progressWrap);
+      else root.append(calcBtn, logBtn, distLabel, progressWrap);
+      controlUi = { root, xpBtn, calcBtn, logBtn, distCheckbox, progressWrap, track, bar, text };
     }
 
     if (controlUi.root.parentElement !== dock) {
@@ -1282,28 +1409,38 @@ export function createAssistant(options = {}) {
     previewTooltip?.unbindCellPreview?.(cell);
   }
 
-  function restoreSavedRoomResults(state) {
+  function restoreSavedRoomResults(state, gridCellsOverride = null) {
     const scope = resultsStore.syncRoomResultScope(state);
     if (!scope || !state?.characterLabyrinth?.roomData || !doc) return;
     const rows = state.characterLabyrinth.roomData;
     if (!Array.isArray(rows) || !rows.length || !Array.isArray(rows[0])) return;
     const width = rows[0].length;
-    const flatRooms = rows.flat();
-    const cells = findRoomGridCells(doc, flatRooms.length);
-    if (cells.length !== flatRooms.length) return;
+    const totalRooms = rows.length * width;
+    const cells =
+      Array.isArray(gridCellsOverride) && gridCellsOverride.length === totalRooms
+        ? gridCellsOverride
+        : findRoomGridCells(doc, totalRooms, width);
+    if (cells.length !== totalRooms) return;
 
-    // 始终为可见出口与宝箱格绑定奖励预览
+    // 仅在出口格节点或当前楼层变化时绑定出口奖励预览，避免每帧重绑打断悬浮窗
     const exitCell = cells[cells.length - 1];
-    if (exitCell && Number.isSafeInteger(state.characterLabyrinth.currentFloor)) {
+    const currentFloor = state.characterLabyrinth.currentFloor;
+    if (
+      exitCell &&
+      Number.isSafeInteger(currentFloor) &&
+      (exitCell !== lastExitCellBound || currentFloor !== lastExitFloorBound)
+    ) {
+      lastExitCellBound = exitCell;
+      lastExitFloorBound = currentFloor;
       previewTooltip?.bindCellPreview?.(exitCell, {
         type: "reward-only",
-        title: t("floorRewardPreviewFmt", { floor: state.characterLabyrinth.currentFloor }),
+        title: t("floorRewardPreviewFmt", { floor: currentFloor }),
         rewardPreview: createRoomRewardPreview(state, { roomType: LABYRINTH_DESCEND_ROOM_TYPE })
       });
     }
     const records = resultsStore.getRoomResultRecords();
-    for (let idx = 0; idx < flatRooms.length; idx += 1) {
-      const room = flatRooms[idx];
+    for (let idx = 0; idx < totalRooms; idx += 1) {
+      const room = rows[Math.floor(idx / width)]?.[idx % width];
       if (!room || (room.roomType !== LABYRINTH_TREASURE_ROOM_TYPE && room.roomType !== LABYRINTH_DESCEND_ROOM_TYPE)) {
         continue;
       }
@@ -1359,14 +1496,24 @@ export function createAssistant(options = {}) {
   function computeCalculationSignature(state, allowShortCircuit = true) {
     if (!state) return "";
     const identity = getIdentity(state);
-    const floorStartedAt = state.characterLabyrinth?.startedAt;
-    const floorNumber = state.characterLabyrinth?.currentFloor;
+    const lab = state.characterLabyrinth;
+    const floorStartedAt = lab?.startedAt;
+    const floorNumber = lab?.currentFloor;
+    const crates = getLabyrinthCrateSelection(state);
+    const cratesKey = `${crates.teaCrateItemHrid || ""}|${crates.coffeeCrateItemHrid || ""}|${crates.foodCrateItemHrid || ""}`;
+    const initClientData = stateReader.getInitClientData();
+    const itemDetailMap = initClientData?.itemDetailMap || null;
+    const initReady = Boolean(itemDetailMap);
+    const nowMs = Date.now();
     if (
       allowShortCircuit &&
       lastSigRefs &&
+      nowMs - lastSigCheckedAt < 5000 &&
       lastSigIdentity === identity &&
       lastSigFloorStartedAt === floorStartedAt &&
       lastSigFloorNumber === floorNumber &&
+      lastSigCratesKey === cratesKey &&
+      lastSigInitReady === initReady &&
       SIGNATURE_REF_KEYS.every((key, i) => state[key] === lastSigRefs[i])
     ) {
       return lastSigResult;
@@ -1374,13 +1521,28 @@ export function createAssistant(options = {}) {
     const data = { character: identity };
     for (const key of SIGNATURE_DICT_KEYS) data[key] = state[key];
     data.levels = getContainerEntries(state.characterSkillMap).map(([key, val]) => [key, val?.level]);
+    // 仅提取能力等级与槽位，剥离战斗实时涨经验噪声
+    data.abilities = getContainerEntries(state.characterAbilityMap)
+      .map(([key, val]) => [String(val?.abilityHrid || key), Number(val?.level) || 0, Number(val?.slotNumber) || 0])
+      .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    // 仅提取已完成成就列表，剥离每杀怪/动作递增进度计数噪声
+    data.achievements = getContainerEntries(state.characterAchievementMap)
+      .filter(([, val]) => Boolean(val?.isCompleted))
+      .map(([key, val]) => String(val?.achievementHrid || key))
+      .sort();
+    // 仅保留装备类物品清单，剥离普通材料/火把/探照灯消耗导致的误击穿
     const owned = buildMaxEnhancementByItem(state);
-    data.equipment =
-      owned?._ownedByItem instanceof Map
-        ? [...owned._ownedByItem.entries()]
-            .map(([hrid, list]) => [hrid, list.map((e) => `${e.locationHrid}|${e.enhancementLevel}`).sort()])
-            .sort((a, b) => a[0].localeCompare(b[0]))
-        : owned;
+    if (owned?._ownedByItem instanceof Map) {
+      const equipRows = [];
+      for (const [hrid, list] of owned._ownedByItem.entries()) {
+        if (itemDetailMap && !itemDetailMap[hrid]?.equipmentDetail) continue;
+        equipRows.push([hrid, list.map((e) => `${e.locationHrid}|${e.enhancementLevel}`).sort()]);
+      }
+      equipRows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      data.equipment = equipRows;
+    } else {
+      data.equipment = owned;
+    }
     data.equippedCombat = getCurrentEquippedCombatItems(state).map((e) => [
       e.locationHrid,
       e.itemHrid,
@@ -1391,13 +1553,25 @@ export function createAssistant(options = {}) {
         ([key]) => key.startsWith("labyrinth") && !key.startsWith("labyrinthSkip")
       )
     );
-    data.crates = getLabyrinthCrateSelection(state);
+    data.crates = crates;
     data.upgrades = mergeLabyrinthUpgradeLevels(
       resolveUpgradeLevelsWithStorage(state, storage),
       readLabyrinthUpgradeLevelsFromState(state)
     );
     data.guild = getActiveGuildCombatShrineLevels(state);
     data.community = getActiveCombatCommunityBuffs(state);
+    // 社区非战斗经验 Buff 与月卡仅取等级/激活态，剥离过期时间戳噪声
+    data.communityExp = Array.isArray(state.communityBuffs)
+      ? state.communityBuffs
+          .filter((b) => b && (Number(b.level) || 0) > 0)
+          .map((b) => `${b.hrid || ""}:${Number(b.level) || 0}`)
+          .sort()
+      : [];
+    data.mooPass = Array.isArray(state.mooPassBuffs)
+      ? state.mooPassBuffs
+          .map((b) => `${b?.typeHrid || b?.hrid || ""}:${Number(b?.flatBoost || b?.ratioBoost || 0)}`)
+          .sort()
+      : Boolean(state.mooPassBuffs);
     data.floor = [floorStartedAt, floorNumber];
 
     const sig = hashString(stableStringify(data));
@@ -1405,6 +1579,9 @@ export function createAssistant(options = {}) {
     lastSigIdentity = identity;
     lastSigFloorStartedAt = floorStartedAt;
     lastSigFloorNumber = floorNumber;
+    lastSigCratesKey = cratesKey;
+    lastSigInitReady = initReady;
+    lastSigCheckedAt = nowMs;
     lastSigResult = sig;
     return sig;
   }
@@ -1497,6 +1674,7 @@ export function createAssistant(options = {}) {
           idx >= 0 &&
           idx < flatRooms.length &&
           isCalculableRoom(flatRooms[idx]) &&
+          flatRooms[idx]?.isCleared !== true &&
           !seen.has(idx)
         ) {
           seen.add(idx);
@@ -1509,7 +1687,10 @@ export function createAssistant(options = {}) {
         return { ok: true, failedCount: 0, message: t("noNewTiles") };
       }
     } else {
-      for (let i = 0; i < flatRooms.length; i += 1) targetIndexes.push(i);
+      for (let i = 0; i < flatRooms.length; i += 1) {
+        if (flatRooms[i]?.isCleared === true) continue;
+        targetIndexes.push(i);
+      }
     }
 
     const initClientData = stateReader.getInitClientData();
@@ -1528,6 +1709,11 @@ export function createAssistant(options = {}) {
       else if (flatRooms[i]?.roomType === LABYRINTH_SKILLING_ROOM_TYPE) totalUnits += 1;
     }
     const meter = createProgressMeter(totalUnits);
+    const sharedSnapshot = createCharacterSnapshot(state, initClientData, {
+      maxEnhancementByItem: maxEnh,
+      labyrinthUpgradeLevels: upgradeLevels,
+      storage
+    });
     const skProfileCache = new Map();
     const cbProfileCache = new Map();
     const failedLabels = [];
@@ -1552,7 +1738,8 @@ export function createAssistant(options = {}) {
                 skProfileCache.set(
                   room.skillHrid,
                   fingerprintTracker.extractSkillingProfile(state, initClientData, room.skillHrid, maxEnh, {
-                    labyrinthUpgradeLevels: upgradeLevels
+                    labyrinthUpgradeLevels: upgradeLevels,
+                    snapshot: sharedSnapshot
                   })
                 );
               }
@@ -1569,7 +1756,8 @@ export function createAssistant(options = {}) {
               cbProfileCache.set(
                 room.monsterHrid,
                 fingerprintTracker.extractCombatProfile(state, initClientData, room.monsterHrid, maxEnh, {
-                  labyrinthUpgradeLevels: upgradeLevels
+                  labyrinthUpgradeLevels: upgradeLevels,
+                  snapshot: sharedSnapshot
                 })
               );
             }
@@ -1599,6 +1787,7 @@ export function createAssistant(options = {}) {
                   allowExtremeBaseHit: true,
                   priority: 0,
                   parallel: true,
+                  tag: "floor-calc",
                   ...(deferUpgradesToHover ? {} : { combatUpgrades }),
                   isRunStale
                 }
@@ -1610,6 +1799,18 @@ export function createAssistant(options = {}) {
           }
 
           if (isRunStale()) return;
+
+          const liveState = stateReader.getGameState();
+          const [rx, ry] = roomKey.split(",").map(Number);
+          const liveRoom = liveState?.characterLabyrinth?.roomData?.[ry]?.[rx] || null;
+          const roomStillMatches = Boolean(
+            !liveRoom ||
+            (liveRoom.roomType === room?.roomType &&
+              liveRoom.monsterHrid === room?.monsterHrid &&
+              liveRoom.skillHrid === room?.skillHrid &&
+              liveRoom.recommendedLevel === room?.recommendedLevel)
+          );
+          if (!roomStillMatches) continue;
 
           if (!result) {
             cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
@@ -1624,7 +1825,6 @@ export function createAssistant(options = {}) {
               previewTooltip?.unbindCellPreview?.(cell);
             }
           } else {
-            const liveState = stateReader.getGameState();
             if (resultsStore.isRoomResultDisplayable(liveState, roomKey, cell)) {
               upsertBadge(cell, result.clearChance, result.expectedSecondsPerClear, result.debug);
             } else {
@@ -1707,6 +1907,7 @@ export function createAssistant(options = {}) {
         if (snapshot) {
           progressTracker.updateAutoRecalcBaseline(snapshot.state);
           curveEngine.scheduleBackgroundPrecompute(snapshot.state, {
+            scope: "floor",
             labyrinthUpgradeLevels: snapshot.labyrinthUpgradeLevels
           });
         }
@@ -1763,8 +1964,11 @@ export function createAssistant(options = {}) {
 
     const leftFloor = activeFloorRun && !activeFloorRun.cancelled && activeFloorRun.isStale();
     if (leftFloor) activeFloorRun.cancelled = true;
-    if (identityChanged || (leftFloor && !preserveAutoRun)) {
-      combatWorkerPool.reset(new Error("角色或迷宫楼层已切换"));
+    if (identityChanged) {
+      combatWorkerPool.reset(new Error("角色已切换"));
+    } else if (leftFloor && !preserveAutoRun) {
+      // 同角色切楼层仅按标签取消旧楼层排队任务，保留热 Worker 避免冷启动重建
+      combatWorkerPool.cancelByTag?.("floor-calc", new Error("迷宫楼层已切换"));
     }
 
     return { identity, identityChanged };
@@ -1823,6 +2027,8 @@ export function createAssistant(options = {}) {
             resultsStore.saveRoomResult(state, roomKey, updated, { skillingPreview });
           }
         } else if (room.roomType === LABYRINTH_COMBAT_ROOM_TYPE && changedMonsters.has(room.monsterHrid)) {
+          cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
+          latestRoomEstimates.delete(roomKey);
           previewTooltip?.unbindCellPreview?.(cell);
           affectedCombatKeys.push(roomKey);
         }
@@ -1836,6 +2042,7 @@ export function createAssistant(options = {}) {
     }
 
     curveEngine.scheduleBackgroundPrecompute(state, {
+      scope: "floor",
       maxEnhancementByItem: diff.maxEnhancementByItem,
       labyrinthUpgradeLevels: diff.labyrinthUpgradeLevels,
       combatProfiles: diff.combatProfiles,
@@ -1852,6 +2059,7 @@ export function createAssistant(options = {}) {
       }
       plannerHost.setPanelActive(false);
       lastMapFingerprint = "";
+      lastMapHoverFingerprint = "";
       lastBeaconItemSig = "";
       lastGrid = null;
       lastNodes = [];
@@ -1862,15 +2070,16 @@ export function createAssistant(options = {}) {
 
     let map = null;
     try {
-      map = readMap(doc, state);
+      map = readMap(doc, state, gridEl);
     } catch (error) {
       lastMapFingerprint = "";
+      lastMapHoverFingerprint = "";
       lastBeaconItemSig = "";
       lastGrid = null;
       lastNodes = [];
       routeTerrainSig = "";
       previousRoute = null;
-      plannerPanel.error(`无法规划：${error.message}`, doc.querySelector('[class*="LabyrinthPanel_roomGrid"]'));
+      plannerPanel.error(`无法规划：${error.message}`, gridEl);
       plannerVisible = true;
       return false;
     }
@@ -1882,6 +2091,7 @@ export function createAssistant(options = {}) {
       }
       plannerHost.setPanelActive(false);
       lastMapFingerprint = "";
+      lastMapHoverFingerprint = "";
       lastBeaconItemSig = "";
       lastGrid = null;
       lastNodes = [];
@@ -1893,11 +2103,12 @@ export function createAssistant(options = {}) {
     plannerHost.setPanelActive(true);
     applyShrouds(map, state);
 
-    // 轻量字符串拼接地图指纹（零 JSON.stringify(map.cells)），未变时直接跳过 beacons.apply()
+    // 地形指纹与探照灯悬停指纹分离：滑过格子走超轻悬停快路径，零寻路/零路线重建
     const mapFp = `${computeMapFingerprint(map)}|s:${map.shroudCount ?? ""}:${map.shroudInfoKnown ? 1 : 0}`;
+    const hoverFp = computeMapHoverFingerprint(map);
     const beaconItemSig = `${state?.characterLabyrinth?.beaconItemHrid || ""}|${
       state?.characterLabyrinth?.beaconCount ?? ""
-    }|${state?.characterLabyrinth?.torchCount ?? ""}|${state?.characterLabyrinth?.torchItemHrid || ""}|${resultsStore.getRoomResultsRevision()}|${latestRoomEstimates.size}`;
+    }|${state?.characterLabyrinth?.torchCount ?? ""}|${state?.characterLabyrinth?.torchItemHrid || ""}|${resultsStore.getRoomResultsRevision()}|${latestRoomEstimates.size}|${manualUpdateRunning ? 1 : 0}`;
     const nodesUnchanged = map.nodes.length === lastNodes.length && map.nodes.every((n, i) => n === lastNodes[i]);
 
     const extras = {
@@ -1905,6 +2116,7 @@ export function createAssistant(options = {}) {
       getRoomEvaluations: (floorKey) => resultsStore.getRoomEvaluations(floorKey, latestRoomEstimates),
       resultsRevision: resultsStore.getRoomResultsRevision(),
       roomEstimateCount: latestRoomEstimates.size,
+      batchCalculating: manualUpdateRunning,
       companionTools,
       openCompanionDialog: () => companionTools.openDialog()
     };
@@ -1915,6 +2127,10 @@ export function createAssistant(options = {}) {
         plannerPanel.updateReveal(map, extras);
         lastGrid = map.grid;
         lastBeaconItemSig = beaconItemSig;
+        lastMapHoverFingerprint = hoverFp;
+      } else if (hoverFp !== lastMapHoverFingerprint) {
+        plannerPanel.updateHover?.(map, state);
+        lastMapHoverFingerprint = hoverFp;
       }
       return true;
     }
@@ -1939,6 +2155,7 @@ export function createAssistant(options = {}) {
     plannerVisible = true;
     if (!wasVisible) syncLiveRoomCard(progressTracker.getLatestEstimate());
     lastMapFingerprint = mapFp;
+    lastMapHoverFingerprint = hoverFp;
     lastBeaconItemSig = beaconItemSig;
     lastGrid = map.grid;
     lastNodes = map.nodes;
@@ -1948,24 +2165,23 @@ export function createAssistant(options = {}) {
   function refreshAll(flags = null) {
     if (destroyed || !doc || doc.hidden) return;
     const state = stateReader.getGameState();
-
-    // 顶部动作栏快速恢复（即使非迷宫页正在探索）
-    if (flags?.header && isLiveHeaderDetached()) {
-      progressTracker.refresh(state);
-    }
+    archiveController.observeState(state);
+    experienceStats.observeState(state);
 
     const { identity } = syncCharacterAndProfiles(state);
     if (state?.characterLabyrinth) {
       resultsStore.syncRoomResultScope(state);
     }
-    progressTracker.refresh(state);
+    const needHeaderRestore = Boolean(flags?.header && isLiveHeaderDetached());
+    progressTracker.refresh(state, null, needHeaderRestore ? { forcePresent: true } : undefined);
+    curveEngine.setLiveCombatPaused?.(progressTracker.isInLiveCombat());
     roomLog.syncState(state);
     if (historyView.isVisible()) historyView.refresh();
 
     const hasMap = refreshMapAndPlanner(state);
+    experienceStats.syncEntry(hasMap ? lastGrid : null);
     const hasAuto = automationView.refresh();
-    tokenView.refresh();
-    const hasShop = isElementVisible(doc.querySelector('[class*="LabyrinthPanel_labyrinthShopTab"]'));
+    const hasShop = Boolean(tokenView.refresh());
     if (hasShop) tokenController.refresh();
 
     if (state?.characterLabyrinth) {
@@ -1975,9 +2191,9 @@ export function createAssistant(options = {}) {
         setControlStatus({ running: false, ratio: 0, message: t("pending") });
       }
       progressTracker.syncCompletedRoomCleanup(state);
-      restoreSavedRoomResults(state);
-      if (hasMap && lastGrid) {
-        ensureControlPanel(lastGrid);
+      if (hasMap) {
+        restoreSavedRoomResults(state, lastNodes);
+        if (lastGrid) ensureControlPanel(lastGrid);
       }
       if (hasMap || hasAuto) {
         runProfileDiffIfStale(state, identity);
@@ -1990,7 +2206,7 @@ export function createAssistant(options = {}) {
       if (dock && !dock.hidden) dock.hidden = true;
     }
 
-    // 自适应调度：迷宫页/探索中切入高频精准观测，非迷宫页自动降频休眠
+    // 自适应调度：仅在可见迷宫面或真实进行房间挑战/任务时活跃，非迷宫页自动降频休眠
     const isActiveSurface = Boolean(
       hasMap ||
       hasAuto ||
@@ -1998,7 +2214,8 @@ export function createAssistant(options = {}) {
       manualUpdateRunning ||
       automationSolver.isRunning() ||
       progressTracker.isLiveContextActive() ||
-      quickRestart.hasActiveSession()
+      quickRestart.hasActiveSession() ||
+      experienceStats.needsPoll()
     );
     domScheduler.setActive(isActiveSurface);
   }
@@ -2010,8 +2227,8 @@ export function createAssistant(options = {}) {
     ensureThemeStyle(doc);
     installTooltipDelegate(doc);
     roomLog.initialize();
-    if (restartAdviceEnabled) void gameTimingLoader.load();
     archiveController.start();
+    experienceStats.start();
     sidebarController.start();
 
     domScheduler.onDomChange((flags) => refreshAll(flags));
@@ -2023,6 +2240,7 @@ export function createAssistant(options = {}) {
         resultsStore.flushAll();
         roomLog.flushStorage();
         tokenController.flushAll();
+        experienceStats.flush();
         void curveEngine.flush();
       }
     });
@@ -2038,6 +2256,7 @@ export function createAssistant(options = {}) {
     resultsStore.flushAll();
     roomLog.flushStorage();
     tokenController.flushAll();
+    experienceStats.flush();
     void curveEngine.flush();
 
     // 2. 终止异步任务、Worker、定时器与观测器
@@ -2050,6 +2269,7 @@ export function createAssistant(options = {}) {
     quickRestart.destroy();
     roomLog.destroy();
     tokenController.destroy();
+    experienceStats.destroy();
     gameTimingLoader.destroy();
     stateReader.destroy();
     sidebarController.destroy();
@@ -2082,6 +2302,7 @@ export function createAssistant(options = {}) {
     }
 
     // 4. 安全恢复自有 WS 钩子（不覆盖第三方钩子）
+    wsBus.setTypeGate?.(["battle_updated", "battle_consumable_ability_updated"], null);
     wsBus.destroy();
     latestRoomEstimates.clear();
     controlUi = null;

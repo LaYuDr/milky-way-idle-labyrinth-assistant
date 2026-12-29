@@ -20,6 +20,7 @@ import {
 } from "./rules.js";
 import { MAX_TERMINALS, solveSteinerTree, applyDominanceRules, pickNextActionFromSteiner } from "./steiner.js";
 import {
+  calibrateSkipContextFromVisibleRooms,
   classifyRoom,
   buildFloorMixture,
   createBeliefState,
@@ -29,6 +30,11 @@ import {
 import { defaultRewardValues } from "./route-plan.js";
 
 export const CHUNK_STAT_STRIDE = 7;
+
+function roomEvalCacheKey(room) {
+  if (!room) return "";
+  return `${room.id ?? ""}|${room.x ?? ""},${room.y ?? ""}|${room.roomType || ""}|${room.skillHrid || room.monsterHrid || ""}|${room.recommendedLevel || 0}|${room.passable === true ? 1 : room.passable === false ? 0 : 2}|${room.isCleared ? 1 : 0}`;
+}
 
 export function cloneObs(obs) {
   return {
@@ -282,9 +288,10 @@ export function buildSteinerProblem(obs, belief, params = {}, extra = {}) {
       ? {
           ...rawVp,
           evaluateRoom(room) {
-            if (evalCache.has(room)) return evalCache.get(room);
+            const key = roomEvalCacheKey(room);
+            if (evalCache.has(key)) return evalCache.get(key);
             const res = rawEval(room);
-            evalCache.set(room, res);
+            evalCache.set(key, res);
             return res;
           }
         }
@@ -512,6 +519,7 @@ export function buildSteinerProblem(obs, belief, params = {}, extra = {}) {
       rootIds: [...rootSet],
       ...(Array.isArray(extra.requiredIds) && extra.requiredIds.length ? { requiredIds: extra.requiredIds } : {}),
       ...(extra.valueOnly ? { valueOnly: true } : {}),
+      ...(extra.skipMarginals ? { skipMarginals: true } : {}),
       ...(extra.extractPresets ? { extractPresets: true } : {}),
       cells,
       terminals,
@@ -698,7 +706,7 @@ export function screenBeaconCandidates(obs, belief, params = {}, precomputed = n
   const usePrecomputed = precomputed?.built && !precomputed.built.knownOnly && precomputed.steiner;
   const baseBuilt = usePrecomputed
     ? precomputed.built
-    : buildSteinerProblem(obs, belief, params, { evalCache, horizonValuation: true });
+    : buildSteinerProblem(obs, belief, params, { evalCache, horizonValuation: true, skipMarginals: true });
   const bestTree = usePrecomputed ? precomputed.steiner : solveSteinerTree(baseBuilt.problem);
 
   const trees = [bestTree];
@@ -709,7 +717,12 @@ export function screenBeaconCandidates(obs, belief, params = {}, precomputed = n
     const penalties = new Float64Array(n);
     const targetId = unknownsOnBest[Math.floor((k * unknownsOnBest.length) / maxAlt)];
     penalties[targetId] = Math.max(20, baseBuilt.vp.shroudUnitCost * 2);
-    const altBuilt = buildSteinerProblem(obs, belief, params, { penalties, evalCache, horizonValuation: true });
+    const altBuilt = buildSteinerProblem(obs, belief, params, {
+      penalties,
+      evalCache,
+      horizonValuation: true,
+      skipMarginals: true
+    });
     trees.push(solveSteinerTree(altBuilt.problem));
   }
 
@@ -765,8 +778,8 @@ export function screenBeaconCandidates(obs, belief, params = {}, precomputed = n
     .slice(0, Number(params.maxBeaconScreen) || 12);
 }
 
-// rollout 内循环基准策略 π0：使用 belief 快路径跳过 UI 统计与重复校准
-function planBasePolicyStep(obs, beliefOptions, params) {
+// rollout 内循环基准策略 π0：使用 belief 快路径 + skipMarginals 跳过 UI 统计与边际计算
+function planBasePolicyStep(obs, beliefOptions, params, evalCache = null) {
   const size = obs.size;
   const exitId = size * size - 1;
   if (Array.isArray(obs.queue) && obs.queue.length > 0) {
@@ -780,7 +793,11 @@ function planBasePolicyStep(obs, beliefOptions, params) {
   }
 
   const belief = createBeliefState(obs, beliefOptions);
-  const built = buildSteinerProblem(obs, belief, params);
+  const built = buildSteinerProblem(obs, belief, params, {
+    skipMarginals: true,
+    maxShroudsCap: Number.isFinite(params.rolloutMaxShrouds) ? params.rolloutMaxShrouds : 12,
+    ...(evalCache ? { evalCache } : {})
+  });
   const st = solveSteinerTree(built.problem);
   const next = pickNextActionFromSteiner({
     size,
@@ -828,8 +845,9 @@ function planBasePolicyStep(obs, beliefOptions, params) {
   };
 }
 
-export function simulateRollout(obs, firstAction, truth, params = {}, mixtureCache = null) {
+export function simulateRollout(obs, firstAction, truth, params = {}, mixtureCache = null, sharedEvalCache = null) {
   const vp = resolveValueParams(obs, params);
+  const evalCache = sharedEvalCache || new Map();
   const sim = {
     obs: cloneObs(obs),
     rewardValue: 0,
@@ -925,7 +943,7 @@ export function simulateRollout(obs, firstAction, truth, params = {}, mixtureCac
           picked?.action ||
           (isRoomCleared(sim.obs, sim.obs.size - 1, sim.obs.size - 1) ? { type: "descend" } : { type: "stop" });
       } else {
-        const planned = planBasePolicyStep(sim.obs, beliefOptions, params);
+        const planned = planBasePolicyStep(sim.obs, beliefOptions, params, evalCache);
         act = planned.action;
         cachedPlan = planned.plan;
       }
@@ -1152,6 +1170,7 @@ export function evaluateRolloutChunk(
     });
   }
 
+  const chunkEvalCache = new Map();
   for (let aIdx = 0; aIdx < numActions; aIdx += 1) {
     const action = actions[aIdx];
     let n = 0;
@@ -1163,7 +1182,14 @@ export function evaluateRolloutChunk(
     let sumSeconds = 0;
     const valBase = aIdx * particleCount;
     for (let i = 0; i < particleCount; i += 1) {
-      const out = simulateRollout(effectiveObs, action, particles[i], params, mixtureCache || belief.mixture);
+      const out = simulateRollout(
+        effectiveObs,
+        action,
+        particles[i],
+        params,
+        mixtureCache || belief.mixture,
+        chunkEvalCache
+      );
       if (out.ok) {
         values[valBase + i] = out.value;
         n += 1;
@@ -1196,23 +1222,39 @@ export function prepareDecisionContext(obs, params = {}) {
   const vp = resolveValueParams(effectiveObs, params);
   const size = effectiveObs.size;
   const exitId = size * size - 1;
+  // 先对可见红白房做阈值校准，再构造单次 mixture，避免 createBeliefState 丢弃并重算 2 遍
+  const calibrated =
+    params.skipCalibration === true || !params.skipContext
+      ? {
+          skipContext: params.skipContext || null,
+          adjustments: Array.isArray(params.calibrations) ? params.calibrations : []
+        }
+      : calibrateSkipContextFromVisibleRooms(effectiveObs, params.skipContext);
+  const effectiveSkipContext = calibrated.skipContext;
+  const effectiveParams =
+    effectiveSkipContext !== params.skipContext ? { ...params, skipContext: effectiveSkipContext } : params;
   const mixture =
-    params.mixture ||
-    buildFloorMixture({
-      ...params,
-      floor: vp.floor,
-      variants: vp.variants,
-      shroudItemHrid: effectiveObs.shroudItemHrid,
-      manualPathIgnoreSkip: vp.manualPathIgnoreSkip,
-      challengeRewardValue: vp.challengeValue,
-      torchUnitCost: vp.torchUnitCost,
-      shroudUnitCost: vp.shroudUnitCost,
-      lambdaTime: vp.lambdaTime
-    });
+    params.mixture && (params.skipCalibration === true || calibrated.adjustments.length === 0)
+      ? params.mixture
+      : buildFloorMixture({
+          ...effectiveParams,
+          floor: vp.floor,
+          variants: vp.variants,
+          shroudItemHrid: effectiveObs.shroudItemHrid,
+          skipContext: effectiveSkipContext,
+          manualPathIgnoreSkip: vp.manualPathIgnoreSkip,
+          challengeRewardValue: vp.challengeValue,
+          torchUnitCost: vp.torchUnitCost,
+          shroudUnitCost: vp.shroudUnitCost,
+          lambdaTime: vp.lambdaTime
+        });
   const beliefOpts = {
-    ...params,
+    ...effectiveParams,
     floor: vp.floor,
     variants: vp.variants,
+    skipContext: effectiveSkipContext,
+    calibrations: calibrated.adjustments,
+    skipCalibration: true,
     mixture,
     torchUnitCost: vp.torchUnitCost,
     shroudUnitCost: vp.shroudUnitCost,
@@ -1225,7 +1267,7 @@ export function prepareDecisionContext(obs, params = {}) {
   };
 
   const belief = createBeliefState(effectiveObs, beliefOpts);
-  const built = buildSteinerProblem(effectiveObs, belief, params, { extractPresets: true });
+  const built = buildSteinerProblem(effectiveObs, belief, effectiveParams, { extractPresets: true });
   const steinerRes = solveSteinerTree(built.problem);
   const dom = params.skipDominance
     ? null

@@ -11,6 +11,7 @@ import {
   DEFAULT_COMBAT_SIM_SEED,
   DEFAULT_COMBAT_SIM_TRIALS,
   ETA_INFINITE_TEXT,
+  LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES,
   LABYRINTH_COMBAT_ROOM_TYPE,
   LABYRINTH_SKILLING_ROOM_TYPE,
   RESTART_OPERATION_DELAY_SECONDS,
@@ -33,9 +34,43 @@ import { createCombatTracker, readLiveCombatHpSnapshot } from "./combat-tracker.
 export const LIVE_COMBAT_STALE_MS = 3000;
 export const LIVE_COMBAT_RESUME_TRIALS = 4000;
 export const LIVE_COMBAT_RESUME_DEBOUNCE_MS = 120;
+export const LIVE_COMBAT_RESUME_MIN_INTERVAL_MS = 850;
+export const LIVE_COMBAT_RESUME_WARMUP_SECONDS = 6;
+export const LIVE_COMBAT_RESUME_WARMUP_INTERVAL_MS = 1500;
 export const LIVE_COMBAT_RESUME_MAX_AGE_MS = 3500;
 export const SKILLING_WS_JITTER_GRACE_MAX_SECONDS = 1.25;
 export const SKILLING_MID_ACTION_STAY_TOLERANCE_SECONDS = 1.45;
+
+const LABYRINTH_EXPLORE_ACTION_HRID = "/actions/labyrinth/explore";
+const LABYRINTH_MONSTER_HRID_SET = new Set(LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES.map((entry) => entry.monsterHrid));
+
+function isExploringLabyrinth(state) {
+  const firstAction = Array.isArray(state?.characterActions) ? state.characterActions[0] : null;
+  return firstAction?.actionHrid === LABYRINTH_EXPLORE_ACTION_HRID;
+}
+
+function isInActiveLabyrinthChallenge(state) {
+  if (!state || typeof state !== "object") return false;
+  if (state.labyrinthRoomProgress) return true;
+  if (Array.isArray(state.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0) return true;
+  return Boolean(state.characterLabyrinth && isExploringLabyrinth(state));
+}
+
+function isLabyrinthNewBattle(msg, state) {
+  if (Array.isArray(msg?.labyrinthBattleMonsters) && msg.labyrinthBattleMonsters.length > 0) return true;
+  if (Array.isArray(state?.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0) return true;
+  if (isExploringLabyrinth(state)) return true;
+  const actions = Array.isArray(state?.characterActions) ? state.characterActions : null;
+  if (actions && actions.length > 0) return false;
+  if (!state?.characterLabyrinth || state.characterLabyrinth.isActive === false) return false;
+  const monsters = Array.isArray(msg?.monsters) ? msg.monsters : [];
+  if (monsters.length > 0) {
+    return monsters.some((m) =>
+      LABYRINTH_MONSTER_HRID_SET.has(String(m?.combatMonsterHrid || m?.monsterHrid || m?.hrid || ""))
+    );
+  }
+  return false;
+}
 
 // ---------- 路径与房间基础工具 ----------
 
@@ -546,7 +581,8 @@ export function getCalculableRoomSnapshot(state) {
     if (!Array.isArray(row)) continue;
     for (let x = 0; x < row.length; x += 1) {
       const room = row[x];
-      const roomType = String(room?.roomType || "");
+      if (!room || room.isCleared === true) continue;
+      const roomType = String(room.roomType || "");
       if (roomType !== LABYRINTH_COMBAT_ROOM_TYPE && roomType !== LABYRINTH_SKILLING_ROOM_TYPE) continue;
       parts.push(
         `${x},${y}|${roomType}|${String(room?.monsterHrid || "")}|${String(room?.skillHrid || "")}|${Math.max(
@@ -616,8 +652,8 @@ function buildLiveResumeRequestKey(req) {
     req.roomKey,
     req.monsterHrid,
     req.roomLevel,
-    req.profileHash,
-    Math.floor((s.elapsedSeconds || 0) * 2),
+    req.curveKey || req.profileHash,
+    Math.floor(finiteNumber(req.lastPacketLocalMs, 0) / 500),
     Math.round(m.currentHp ?? -1),
     Math.round(p.currentHp ?? -1),
     Math.round(p.currentMp ?? -1),
@@ -673,6 +709,7 @@ export function createProgressTracker({
 
   let destroyed = false;
   let liveLabyrinthContextActive = false;
+  let inLiveCombat = false;
   let latestLiveEstimate = null;
   let lastLiveToken = "";
   let lastRoomProgressOverride = null;
@@ -688,6 +725,7 @@ export function createProgressTracker({
     pendingRequest: null,
     lastSolvedKey: "",
     lastSolvedAtMs: 0,
+    lastSolvedBattleElapsed: -1,
     result: null
   };
 
@@ -702,6 +740,8 @@ export function createProgressTracker({
 
   const skillingRestartLatch = { timeoutAt: "", actionCounter: -1, progressKey: "", active: false };
   let skillingPrecomputed = null;
+  let skillingCurrentActionCache = null;
+  let skillingModelCache = { key: "", model: null };
 
   // 自动重算与已通关房间清理状态
   let lastProgressRoomKey = "";
@@ -713,6 +753,9 @@ export function createProgressTracker({
   let lastCalculableEntries = new Set();
   const pendingAutoRecalcKeys = new Set();
   let autoRecalcTimerId = 0;
+  let autoRecalcBaselineVersion = 0;
+  let autoRecalcCache = null;
+  let displaySigCache = { identity: "", startedAt: "", floor: NaN, sig: "" };
 
   const unsubscribers = [];
 
@@ -733,6 +776,7 @@ export function createProgressTracker({
 
   function resetCombatResume() {
     combatResume.seq += 1;
+    combatResume.inFlight = false;
     if (combatResume.debounceTimerId) {
       timers.clearTimeout(combatResume.debounceTimerId);
       combatResume.debounceTimerId = 0;
@@ -740,6 +784,7 @@ export function createProgressTracker({
     combatResume.pendingRequest = null;
     combatResume.lastSolvedKey = "";
     combatResume.lastSolvedAtMs = 0;
+    combatResume.lastSolvedBattleElapsed = -1;
     combatResume.result = null;
   }
 
@@ -758,10 +803,13 @@ export function createProgressTracker({
 
   function clearSkillingPrecomputed() {
     skillingPrecomputed = null;
+    skillingCurrentActionCache = null;
+    skillingModelCache = { key: "", model: null };
   }
 
   function resetLiveRoomHealth() {
     liveLabyrinthContextActive = false;
+    inLiveCombat = false;
     lastCombatContext = null;
     combatTracker.reset({ clearWsBattleId: true, clearClockOffset: true });
     resetCombatResume();
@@ -793,6 +841,7 @@ export function createProgressTracker({
     if (!msg || typeof msg !== "object") return;
     const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
     liveLabyrinthContextActive = true;
+    inLiveCombat = false;
     const timeoutAt = String(msg.timeoutAt || "");
     const timeoutAtMs = Date.parse(timeoutAt);
     const isEnhancing = msg.targetLevel !== null && msg.targetLevel !== undefined;
@@ -983,11 +1032,27 @@ export function createProgressTracker({
     const goal = estimate.isEnhancing
       ? estimate.targetLevel
       : Math.ceil(estimate.targetWorkValue / estimate.progressPerSuccess - 1e-9);
+    const timeoutAt = String(progress.timeoutAt || "");
+    const modelKey = buildSkillingPrecomputeKey(
+      timeoutAt,
+      estimate.isEnhancing,
+      goal,
+      estimate.successChance,
+      estimate.doubleChance,
+      Math.max(1, finiteNumber(progress.actionTimeMs, interval * 1000)),
+      timing
+    );
     const preEntry = estimate._precomputed || null;
     delete estimate._precomputed;
-    const model =
-      preEntry?.pre?.model ||
-      solveSkillingModel({
+    const cachedAction = estimate._cachedAction || null;
+    delete estimate._cachedAction;
+
+    let model = cachedAction?.model || preEntry?.pre?.model || null;
+    if (!model && skillingModelCache.key === modelKey && skillingModelCache.model) {
+      model = skillingModelCache.model;
+    }
+    if (!model) {
+      model = solveSkillingModel({
         kind: estimate.isEnhancing ? "enhancing" : "skilling",
         goal,
         success: estimate.successChance,
@@ -997,6 +1062,10 @@ export function createProgressTracker({
         restart: timing.restart,
         retry: timing.retry
       });
+      if (model) skillingModelCache = { key: modelKey, model };
+    } else if (skillingModelCache.key !== modelKey) {
+      skillingModelCache = { key: modelKey, model };
+    }
     if (!model) return unavailable("当前参数无法可靠估算重开收益");
 
     const x = estimate.isEnhancing
@@ -1007,7 +1076,6 @@ export function createProgressTracker({
     }
 
     const ideal = estimate.attemptsLeft * interval + model.tail;
-    const timeoutAt = String(progress.timeoutAt || "");
     const wsMatched = Boolean(
       skillingHealth.wsAnchored &&
       timeoutAt &&
@@ -1031,29 +1099,49 @@ export function createProgressTracker({
       : model.evaluate(estimate.attemptsLeft, clampedX, clampedWait);
     if (!evaluated) return null;
 
-    // 预计算下一轮 3 种结果（失败 / 成功 / 双倍），避免下包到达时重复 DP 求解
-    const nextOutcomes = annotateNextOutcomes(model.previewNext?.(estimate.attemptsLeft, clampedX));
-    if (nextOutcomes) {
-      const byX = new Map();
-      for (const outcome of nextOutcomes) {
-        if (!byX.has(outcome.nextX)) byX.set(outcome.nextX, outcome);
-      }
-      skillingPrecomputed = {
-        key: buildSkillingPrecomputeKey(
-          timeoutAt,
-          estimate.isEnhancing,
-          goal,
-          estimate.successChance,
-          estimate.doubleChance,
-          Math.max(1, finiteNumber(progress.actionTimeMs, interval * 1000)),
-          timing
-        ),
-        attemptsLeft: estimate.attemptsLeft - 1,
-        model,
-        byX
-      };
+    // 复用同次动作缓存的 nextOutcomes，避免每秒心跳重复跑 previewNext 和重建预计算表
+    let nextOutcomes;
+    if (cachedAction && cachedAction.modelKey === modelKey && cachedAction.clampedX === clampedX) {
+      nextOutcomes = cachedAction.nextOutcomes;
     } else {
-      skillingPrecomputed = null;
+      nextOutcomes = annotateNextOutcomes(model.previewNext?.(estimate.attemptsLeft, clampedX));
+      if (nextOutcomes) {
+        const byX = new Map();
+        for (const outcome of nextOutcomes) {
+          if (!byX.has(outcome.nextX)) byX.set(outcome.nextX, outcome);
+        }
+        skillingPrecomputed = {
+          key: modelKey,
+          attemptsLeft: estimate.attemptsLeft - 1,
+          model,
+          byX
+        };
+      } else {
+        skillingPrecomputed = null;
+      }
+      const { precomputedHit: _ignoredPreHit, ...baseEstimateSnapshot } = estimate;
+      void _ignoredPreHit;
+      skillingCurrentActionCache = {
+        timeoutAt,
+        actionCounter: counter,
+        isEnhancing: estimate.isEnhancing,
+        successRate: progress.successRate,
+        doubleProgressChance: progress.doubleProgressChance,
+        actionTimeMs: progress.actionTimeMs,
+        progressPerAction: estimate.isEnhancing ? undefined : progress.progressPerAction,
+        targetValue: estimate.isEnhancing ? progress.targetLevel : progress.targetWorkValue,
+        currentValue: estimate.isEnhancing
+          ? progress.currentEnhLevel
+          : (progress.currentWorkValue ?? progress.currentProgress),
+        restartEnabled: true,
+        timingRestart: timing.restart,
+        timingRetry: timing.retry,
+        modelKey,
+        clampedX,
+        baseEstimate: baseEstimateSnapshot,
+        model,
+        nextOutcomes
+      };
     }
 
     const progressKey = estimate.isEnhancing
@@ -1100,6 +1188,33 @@ export function createProgressTracker({
     };
   }
 
+  function tryMatchCurrentActionSkillingCache(progress, isAdviceOn) {
+    const c = skillingCurrentActionCache;
+    if (!c || c.restartEnabled !== isAdviceOn) return null;
+    const isEnhancing = progress.targetLevel !== null && progress.targetLevel !== undefined;
+    if (
+      c.isEnhancing !== isEnhancing ||
+      c.timeoutAt !== String(progress.timeoutAt || "") ||
+      c.actionCounter !== progress.actionCounter ||
+      c.successRate !== progress.successRate ||
+      c.doubleProgressChance !== progress.doubleProgressChance ||
+      c.actionTimeMs !== progress.actionTimeMs
+    ) {
+      return null;
+    }
+    const targetValue = isEnhancing ? progress.targetLevel : progress.targetWorkValue;
+    const currentValue = isEnhancing
+      ? progress.currentEnhLevel
+      : (progress.currentWorkValue ?? progress.currentProgress);
+    if (c.targetValue !== targetValue || c.currentValue !== currentValue) return null;
+    if (!isEnhancing && c.progressPerAction !== progress.progressPerAction) return null;
+    if (isAdviceOn) {
+      const timing = getEffectiveRestartTiming(getGameTravelTiming());
+      if (!timing || c.timingRestart !== timing.restart || c.timingRetry !== timing.retry) return null;
+    }
+    return { ...c.baseEstimate, _cachedAction: c };
+  }
+
   function computeLiveSkillingEstimate(progress, nowMs = Date.now()) {
     const interval = Number(progress?.actionTimeMs);
     if (
@@ -1111,17 +1226,43 @@ export function createProgressTracker({
     ) {
       return null;
     }
+    const isAdviceOn = restartEnabled();
     const estimate =
-      tryBuildPrecomputedSkillingEstimate(progress) || computeLiveSkillingClearChance(progress, skillingMath);
+      tryMatchCurrentActionSkillingCache(progress, isAdviceOn) ||
+      tryBuildPrecomputedSkillingEstimate(progress) ||
+      computeLiveSkillingClearChance(progress, skillingMath);
     if (!estimate) return null;
     if (!estimate.isEnhancing) {
       estimate.progressPerSuccess = getEffectiveSkillingProgressPerSuccess(progress.progressPerAction);
     }
-    if (restartEnabled()) {
+    if (isAdviceOn) {
       estimate.restart = evaluateSkillingRestart(progress, estimate, nowMs);
       if (estimate.restart && Number.isFinite(estimate.restart.freshChance)) {
         estimate.freshChance = estimate.restart.freshChance;
       }
+    } else if (!estimate._cachedAction) {
+      const isEnhancing = estimate.isEnhancing;
+      skillingCurrentActionCache = {
+        timeoutAt: String(progress.timeoutAt || ""),
+        actionCounter: progress.actionCounter,
+        isEnhancing,
+        successRate: progress.successRate,
+        doubleProgressChance: progress.doubleProgressChance,
+        actionTimeMs: progress.actionTimeMs,
+        progressPerAction: isEnhancing ? undefined : progress.progressPerAction,
+        targetValue: isEnhancing ? progress.targetLevel : progress.targetWorkValue,
+        currentValue: isEnhancing ? progress.currentEnhLevel : (progress.currentWorkValue ?? progress.currentProgress),
+        restartEnabled: false,
+        timingRestart: null,
+        timingRetry: null,
+        modelKey: "",
+        clampedX: -1,
+        baseEstimate: { ...estimate },
+        model: null,
+        nextOutcomes: null
+      };
+    } else {
+      delete estimate._cachedAction;
     }
     return estimate;
   }
@@ -1194,12 +1335,27 @@ export function createProgressTracker({
     return { stats: null, loading: false, profile };
   }
 
+  function isCurrentResumeRequest(req, nowMs = Date.now()) {
+    if (!req || destroyed || !liveLabyrinthContextActive || !inLiveCombat) return false;
+    if (nowMs - finiteNumber(req.capturedAtMs, nowMs) > LIVE_COMBAT_RESUME_MAX_AGE_MS) return false;
+    if (req.inputRevision !== undefined && req.inputRevision !== getInputRevision()) return false;
+    const liveState = getGameState();
+    if (!liveState?.characterLabyrinth) return false;
+    const liveBattleId =
+      liveState.battleId !== null && liveState.battleId !== undefined ? String(liveState.battleId) : "";
+    if (liveBattleId && req.battleId && liveBattleId !== req.battleId) return false;
+    const liveRoomKey = getCurrentPathRoomKey(liveState);
+    if (liveRoomKey && req.roomKey && liveRoomKey !== req.roomKey) return false;
+    return true;
+  }
+
   function executeCombatResumeRequest(req) {
     if (destroyed || !combatWorkerPool) return;
+    if (!isCurrentResumeRequest(req, Date.now())) return;
     const runSeq = ++combatResume.seq;
     combatResume.inFlight = true;
     combatResume.lastSolvedKey = req.key;
-    combatResume.lastSolvedAtMs = Date.now();
+    combatResume.lastSolvedBattleElapsed = finiteNumber(req.resumeState?.elapsedSeconds, -1);
     Promise.resolve(
       runResumeSim({
         playerDto: req.playerDto,
@@ -1213,7 +1369,10 @@ export function createProgressTracker({
       })
     )
       .then((stats) => {
-        if (destroyed || combatResume.seq !== runSeq || !stats) return;
+        if (destroyed || combatResume.seq !== runSeq) return;
+        combatResume.inFlight = false;
+        combatResume.lastSolvedAtMs = Date.now();
+        if (!stats || !isCurrentResumeRequest(req, combatResume.lastSolvedAtMs)) return;
         combatResume.result = {
           seq: runSeq,
           battleId: req.battleId,
@@ -1221,24 +1380,28 @@ export function createProgressTracker({
           monsterHrid: req.monsterHrid,
           roomLevel: req.roomLevel,
           profileHash: req.profileHash,
-          solvedAtMs: Date.now(),
+          capturedAtMs: finiteNumber(req.capturedAtMs, combatResume.lastSolvedAtMs),
+          solvedAtMs: combatResume.lastSolvedAtMs,
           trackingCompleteness: req.resumeState?.trackingCompleteness || "partial",
           stats
         };
         lastLiveToken = "";
-        refresh(getGameState());
+        refresh(getGameState(), null, { skipResumeSchedule: true });
       })
       .catch(() => {
+        if (combatResume.seq === runSeq) {
+          combatResume.inFlight = false;
+          combatResume.lastSolvedAtMs = Date.now();
+        }
         /* 保持实时战斗监控可用 */
       })
       .finally(() => {
+        if (combatResume.seq !== runSeq) return;
         combatResume.inFlight = false;
         if (!destroyed && combatResume.pendingRequest) {
           const next = combatResume.pendingRequest;
           combatResume.pendingRequest = null;
-          if (next.key !== combatResume.lastSolvedKey || Date.now() - combatResume.lastSolvedAtMs >= 900) {
-            executeCombatResumeRequest(next);
-          }
+          scheduleCombatResumeSolve(next, Date.now());
         }
       });
   }
@@ -1251,7 +1414,6 @@ export function createProgressTracker({
       combatResume.pendingRequest = fullReq;
       return;
     }
-    if (key === combatResume.lastSolvedKey && nowMs - combatResume.lastSolvedAtMs < 900) return;
 
     const hasExistingForBattle = Boolean(
       combatResume.result &&
@@ -1259,26 +1421,44 @@ export function createProgressTracker({
       combatResume.result.roomKey === req.roomKey &&
       combatResume.result.monsterHrid === req.monsterHrid
     );
-    if (!hasExistingForBattle) {
+    const elapsedInBattle = finiteNumber(req.resumeState?.elapsedSeconds, 0);
+    const minIntervalMs =
+      hasExistingForBattle && elapsedInBattle < LIVE_COMBAT_RESUME_WARMUP_SECONDS
+        ? LIVE_COMBAT_RESUME_WARMUP_INTERVAL_MS
+        : LIVE_COMBAT_RESUME_MIN_INTERVAL_MS;
+    const sinceLastSolve =
+      combatResume.lastSolvedAtMs > 0 ? Math.max(0, nowMs - combatResume.lastSolvedAtMs) : Infinity;
+    const battleAdvancedMs =
+      hasExistingForBattle && combatResume.lastSolvedBattleElapsed >= 0
+        ? Math.max(0, (elapsedInBattle - combatResume.lastSolvedBattleElapsed) * 1000)
+        : Infinity;
+    const effectiveGapMs = Math.max(sinceLastSolve, battleAdvancedMs);
+
+    if (key === combatResume.lastSolvedKey && effectiveGapMs < minIntervalMs) return;
+
+    if (!hasExistingForBattle || combatResume.lastSolvedAtMs === 0 || effectiveGapMs >= minIntervalMs) {
       if (combatResume.debounceTimerId) {
         timers.clearTimeout(combatResume.debounceTimerId);
         combatResume.debounceTimerId = 0;
       }
+      combatResume.pendingRequest = null;
       executeCombatResumeRequest(fullReq);
       return;
     }
+
     combatResume.pendingRequest = fullReq;
     if (combatResume.debounceTimerId) return;
+    const delayMs = Math.max(LIVE_COMBAT_RESUME_DEBOUNCE_MS, minIntervalMs - effectiveGapMs);
     combatResume.debounceTimerId = timers.setTimeout(() => {
       combatResume.debounceTimerId = 0;
       if (destroyed || combatResume.inFlight || !combatResume.pendingRequest) return;
       const next = combatResume.pendingRequest;
       combatResume.pendingRequest = null;
       executeCombatResumeRequest(next);
-    }, LIVE_COMBAT_RESUME_DEBOUNCE_MS);
+    }, delayMs);
   }
 
-  function computeLiveCombatEstimate(state, nowMs = Date.now()) {
+  function computeLiveCombatEstimate(state, nowMs = Date.now(), options = {}) {
     if (!state?.characterLabyrinth) return null;
     const hp = readLiveCombatHpSnapshot(state);
     if (!hp) return null;
@@ -1305,6 +1485,37 @@ export function createProgressTracker({
         roomLevel,
         playerDto: profile.playerDto,
         characterId: state?.character?.id ?? null
+      };
+    }
+
+    if (combatTracker.state.lastWsBattleId && stateBattleId && combatTracker.state.lastWsBattleId !== stateBattleId) {
+      resetCombatGate("");
+      return {
+        mode: "combat",
+        isCombat: true,
+        roomKey,
+        roomName,
+        roomLevel,
+        monsterHrid: roomMonsterHrid,
+        battleMonsterHrid,
+        battleId: stateBattleId,
+        isDryad,
+        remainingHpRatio: hp.remainingHpRatio,
+        playerHpRatio: hp.playerHpRatio,
+        playerMpRatio: hp.playerMpRatio,
+        monsterCurrentHp: hp.monsterCurrentHp,
+        monsterMaxHp: hp.monsterMaxHp,
+        elapsedSeconds: 0,
+        remainingSeconds: NaN,
+        staleSeconds: 0,
+        wsAnchored: false,
+        loading: false,
+        dataHealth: "mismatch",
+        confidenceLevel: "unavailable",
+        clearChance: null,
+        freshChance: null,
+        restart: null,
+        restartUnavailable: "战斗编号与实时数据包不一致，等待状态同步"
       };
     }
 
@@ -1411,6 +1622,7 @@ export function createProgressTracker({
 
     const resumeSnapshot = combatTracker.buildResumeSnapshot(nowMs, { elapsedSeconds: synced.elapsedSeconds });
     if (
+      !options.skipResumeSchedule &&
       !isStale &&
       profile?.playerDto &&
       resumeSnapshot &&
@@ -1425,6 +1637,10 @@ export function createProgressTracker({
           monsterHrid: roomMonsterHrid,
           roomLevel: Math.max(1, roomLevel || 1),
           profileHash: profile.profileHash || "",
+          curveKey: profile.curveKey || "",
+          inputRevision: getInputRevision(),
+          capturedAtMs: nowMs,
+          lastPacketLocalMs: combatTracker.state.lastPacketLocalMs || 0,
           playerDto: profile.playerDto,
           mazeCrateItemHrids: profile.mazeCrateItemHrids || [],
           resumeState: resumeSnapshot
@@ -1441,7 +1657,7 @@ export function createProgressTracker({
       cachedResume.monsterHrid === roomMonsterHrid &&
       cachedResume.roomLevel === Math.max(1, roomLevel || 1) &&
       (!profile?.profileHash || !cachedResume.profileHash || cachedResume.profileHash === profile.profileHash) &&
-      nowMs - cachedResume.solvedAtMs <= LIVE_COMBAT_RESUME_MAX_AGE_MS
+      nowMs - finiteNumber(cachedResume.capturedAtMs, cachedResume.solvedAtMs) <= LIVE_COMBAT_RESUME_MAX_AGE_MS
     );
 
     const isAdviceOn = restartEnabled();
@@ -1645,19 +1861,41 @@ export function createProgressTracker({
 
   function refresh(stateOverride = null, roomProgressOverride = null, options = {}) {
     if (destroyed) return null;
-    const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
+    let resolvedProgressOverride = roomProgressOverride;
+    let resolvedOptions = options;
+    if (
+      roomProgressOverride &&
+      typeof roomProgressOverride === "object" &&
+      (!options || Object.keys(options).length === 0) &&
+      ("skipResumeSchedule" in roomProgressOverride ||
+        "force" in roomProgressOverride ||
+        "nowMs" in roomProgressOverride) &&
+      !("actionCounter" in roomProgressOverride) &&
+      !("timeoutAt" in roomProgressOverride) &&
+      !("targetWorkValue" in roomProgressOverride) &&
+      !("targetLevel" in roomProgressOverride)
+    ) {
+      resolvedProgressOverride = null;
+      resolvedOptions = roomProgressOverride;
+    }
+    const nowMs = Number.isFinite(Number(resolvedOptions?.nowMs)) ? Number(resolvedOptions.nowMs) : Date.now();
     const resolvedState = stateOverride && typeof stateOverride === "object" ? stateOverride : getGameState();
     onQuickRestartNotify?.("state_sync", resolvedState);
 
     if (resolvedState && typeof resolvedState === "object") {
-      liveLabyrinthContextActive = Boolean(resolvedState.characterLabyrinth || resolvedState.labyrinthRoomProgress);
+      inLiveCombat = Boolean(
+        resolvedState.characterLabyrinth &&
+        Array.isArray(resolvedState.labyrinthBattleMonsters) &&
+        resolvedState.labyrinthBattleMonsters.length > 0
+      );
+      liveLabyrinthContextActive = isInActiveLabyrinthChallenge(resolvedState);
     }
 
     const stateRoomProgress =
       resolvedState && typeof resolvedState === "object" ? resolvedState.labyrinthRoomProgress || null : null;
-    let roomProgress = roomProgressOverride || stateRoomProgress;
+    let roomProgress = resolvedProgressOverride || stateRoomProgress;
     if (
-      !roomProgressOverride &&
+      !resolvedProgressOverride &&
       stateRoomProgress &&
       lastRoomProgressOverride &&
       String(stateRoomProgress.timeoutAt || "") &&
@@ -1670,8 +1908,14 @@ export function createProgressTracker({
     }
 
     if (roomProgress) {
-      lastRoomProgressOverride = roomProgressOverride || roomProgress;
+      if (latestLiveEstimate?.isCombat || inLiveCombat) {
+        combatTracker.reset({ clearWsBattleId: true });
+        resetCombatGate("");
+        resetCombatResume();
+      }
+      lastRoomProgressOverride = resolvedProgressOverride || roomProgress;
       liveLabyrinthContextActive = true;
+      inLiveCombat = false;
       if (restartEnabled() && !getGameTravelTiming()) void loadGameTravelTiming?.();
       const pathRoomKey = resolvedState ? getCurrentPathRoomKey(resolvedState) : "";
       const pathRoom = pathRoomKey ? getRoomAtKey(resolvedState, pathRoomKey) : null;
@@ -1683,7 +1927,12 @@ export function createProgressTracker({
         clearLiveDisplay();
         return null;
       }
-      if (!options.force && progressToken === lastLiveToken && latestLiveEstimate && !latestLiveEstimate.isCombat) {
+      if (
+        !resolvedOptions?.force &&
+        progressToken === lastLiveToken &&
+        latestLiveEstimate &&
+        !latestLiveEstimate.isCombat
+      ) {
         return { estimate: latestLiveEstimate, unchanged: true };
       }
 
@@ -1729,16 +1978,20 @@ export function createProgressTracker({
       Array.isArray(resolvedState.labyrinthBattleMonsters) &&
       resolvedState.labyrinthBattleMonsters.length > 0
     ) {
+      liveLabyrinthContextActive = true;
+      inLiveCombat = true;
       if (restartEnabled() && !getGameTravelTiming()) void loadGameTravelTiming?.();
       const combatToken = buildCombatLiveToken(resolvedState, nowMs);
       if (!combatToken) {
         clearLiveDisplay();
         return null;
       }
-      if (!options.force && combatToken === lastLiveToken && latestLiveEstimate?.isCombat) {
+      if (!resolvedOptions?.force && combatToken === lastLiveToken && latestLiveEstimate?.isCombat) {
         return { estimate: latestLiveEstimate, unchanged: true };
       }
-      const estimate = computeLiveCombatEstimate(resolvedState, nowMs);
+      const estimate = computeLiveCombatEstimate(resolvedState, nowMs, {
+        skipResumeSchedule: Boolean(resolvedOptions?.skipResumeSchedule)
+      });
       if (!estimate) {
         clearLiveDisplay();
         return null;
@@ -1768,7 +2021,7 @@ export function createProgressTracker({
     const nowMs = Date.now();
 
     if (type === "actions_updated") {
-      onQuickRestartNotify?.("actions_updated", null);
+      onQuickRestartNotify?.("action_packet", null);
       return;
     }
 
@@ -1778,31 +2031,60 @@ export function createProgressTracker({
       const hasCharLab = Object.prototype.hasOwnProperty.call(msg, "characterLabyrinth");
       if (hasLabyrinth || hasCharLab) {
         const labPayload = hasLabyrinth ? msg.labyrinth : msg.characterLabyrinth;
-        liveLabyrinthContextActive = Boolean(labPayload && labPayload.isActive !== false);
-        if (!liveLabyrinthContextActive) {
+        const payloadActive = Boolean(labPayload && labPayload.isActive !== false);
+        if (!payloadActive) {
+          liveLabyrinthContextActive = false;
+          inLiveCombat = false;
           resetCombatGate("");
           resetCombatResume();
+        } else {
+          const state = (getState ? getState() : null) || getGameState();
+          const hasExplicitNonLabAction =
+            Array.isArray(state?.characterActions) &&
+            state.characterActions.length > 0 &&
+            !isExploringLabyrinth(state) &&
+            !state?.labyrinthRoomProgress &&
+            !(Array.isArray(state?.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0);
+          liveLabyrinthContextActive = !hasExplicitNonLabAction;
         }
       }
-      onQuickRestartNotify?.("labyrinth_updated", null);
+      onQuickRestartNotify?.("action_packet", null);
       return;
     }
 
     if (type === "labyrinth_room_progress") {
       recordLiveSkillingPacket(msg, nowMs);
-      const state = getState ? getState() : getGameState();
-      refresh(state, msg, { nowMs });
-      onRoomLogProgress?.(msg, state);
-      onQuickRestartNotify?.("labyrinth_room_progress", state);
+      const packetTimeoutAt = String(msg.timeoutAt || "");
+      const runProgressUpdate = () => {
+        if (destroyed) return;
+        if (packetTimeoutAt && skillingHealth.timeoutAt && skillingHealth.timeoutAt !== packetTimeoutAt) return;
+        const state = (getState ? getState() : null) || getGameState();
+        refresh(state, msg, { nowMs });
+        onRoomLogProgress?.(msg, state);
+        onQuickRestartNotify?.("action_packet", null);
+      };
+      if (typeof queueMicrotask === "function") queueMicrotask(runProgressUpdate);
+      else runProgressUpdate();
       return;
     }
 
     if (type === "new_battle") {
-      if (!liveLabyrinthContextActive) {
-        const state = getState ? getState() : getGameState();
-        liveLabyrinthContextActive = Boolean(state?.characterLabyrinth);
+      const state = (getState ? getState() : null) || getGameState();
+      if (!isLabyrinthNewBattle(msg, state)) {
+        inLiveCombat = false;
+        liveLabyrinthContextActive = isInActiveLabyrinthChallenge(state);
+        if (combatRefreshTimerId) {
+          timers.clearTimeout(combatRefreshTimerId);
+          combatRefreshTimerId = 0;
+        }
+        combatTracker.reset({ clearWsBattleId: true });
+        resetCombatGate("");
+        resetCombatResume();
+        if (latestLiveEstimate?.isCombat) clearLiveDisplay();
+        return;
       }
-      if (!liveLabyrinthContextActive) return;
+      liveLabyrinthContextActive = true;
+      inLiveCombat = true;
       const trackerCtx = {
         initClientData: getInitClientData(),
         roomKey: lastCombatContext?.roomKey || combatTracker.state.roomKey || "",
@@ -1814,11 +2096,11 @@ export function createProgressTracker({
       resetCombatGate("");
       resetCombatResume();
       scheduleCombatRefresh();
-      onQuickRestartNotify?.("new_battle", null);
+      onQuickRestartNotify?.("action_packet", null);
       return;
     }
 
-    if (!liveLabyrinthContextActive) return;
+    if (!liveLabyrinthContextActive || !inLiveCombat) return;
 
     if (type === "battle_updated" || type === "battle_consumable_ability_updated") {
       const trackerCtx = {
@@ -1893,11 +2175,32 @@ export function createProgressTracker({
     lastObservedPathRoomKey = currentKey || "";
   }
 
+  function getDisplaySignatureCached(state) {
+    const labyrinth = state?.characterLabyrinth;
+    if (!labyrinth) return "";
+    const identity = String(getIdentity() || "");
+    const startedAt = String(labyrinth.startedAt || "");
+    const floor = Math.max(0, Math.floor(finiteNumber(labyrinth.currentFloor, 0)));
+    if (
+      displaySigCache.identity === identity &&
+      displaySigCache.startedAt === startedAt &&
+      displaySigCache.floor === floor &&
+      displaySigCache.sig
+    ) {
+      return displaySigCache.sig;
+    }
+    const sig = getLabyrinthDisplaySignature(state, identity);
+    displaySigCache = { identity, startedAt, floor, sig };
+    return sig;
+  }
+
   function resetAutoRecalcState() {
     autoRecalcArmed = false;
     autoRecalcSignature = "";
     lastCalculableEntries = new Set();
     pendingAutoRecalcKeys.clear();
+    autoRecalcBaselineVersion += 1;
+    autoRecalcCache = null;
     if (autoRecalcTimerId) {
       timers.clearTimeout(autoRecalcTimerId);
       autoRecalcTimerId = 0;
@@ -1907,21 +2210,54 @@ export function createProgressTracker({
   function updateAutoRecalcBaseline(state) {
     const snapshot = getCalculableRoomSnapshot(state);
     autoRecalcArmed = true;
-    autoRecalcSignature = getLabyrinthDisplaySignature(state, getIdentity());
+    autoRecalcSignature = getDisplaySignatureCached(state);
     lastCalculableEntries = new Set(snapshot.entries);
+    autoRecalcBaselineVersion += 1;
+    autoRecalcCache = null;
   }
 
   function getNewCalculableRoomKeys(state) {
     if (!autoRecalcArmed || isManualUpdateRunning()) return [];
-    if (!state?.characterLabyrinth || !Array.isArray(state.characterLabyrinth.roomData)) return [];
-    const signature = getLabyrinthDisplaySignature(state, getIdentity());
+    const labyrinth = state?.characterLabyrinth;
+    const roomData = labyrinth?.roomData;
+    if (!labyrinth || !Array.isArray(roomData)) return [];
+    const identity = String(getIdentity() || "");
+    const startedAt = String(labyrinth.startedAt || "");
+    const currentFloor = Math.max(0, Math.floor(finiteNumber(labyrinth.currentFloor, 0)));
+    const resultsRevision =
+      typeof resultsStore?.getRoomResultsRevision === "function" ? resultsStore.getRoomResultsRevision() : -1;
+
+    if (
+      autoRecalcCache &&
+      autoRecalcCache.roomDataRef === roomData &&
+      autoRecalcCache.identity === identity &&
+      autoRecalcCache.startedAt === startedAt &&
+      autoRecalcCache.currentFloor === currentFloor &&
+      autoRecalcCache.baselineVersion === autoRecalcBaselineVersion &&
+      autoRecalcCache.resultsRevision === resultsRevision
+    ) {
+      return autoRecalcCache.keys.slice();
+    }
+
+    const signature = getDisplaySignatureCached(state);
     if (!signature) return [];
     if (autoRecalcSignature && signature !== autoRecalcSignature) {
       resetAutoRecalcState();
       return [];
     }
     const snapshot = getCalculableRoomSnapshot(state);
-    if (!snapshot.entries.length) return [];
+    if (!snapshot.entries.length) {
+      autoRecalcCache = {
+        roomDataRef: roomData,
+        identity,
+        startedAt,
+        currentFloor,
+        baselineVersion: autoRecalcBaselineVersion,
+        resultsRevision,
+        keys: []
+      };
+      return [];
+    }
     const added = [];
     const seen = new Set();
     for (const entry of snapshot.entries) {
@@ -1933,15 +2269,26 @@ export function createProgressTracker({
       seen.add(roomKey);
       added.push(roomKey);
     }
-    return added;
+    autoRecalcCache = {
+      roomDataRef: roomData,
+      identity,
+      startedAt,
+      currentFloor,
+      baselineVersion: autoRecalcBaselineVersion,
+      resultsRevision,
+      keys: added
+    };
+    return added.slice();
   }
 
   function scheduleAutoRecalcIfNeeded(state) {
     if (destroyed || isManualUpdateRunning()) return;
     if (!autoRecalcArmed && state?.characterLabyrinth && getInitClientData()) {
       autoRecalcArmed = true;
-      autoRecalcSignature = getLabyrinthDisplaySignature(state, getIdentity());
+      autoRecalcSignature = getDisplaySignatureCached(state);
       lastCalculableEntries = new Set();
+      autoRecalcBaselineVersion += 1;
+      autoRecalcCache = null;
     }
     const roomKeys = getNewCalculableRoomKeys(state);
     for (const key of roomKeys) pendingAutoRecalcKeys.add(key);
@@ -1951,7 +2298,9 @@ export function createProgressTracker({
       if (destroyed || isManualUpdateRunning()) return;
       const latestState = getGameState();
       for (const key of getNewCalculableRoomKeys(latestState)) pendingAutoRecalcKeys.add(key);
-      const keysToRecalc = Array.from(pendingAutoRecalcKeys);
+      const keysToRecalc = Array.from(pendingAutoRecalcKeys).filter(
+        (key) => !resultsStore?.isRoomResultDisplayable || resultsStore.isRoomResultDisplayable(latestState, key)
+      );
       pendingAutoRecalcKeys.clear();
       if (keysToRecalc.length) onAutoRecalcRooms?.(keysToRecalc);
     }, AUTO_RECALC_DEBOUNCE_MS);
@@ -2010,6 +2359,7 @@ export function createProgressTracker({
     getLatestEstimate: () => latestLiveEstimate,
     getLastDisplaySignature: () => lastDisplaySignature,
     isLiveContextActive: () => liveLabyrinthContextActive,
+    isInLiveCombat: () => inLiveCombat,
     destroy
   });
 }

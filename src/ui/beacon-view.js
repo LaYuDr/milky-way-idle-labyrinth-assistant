@@ -33,7 +33,8 @@ export function createBeaconView({
   doc = globalThis.document,
   win = doc?.defaultView || globalThis.window || globalThis,
   storage = null,
-  onCountChange = null
+  onCountChange = null,
+  managedLayout = false
 } = {}) {
   const store = resolveGlobalStorage(win, storage);
 
@@ -98,6 +99,7 @@ export function createBeaconView({
   let map = null;
   let analysis = null;
   let analysisKey = "";
+  let lastUsedAnalysisRef = null;
   let strategy = "speed";
   let gainBeacon = null;
   let currentPlan = null;
@@ -114,9 +116,8 @@ export function createBeaconView({
   let lastGridWidth = -1;
   let lastGridHeight = -1;
   let lastPinZoom = "";
-  let observedGrid = null;
-  let gridResizeObserver = null;
-  let gridStyleObserver = null;
+  let lastBeaconMode = false;
+  let resizeRafId = null;
 
   const pinMap = new Map();
   const fillMap = new Map();
@@ -209,27 +210,6 @@ export function createBeaconView({
       pinMarker: null,
       placed: false
     };
-  }
-
-  function unobserveGrid() {
-    gridResizeObserver?.disconnect?.();
-    gridStyleObserver?.disconnect?.();
-    observedGrid = null;
-  }
-
-  function observeGrid(grid) {
-    if (grid === observedGrid) return;
-    unobserveGrid();
-    observedGrid = grid || null;
-    if (!observedGrid) return;
-    if (typeof win?.ResizeObserver === "function") {
-      gridResizeObserver ||= new win.ResizeObserver(() => layout(false));
-      gridResizeObserver.observe(observedGrid);
-    }
-    if (typeof win?.MutationObserver === "function") {
-      gridStyleObserver ||= new win.MutationObserver(() => layout(false));
-      gridStyleObserver.observe(observedGrid, { attributes: true, attributeFilter: ["style"] });
-    }
   }
 
   function clearMarkers() {
@@ -325,16 +305,16 @@ export function createBeaconView({
     return marker;
   }
 
-  function syncPins(points, forceLayout = false) {
+  function preparePinsRead(points, forceLayout = false) {
     const gridZoom = map?.grid?.style?.zoom || "";
     const zoomChanged = gridZoom !== lastPinZoom;
     const desired = new Map(points.map((point, i) => [point.id, String(i + 1)]));
 
+    const toRemove = [];
     for (const [id, entry] of pinMap.entries()) {
       const nextCell = map?.nodes?.[id];
       if (!desired.has(id) || entry.cell !== nextCell || (entry.marker && !entry.marker.isConnected)) {
-        entry.marker?.remove?.();
-        pinMap.delete(id);
+        toRemove.push(id);
       }
     }
 
@@ -355,13 +335,18 @@ export function createBeaconView({
       ) {
         unchanged.push({ existing, label });
       } else {
-        toMeasure.push({ id, cell, label, existing, siblingCount });
+        toMeasure.push({ id, cell, label, existing, siblingCount, placement: measurePinPlacement(id) });
       }
     }
+    return { gridZoom, toRemove, unchanged, toMeasure };
+  }
 
-    // 读阶段集中测量，写阶段集中更新，避免读-写交替回流
-    for (const item of toMeasure) item.placement = measurePinPlacement(item.id);
-
+  function commitPinsWrite({ gridZoom, toRemove, unchanged, toMeasure }) {
+    for (const id of toRemove) {
+      const entry = pinMap.get(id);
+      entry?.marker?.remove?.();
+      pinMap.delete(id);
+    }
     for (const { existing, label } of unchanged) {
       if (existing.marker && existing.label !== label) existing.marker.textContent = label;
       existing.label = label;
@@ -373,21 +358,24 @@ export function createBeaconView({
     lastPinZoom = gridZoom;
   }
 
-  // P1 修复：直接按固定 32×20 尺寸先完成全部几何读取与槽位求解，再一次性写入 DOM（零插入后读 offsetWidth 回流）
-  function placeHover(forceLayout = false) {
+  // 严格读写分离：先完成全部悬停几何读取，再统一提交 DOM 写入
+  function measureHoverPlacement(forceLayout = false, nextPinIds = null) {
     const id = map?.beaconHover;
     const count = map?.beaconPreviewCount;
     const cell = Number.isInteger(id) ? map?.nodes?.[id] : null;
     if (!map?.beaconMode || !cell?.isConnected || !Number.isInteger(count) || count < 0) {
-      clearHover();
-      return;
+      return { action: "clear" };
     }
 
     const gridZoom = map.grid?.style?.zoom || "";
     const cellClientW = cell.clientWidth;
     const cellClientH = cell.clientHeight;
     const siblingCount = nonBeaconChildCount(cell);
-    const pinMarker = pinMap.get(id)?.marker || null;
+    const pinMarker = nextPinIds
+      ? nextPinIds.has(id)
+        ? pinMap.get(id)?.marker || true
+        : null
+      : pinMap.get(id)?.marker || null;
     if (
       !forceLayout &&
       hoverState.cell === cell &&
@@ -398,32 +386,27 @@ export function createBeaconView({
       hoverState.pinMarker === pinMarker &&
       (!hoverState.placed || (hoverPreview.parentElement === cell && !hoverPreview.hidden))
     ) {
-      if (hoverState.placed && hoverState.count !== count) {
-        hoverPreview.textContent = `+${count}`;
-        hoverPreview.setAttribute("aria-label", `本次可新揭示 ${count} 格`);
-        hoverState.count = count;
-      }
-      return;
+      return { action: "reuse", count };
     }
 
-    // 1. 纯读阶段
     const rect = cell.getBoundingClientRect();
     const cellOffsetW = cell.offsetWidth;
     const cellOffsetH = cell.offsetHeight;
     if (!rect.width || !rect.height || !cellOffsetW || !cellOffsetH) {
-      clearHover();
-      hoverState = {
-        cell,
-        id,
-        count,
-        zoom: gridZoom,
-        cellWidth: cellClientW,
-        cellHeight: cellClientH,
-        siblingCount,
-        pinMarker,
-        placed: false
+      return {
+        action: "unplaced",
+        state: {
+          cell,
+          id,
+          count,
+          zoom: gridZoom,
+          cellWidth: cellClientW,
+          cellHeight: cellClientH,
+          siblingCount,
+          pinMarker,
+          placed: false
+        }
       };
-      return;
     }
 
     const sx = rect.width / cellOffsetW;
@@ -471,24 +454,56 @@ export function createBeaconView({
         )
     );
 
-    // 2. 纯写阶段
     if (!slot) {
-      if (hoverPreview.parentElement) hoverPreview.remove();
-      hoverPreview.hidden = true;
-      hoverState = {
-        cell,
-        id,
-        count,
-        zoom: gridZoom,
-        cellWidth: cellClientW,
-        cellHeight: cellClientH,
-        siblingCount,
-        pinMarker,
-        placed: false
+      return {
+        action: "unplaced",
+        state: {
+          cell,
+          id,
+          count,
+          zoom: gridZoom,
+          cellWidth: cellClientW,
+          cellHeight: cellClientH,
+          siblingCount,
+          pinMarker,
+          placed: false
+        }
       };
-      return;
     }
 
+    return {
+      action: "place",
+      cell,
+      id,
+      count,
+      slot,
+      gridZoom,
+      cellClientW,
+      cellClientH,
+      siblingCount
+    };
+  }
+
+  function applyHoverPlacement(measured) {
+    if (!measured || measured.action === "clear") {
+      clearHover();
+      return;
+    }
+    if (measured.action === "reuse") {
+      if (hoverState.placed && hoverState.count !== measured.count) {
+        hoverPreview.textContent = `+${measured.count}`;
+        hoverPreview.setAttribute("aria-label", `本次可新揭示 ${measured.count} 格`);
+        hoverState.count = measured.count;
+      }
+      return;
+    }
+    if (measured.action === "unplaced") {
+      if (hoverPreview.parentElement) hoverPreview.remove();
+      hoverPreview.hidden = true;
+      hoverState = measured.state;
+      return;
+    }
+    const { cell, id, count, slot, gridZoom, cellClientW, cellClientH, siblingCount } = measured;
     hoverPreview.textContent = `+${count}`;
     hoverPreview.setAttribute("aria-label", `本次可新揭示 ${count} 格`);
     hoverPreview.style.left = `${slot[0]}px`;
@@ -503,52 +518,29 @@ export function createBeaconView({
       cellWidth: cellClientW,
       cellHeight: cellClientH,
       siblingCount,
-      pinMarker,
+      pinMarker: pinMap.get(id)?.marker || null,
       placed: true
     };
   }
 
-  function recordGridGeometry() {
+  function readGridGeometry() {
     const grid = map?.grid || null;
-    lastLayoutGrid = grid;
-    lastGridWidth = grid?.clientWidth ?? -1;
-    lastGridHeight = grid?.clientHeight ?? -1;
-    lastPinZoom = grid?.style?.zoom || "";
+    return {
+      grid,
+      width: grid?.clientWidth ?? -1,
+      height: grid?.clientHeight ?? -1,
+      zoom: grid?.style?.zoom || ""
+    };
   }
 
-  function render({ forceLayout = false } = {}) {
-    if (!map || container.hidden) {
-      currentPlan = null;
-      clearHover();
-      clearMarkers();
-      return;
-    }
+  function storeGridGeometry(geom) {
+    lastLayoutGrid = geom.grid;
+    lastGridWidth = geom.width;
+    lastGridHeight = geom.height;
+    lastPinZoom = geom.zoom;
+  }
 
-    const supply = map.beaconAdvice || {};
-    const available = Number.isInteger(supply.remaining) ? supply.remaining : 0;
-    const previousQuantity = quantity;
-    quantity = Math.min(preferredQuantity, quantityLimit());
-
-    const nextMeta = `${quantity}/${supply.remaining ?? "—"}`;
-    if (meta.textContent !== nextMeta) meta.textContent = nextMeta;
-    const tierName = TIER_NAMES[supply.item];
-    if (tierName) setElementTooltip(meta, `${tierName}探照灯 · 剩余 ${supply.remaining ?? "—"}`);
-
-    const nextMax = String(quantityLimit());
-    if (input.max !== nextMax) input.max = nextMax;
-    if (doc.activeElement !== input || quantity !== previousQuantity) {
-      const nextValue = String(quantity);
-      if (input.value !== nextValue) input.value = nextValue;
-    }
-    input.disabled = !analysis || !knownInventory();
-    minus.disabled = quantity === 0;
-    plus.disabled = !analysis || !knownInventory() || quantity >= map.cells.length;
-    plus.dataset.limit = String(unlockPending);
-    stepper.dataset.unlocked = String(unlocked);
-    input.dataset.overstock = String(quantity > available);
-    const nextDesc = unlockPending ? "再次激活可超出库存规划" : "到库存上限后，激活两次可解除限制";
-    if (plus.getAttribute("aria-description") !== nextDesc) plus.setAttribute("aria-description", nextDesc);
-
+  function computePlanAndText(supply, available) {
     let nextPlan = null;
     let nextTotalText = "";
     if (quantity === 0) {
@@ -593,13 +585,66 @@ export function createBeaconView({
         nextTotalText = `+${nextPlan.total}格揭示`;
       }
     }
+    return { nextPlan, nextTotalText };
+  }
+
+  function render({ forceLayout = false } = {}) {
+    if (!map || container.hidden) {
+      currentPlan = null;
+      lastBeaconMode = false;
+      clearHover();
+      clearMarkers();
+      return;
+    }
+
+    const supply = map.beaconAdvice || {};
+    const available = Number.isInteger(supply.remaining) ? supply.remaining : 0;
+    const previousQuantity = quantity;
+    quantity = Math.min(preferredQuantity, quantityLimit());
+    const { nextPlan, nextTotalText } = computePlanAndText(supply, available);
+    const nextPoints = nextPlan ? nextPlan.points : [];
+
+    // ===== Phase 1: 纯读阶段（在任何 DOM 写入前一次性完成所有几何测量，零连锁强制回流） =====
+    const needGeomRecord = forceLayout || map.grid !== lastLayoutGrid;
+    const gridGeom = needGeomRecord ? readGridGeometry() : null;
+    const pinOps = preparePinsRead(nextPoints, forceLayout);
+    const nextPinIds = new Set(nextPoints.map((p) => p.id));
+    const hoverMeasured = measureHoverPlacement(forceLayout, nextPinIds);
+
+    // ===== Phase 2: 纯写阶段 =====
+    const nextMeta = `${quantity}/${supply.remaining ?? "—"}`;
+    if (meta.textContent !== nextMeta) meta.textContent = nextMeta;
+    const tierName = TIER_NAMES[supply.item];
+    if (tierName) setElementTooltip(meta, `${tierName}探照灯 · 剩余 ${supply.remaining ?? "—"}`);
+
+    const nextMax = String(quantityLimit());
+    if (input.max !== nextMax) input.max = nextMax;
+    if (doc.activeElement !== input || quantity !== previousQuantity) {
+      const nextValue = String(quantity);
+      if (input.value !== nextValue) input.value = nextValue;
+    }
+    const nextInputDisabled = !analysis || !knownInventory();
+    if (input.disabled !== nextInputDisabled) input.disabled = nextInputDisabled;
+    const nextMinusDisabled = quantity === 0;
+    if (minus.disabled !== nextMinusDisabled) minus.disabled = nextMinusDisabled;
+    const nextPlusDisabled = !analysis || !knownInventory() || quantity >= map.cells.length;
+    if (plus.disabled !== nextPlusDisabled) plus.disabled = nextPlusDisabled;
+    const limitStr = String(unlockPending);
+    if (plus.dataset.limit !== limitStr) plus.dataset.limit = limitStr;
+    const unlockedStr = String(unlocked);
+    if (stepper.dataset.unlocked !== unlockedStr) stepper.dataset.unlocked = unlockedStr;
+    const overstockStr = String(quantity > available);
+    if (input.dataset.overstock !== overstockStr) input.dataset.overstock = overstockStr;
+    const nextDesc = unlockPending ? "再次激活可超出库存规划" : "到库存上限后，激活两次可解除限制";
+    if (plus.getAttribute("aria-description") !== nextDesc) plus.setAttribute("aria-description", nextDesc);
 
     if (total.textContent !== nextTotalText) total.textContent = nextTotalText;
     currentPlan = nextPlan;
-    syncPins(currentPlan ? currentPlan.points : [], forceLayout);
+    lastBeaconMode = Boolean(map.beaconMode);
+    commitPinsWrite(pinOps);
     syncFills();
-    placeHover(forceLayout);
-    if (forceLayout || map.grid !== lastLayoutGrid) recordGridGeometry();
+    applyHoverPlacement(hoverMeasured);
+    if (gridGeom) storeGridGeometry(gridGeom);
   }
 
   function setQuantity(value) {
@@ -659,6 +704,34 @@ export function createBeaconView({
     return Math.min(preferredQuantity, quantityLimit());
   }
 
+  function updateHover(nextMap) {
+    if (!nextMap || container.hidden) {
+      clearHover();
+      return;
+    }
+    map = nextMap;
+    const nextBeaconMode = Boolean(map.beaconMode);
+    const hoverMeasured = measureHoverPlacement(false);
+    if (nextBeaconMode !== lastBeaconMode) {
+      lastBeaconMode = nextBeaconMode;
+      syncFills();
+    }
+    applyHoverPlacement(hoverMeasured);
+    if (quantity > 0 && analysis && knownInventory()) {
+      const native = analysis?.candidates?.[map.beaconHover];
+      const mismatch =
+        map.beaconMode && native && map.beaconPreviewCount != null && native.count !== map.beaconPreviewCount;
+      if (mismatch) {
+        if (total.textContent !== "范围不一致") total.textContent = "范围不一致";
+      } else if (total.textContent === "范围不一致") {
+        const supply = map.beaconAdvice || {};
+        const available = Number.isInteger(supply.remaining) ? supply.remaining : 0;
+        const { nextTotalText } = computePlanAndText(supply, available);
+        if (total.textContent !== nextTotalText) total.textContent = nextTotalText;
+      }
+    }
+  }
+
   function update(nextMap, options = {}) {
     if (options.strategy !== undefined) {
       strategy = options.strategy === "gain" ? "gain" : "speed";
@@ -672,7 +745,6 @@ export function createBeaconView({
     }
 
     map = nextMap;
-    observeGrid(map.grid);
     container.hidden = false;
     const nextScope = JSON.stringify([map.floorKey, map.size, map.beaconAdvice?.item]);
     const remaining = map.beaconAdvice?.remaining;
@@ -708,7 +780,18 @@ export function createBeaconView({
     if (keyChanged) {
       analysisKey = nextKey;
       planCache.clear();
-      analysis = analyze(map, map.beaconAdvice?.item);
+      const attached = map.beaconAnalysis;
+      if (
+        attached &&
+        attached !== lastUsedAnalysisRef &&
+        attached.candidates &&
+        (!attached.item || attached.item === map.beaconAdvice?.item)
+      ) {
+        analysis = attached;
+        lastUsedAnalysisRef = attached;
+      } else {
+        analysis = analyze(map, map.beaconAdvice?.item);
+      }
     }
     render({ forceLayout: Boolean(options.forceLayout || keyChanged) });
   }
@@ -732,7 +815,6 @@ export function createBeaconView({
 
   function hide() {
     container.hidden = true;
-    unobserveGrid();
     clearHover();
     clearMarkers();
     map = null;
@@ -741,18 +823,38 @@ export function createBeaconView({
     scopeKey = null;
     currentPlan = null;
     analysisKey = "";
+    lastUsedAnalysisRef = null;
+    lastBeaconMode = false;
     lastLayoutGrid = null;
     lastGridWidth = -1;
     lastGridHeight = -1;
     planCache.clear();
   }
 
-  const onWindowResize = () => layout(false);
-  win?.addEventListener?.("resize", onWindowResize);
+  const onWindowResize = () => {
+    if (typeof win?.requestAnimationFrame === "function") {
+      if (resizeRafId !== null) return;
+      resizeRafId = win.requestAnimationFrame(() => {
+        resizeRafId = null;
+        layout(false);
+      });
+    } else {
+      layout(false);
+    }
+  };
+  if (!managedLayout) {
+    win?.addEventListener?.("resize", onWindowResize);
+  }
 
   function destroy() {
     hide();
-    win?.removeEventListener?.("resize", onWindowResize);
+    if (resizeRafId !== null) {
+      win?.cancelAnimationFrame?.(resizeRafId);
+      resizeRafId = null;
+    }
+    if (!managedLayout) {
+      win?.removeEventListener?.("resize", onWindowResize);
+    }
     input.removeEventListener("change", onInputChange);
     minus.removeEventListener("click", onMinusClick);
     plus.removeEventListener("blur", onPlusBlur);
@@ -765,6 +867,7 @@ export function createBeaconView({
     element: container,
     getCount,
     update,
+    updateHover,
     layout,
     hide,
     destroy

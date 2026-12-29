@@ -13,6 +13,34 @@ import { evaluateBeaconVoiChunk, evaluateRolloutChunk, prepareDecisionContext } 
 import { normalizeShroudPreference, buildPlannerValueParams, deriveGainExecutionOrder } from "./route-plan.js";
 
 const DEFAULT_CHUNK_SIZE = 4;
+const MIXTURE_CACHE_MAX = 16;
+
+function canonicalizeForKey(value) {
+  if (!value || typeof value !== "object") return value ?? null;
+  if (Array.isArray(value)) return value.map(canonicalizeForKey);
+  const out = {};
+  for (const k of Object.keys(value).sort()) {
+    out[k] = canonicalizeForKey(value[k]);
+  }
+  return out;
+}
+
+function buildMixtureCacheKey(obs, vp, variants, skipContext, roomTypePriors) {
+  const skipSig = serializeSkipContext(skipContext);
+  return JSON.stringify([
+    obs?.currentFloor || 1,
+    obs?.shroudItemHrid || "/items/expert_shroud",
+    variants.skillingCombatRatio,
+    Boolean(variants.shroudConsumesTorch),
+    canonicalizeForKey(variants.roomTypeWeights),
+    vp.challengeValue,
+    vp.torchUnitCost,
+    vp.shroudUnitCost,
+    vp.lambdaTime,
+    canonicalizeForKey(skipSig),
+    canonicalizeForKey(roomTypePriors)
+  ]);
+}
 
 export function serializeSkipContext(skipContext) {
   if (!skipContext || typeof skipContext !== "object") return null;
@@ -390,6 +418,7 @@ function makeRoomEvaluator(payload, skipContext) {
 export function createPlannerWorkerKernel() {
   let cachedJob = null;
   let cancelledGeneration = 0;
+  const mixtureCache = new Map();
 
   function isCancelled(gen) {
     return Number.isFinite(gen) && gen <= cancelledGeneration;
@@ -409,28 +438,52 @@ export function createPlannerWorkerKernel() {
         ? payload.maxBeacons
         : Math.max(0, Math.floor(Number(obs.beaconCount) || 0));
 
+    // 先做可见格跳过阈值校准，再构造或复用按 (floor, skipContextSig, priorsSig) 缓存的 mixture
     const skipCal = options.skipCalibration === true || payload.skipCalibration === true;
     const rawSkipContext = payload.skipContext || null;
     const calibrated =
       !skipCal && rawSkipContext
         ? calibrateSkipContextFromVisibleRooms(obs, rawSkipContext)
-        : { skipContext: rawSkipContext, adjustments: [] };
+        : {
+            skipContext: rawSkipContext,
+            adjustments: Array.isArray(payload.calibrations) ? payload.calibrations : []
+          };
     const skipContext = calibrated.skipContext;
     const evalFn = makeRoomEvaluator(payload, skipContext);
 
-    const mixture =
-      payload.mixture ||
-      buildFloorMixture({
-        floor: obs.currentFloor,
-        variants,
-        shroudItemHrid: obs.shroudItemHrid,
-        skipContext,
-        evaluateRoom: evalFn,
-        challengeRewardValue: vp.challengeValue,
-        torchUnitCost: vp.torchUnitCost,
-        shroudUnitCost: vp.shroudUnitCost,
-        lambdaTime: vp.lambdaTime
-      });
+    let mixture = payload.mixture || null;
+    if (!mixture) {
+      const canCacheMixture =
+        !skipContext ||
+        (typeof skipContext.getEffectiveLevel !== "function" && typeof skipContext.getSkipThreshold !== "function") ||
+        Boolean(skipContext.effectiveLevels || skipContext.skipThresholds || skipContext.profile);
+      const mixtureKey = canCacheMixture
+        ? buildMixtureCacheKey(obs, vp, variants, skipContext, payload.roomTypePriors || null)
+        : "";
+      if (mixtureKey && mixtureCache.has(mixtureKey)) {
+        mixture = mixtureCache.get(mixtureKey);
+        mixtureCache.delete(mixtureKey);
+        mixtureCache.set(mixtureKey, mixture);
+      } else {
+        mixture = buildFloorMixture({
+          floor: obs.currentFloor,
+          variants,
+          shroudItemHrid: obs.shroudItemHrid,
+          skipContext,
+          evaluateRoom: evalFn,
+          challengeRewardValue: vp.challengeValue,
+          torchUnitCost: vp.torchUnitCost,
+          shroudUnitCost: vp.shroudUnitCost,
+          lambdaTime: vp.lambdaTime
+        });
+        if (mixtureKey) {
+          mixtureCache.set(mixtureKey, mixture);
+          if (mixtureCache.size > MIXTURE_CACHE_MAX) {
+            mixtureCache.delete(mixtureCache.keys().next().value);
+          }
+        }
+      }
+    }
 
     const params = {
       ...vp,
@@ -440,6 +493,7 @@ export function createPlannerWorkerKernel() {
       manualPathIgnoreSkip,
       shroudPreference,
       skipContext,
+      calibrations: calibrated.adjustments,
       maxBeacons,
       evaluateRoom: evalFn,
       mixture,
@@ -458,6 +512,7 @@ export function createPlannerWorkerKernel() {
           floor: vp.floor,
           variants,
           skipContext,
+          calibrations: calibrated.adjustments,
           mixture,
           torchUnitCost: vp.torchUnitCost,
           shroudUnitCost: vp.shroudUnitCost,
@@ -497,7 +552,10 @@ export function createPlannerWorkerKernel() {
 
   function trimMemory(options = {}) {
     trimSteinerScratch();
-    if (options.clearJob) cachedJob = null;
+    if (options.clearJob) {
+      cachedJob = null;
+      mixtureCache.clear();
+    }
     return { trimmed: true };
   }
 

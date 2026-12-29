@@ -170,6 +170,7 @@ export function createDeepPlannerHost(options = {}) {
 
   function disposePool() {
     cancelIdleRelease();
+    localKernel?.trimMemory({ clearJob: true });
     for (const slot of pool) {
       rejectSlotPending(slot, new Error("收益规划线程池已释放"));
       try {
@@ -191,7 +192,11 @@ export function createDeepPlannerHost(options = {}) {
 
   function scheduleIdleRelease(delayMs = idleReleaseMs) {
     cancelIdleRelease();
-    if (destroyed || pool.length === 0) return;
+    if (destroyed) return;
+    if (pool.length === 0) {
+      if (!running) localKernel?.trimMemory({ clearJob: false });
+      return;
+    }
     if (delayMs <= 0) {
       if (!running) disposePool();
       return;
@@ -203,11 +208,15 @@ export function createDeepPlannerHost(options = {}) {
     if (typeof idleTimer?.unref === "function") idleTimer.unref();
   }
 
-  function trimMemory() {
-    localKernel?.trimMemory({ clearJob: !running });
+  function trimMemory(trimOptions = {}) {
+    const clearJobOpt = typeof trimOptions?.clearJob === "boolean" ? trimOptions.clearJob : null;
+    localKernel?.trimMemory({ clearJob: clearJobOpt ?? !running });
     for (const slot of pool) {
       try {
-        slot.worker.postMessage({ type: "trimMemory", clearJob: slot.inFlightCount === 0 });
+        slot.worker.postMessage({
+          type: "trimMemory",
+          clearJob: clearJobOpt ?? slot.inFlightCount === 0
+        });
       } catch {
         /* 忽略单槽通信异常 */
       }
@@ -804,7 +813,10 @@ export function createDeepPlannerHost(options = {}) {
         running = false;
         stopMonitor();
         scheduler.setGainPlannerActive(false);
-        if (!destroyed) scheduleIdleRelease(idleReleaseMs);
+        if (!destroyed) {
+          trimMemory({ clearJob: false });
+          scheduleIdleRelease(idleReleaseMs);
+        }
       }
     }
   }

@@ -8,7 +8,14 @@ import { createIdbClient, idbRequest } from "../core/idb-client.js";
 import { decompressFromUTF16, gzipCompressString, gzipDecompressToString } from "../core/lz-decompress.js";
 
 export const ARCHIVE_DB_NAME = "mwi-labyrinth:challenge-archive:v1";
+export const ARCHIVE_DB_VERSION = 2;
+export const ARCHIVE_CHUNKS_STORE = "floor_chunks";
 export const ARCHIVE_CHUNK_SIZE = 128;
+
+const DEFAULT_BATCH_DEBOUNCE_MS = 300;
+const RETRY_BASE_DELAY_MS = 2000;
+const RETRY_MAX_DELAY_MS = 60000;
+const MAX_PENDING_QUEUE = 2048;
 
 const ROOM_STRING_KEYS = Object.freeze(["roomType", "skillHrid", "monsterHrid"]);
 const ROOM_NUMBER_KEYS = Object.freeze(["recommendedLevel", "entryCount", "failCount"]);
@@ -422,31 +429,81 @@ export async function decodeArchiveBlock(record) {
   return JSON.parse(text);
 }
 
+const EMPTY_ROLLING_MANIFEST = checksumText("v3:0");
+
+function advanceRollingManifest(prevManifest, packedChecksum) {
+  return checksumText(`${prevManifest || EMPTY_ROLLING_MANIFEST}|${packedChecksum}`);
+}
+
+function validateSingleChunkBlock(block) {
+  const isLegacy = block?.codec === "lz-string-utf16" && typeof block.data === "string";
+  const isBinary = (block?.codec === "gzip-v2" || block?.codec === "utf8-raw") && Boolean(toUint8Array(block.data));
+  if ((!isLegacy && !isBinary) || computePackedChecksum(block) !== block.packedChecksum) {
+    throw new Error("迷宫档案校验失败，原记录已保留");
+  }
+}
+
 function validateSealedChunks(record) {
   if (!Array.isArray(record.chunks)) throw new Error("不支持的迷宫档案格式");
   if (checksumText(JSON.stringify(record.chunks.map((block) => block?.packedChecksum))) !== record.manifest) {
     throw new Error("迷宫档案校验失败，原记录已保留");
   }
   for (const block of record.chunks) {
-    const isLegacy = block?.codec === "lz-string-utf16" && typeof block.data === "string";
-    const isBinary = (block?.codec === "gzip-v2" || block?.codec === "utf8-raw") && Boolean(toUint8Array(block.data));
-    if ((!isLegacy && !isBinary) || computePackedChecksum(block) !== block.packedChecksum) {
-      throw new Error("迷宫档案校验失败，原记录已保留");
-    }
+    validateSingleChunkBlock(block);
   }
 }
 
 export async function readArchiveAppend(record) {
-  if (!record) return { floor: null, chunks: [] };
+  if (!record) {
+    return {
+      floor: null,
+      chunks: [],
+      sealedChunkCount: 0,
+      manifest: EMPTY_ROLLING_MANIFEST,
+      isSplit: false
+    };
+  }
+  if (record.codec === "gzip-chunks-v3" && record.version === 3) {
+    const inlineChunks = Array.isArray(record.chunks) ? record.chunks : [];
+    const sealedChunkCount =
+      Number.isInteger(record.sealedChunkCount) && record.sealedChunkCount >= 0
+        ? record.sealedChunkCount
+        : inlineChunks.length;
+    return {
+      floor: await decodeArchiveFloor(record.head),
+      chunks: inlineChunks,
+      sealedChunkCount,
+      manifest: typeof record.manifest === "string" && record.manifest ? record.manifest : EMPTY_ROLLING_MANIFEST,
+      isSplit: true
+    };
+  }
   if (record.codec === "lz-string-chunks" && record.version === 1) {
     validateSealedChunks(record);
-    return { floor: await decodeArchiveFloor(record.head), chunks: record.chunks };
+    return {
+      floor: await decodeArchiveFloor(record.head),
+      chunks: record.chunks,
+      sealedChunkCount: record.chunks.length,
+      manifest: "",
+      isSplit: false
+    };
   }
   if (record.codec === "gzip-chunks-v2" && record.version === 2) {
     validateSealedChunks(record);
-    return { floor: await decodeArchiveFloor(record.head), chunks: record.chunks };
+    return {
+      floor: await decodeArchiveFloor(record.head),
+      chunks: record.chunks,
+      sealedChunkCount: record.chunks.length,
+      manifest: "",
+      isSplit: false
+    };
   }
-  return { floor: await decodeArchiveFloor(record), chunks: [] };
+  return {
+    floor: await decodeArchiveFloor(record),
+    chunks: [],
+    sealedChunkCount: 0,
+    manifest: EMPTY_ROLLING_MANIFEST,
+    isSplit: false
+  };
 }
 
 export async function encodeArchiveAppend(floor, priorChunks = []) {
@@ -467,7 +524,81 @@ export async function encodeArchiveAppend(floor, priorChunks = []) {
   };
 }
 
-export async function decodeArchiveFloor(record) {
+async function encodeArchiveSplitAppend(floor, prior) {
+  const chunksToWrite = [];
+  let sealedChunkCount = 0;
+  let manifest = EMPTY_ROLLING_MANIFEST;
+
+  if (prior?.isSplit) {
+    sealedChunkCount = prior.sealedChunkCount || 0;
+    manifest = prior.manifest || EMPTY_ROLLING_MANIFEST;
+  } else if (Array.isArray(prior?.chunks) && prior.chunks.length > 0) {
+    // 历史内嵌分块仅首次迁移时原样写入独立 floor_chunks 表，之后不再重写
+    for (const block of prior.chunks) {
+      chunksToWrite.push({ idx: sealedChunkCount, block });
+      manifest = advanceRollingManifest(manifest, block.packedChecksum);
+      sealedChunkCount += 1;
+    }
+  }
+
+  let offset = 0;
+  while (floor.events.length - offset >= ARCHIVE_CHUNK_SIZE) {
+    const rawBlock = await encodeArchiveBlock(floor.events.slice(offset, offset + ARCHIVE_CHUNK_SIZE));
+    const packedBlock = { ...rawBlock, packedChecksum: computePackedChecksum(rawBlock) };
+    chunksToWrite.push({ idx: sealedChunkCount, block: packedBlock });
+    manifest = advanceRollingManifest(manifest, packedBlock.packedChecksum);
+    sealedChunkCount += 1;
+    offset += ARCHIVE_CHUNK_SIZE;
+  }
+
+  const head = await encodeArchiveBlock({ ...floor, events: floor.events.slice(offset) });
+  const record = {
+    codec: "gzip-chunks-v3",
+    version: 3,
+    sealedChunkCount,
+    manifest,
+    head
+  };
+  if (prior?.isSplit && Array.isArray(prior.chunks) && prior.chunks.length > 0) {
+    record.chunks = prior.chunks;
+  }
+  return { record, chunksToWrite };
+}
+
+export async function decodeArchiveFloor(record, externalChunks = null) {
+  if (record?.codec === "gzip-chunks-v3" && record.version === 3) {
+    const inlineChunks = Array.isArray(record.chunks) ? record.chunks : [];
+    const extChunks = Array.isArray(externalChunks) ? externalChunks : [];
+    const allChunks =
+      inlineChunks.length && extChunks.length
+        ? inlineChunks.concat(extChunks)
+        : inlineChunks.length
+          ? inlineChunks
+          : extChunks;
+    const expectedCount = Number.isInteger(record.sealedChunkCount) ? record.sealedChunkCount : allChunks.length;
+    if (allChunks.length !== expectedCount) {
+      throw new Error("迷宫档案校验失败，原记录已保留");
+    }
+    let rolling = EMPTY_ROLLING_MANIFEST;
+    for (const block of allChunks) {
+      validateSingleChunkBlock(block);
+      rolling = advanceRollingManifest(rolling, block.packedChecksum);
+    }
+    if (record.manifest && rolling !== record.manifest) {
+      throw new Error("迷宫档案校验失败，原记录已保留");
+    }
+    const floor = await decodeArchiveFloor(record.head);
+    if (allChunks.length > 0) {
+      const decodedChunks = [];
+      for (const block of allChunks) {
+        const events = await decodeArchiveBlock(block);
+        if (!Array.isArray(events) || events.length !== ARCHIVE_CHUNK_SIZE) throw new Error("迷宫档案结构无效");
+        decodedChunks.push(...events);
+      }
+      floor.events = decodedChunks.concat(floor.events);
+    }
+    return floor;
+  }
   if (
     (record?.codec === "lz-string-chunks" && record.version === 1) ||
     (record?.codec === "gzip-chunks-v2" && record.version === 2)
@@ -489,34 +620,48 @@ export async function decodeArchiveFloor(record) {
   return value;
 }
 
-// ---------- IndexedDB 持久化存储（在事务外异步压缩，事务内原子写入） ----------
+// ---------- IndexedDB 持久化存储（在事务外异步压缩，独立 floor_chunks 只追加写入） ----------
 
 export function createArchiveStore({
   indexedDB = globalThis.indexedDB,
   onStatus = () => {},
   progressDebounceMs = 1200,
+  batchDebounceMs = DEFAULT_BATCH_DEBOUNCE_MS,
   timers = globalThis
 } = {}) {
   const client = createIdbClient({
     dbName: ARCHIVE_DB_NAME,
-    version: 1,
+    version: ARCHIVE_DB_VERSION,
     indexedDB,
     onUpgrade(db) {
       if (!db.objectStoreNames.contains("runs")) db.createObjectStore("runs");
       if (!db.objectStoreNames.contains("floors")) db.createObjectStore("floors");
+      if (!db.objectStoreNames.contains(ARCHIVE_CHUNKS_STORE)) db.createObjectStore(ARCHIVE_CHUNKS_STORE);
     }
   });
 
   const queue = [];
   const status = { pending: 0, lastSavedAt: null, error: "" };
   let draining = null;
-  let progressTimer = null;
+  let flushTimer = null;
+  let flushTimerDueAt = 0;
+  let retryTimer = null;
+  let consecutiveFailures = 0;
+  let retryAfterMs = 0;
   let closed = false;
 
-  function clearProgressTimer() {
-    if (progressTimer !== null) {
-      timers.clearTimeout(progressTimer);
-      progressTimer = null;
+  function clearFlushTimer() {
+    if (flushTimer !== null) {
+      timers.clearTimeout(flushTimer);
+      flushTimer = null;
+      flushTimerDueAt = 0;
+    }
+  }
+
+  function clearRetryTimer() {
+    if (retryTimer !== null) {
+      timers.clearTimeout(retryTimer);
+      retryTimer = null;
     }
   }
 
@@ -526,13 +671,62 @@ export function createArchiveStore({
     onStatus({ ...status });
   }
 
-  function scheduleProgressFlush() {
-    if (closed || progressTimer !== null) return;
-    progressTimer = timers.setTimeout(() => {
-      progressTimer = null;
+  function scheduleFlush(delayMs) {
+    if (closed) return;
+    const safeDelay = Math.max(0, Number(delayMs) || 0);
+    const dueAt = Date.now() + safeDelay;
+    if (flushTimer !== null) {
+      if (dueAt >= flushTimerDueAt) return;
+      timers.clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    flushTimerDueAt = dueAt;
+    flushTimer = timers.setTimeout(() => {
+      flushTimer = null;
+      flushTimerDueAt = 0;
       if (!closed && !status.error && queue.length) void flush();
-    }, progressDebounceMs);
-    if (typeof progressTimer?.unref === "function") progressTimer.unref();
+    }, safeDelay);
+    if (typeof flushTimer?.unref === "function") flushTimer.unref();
+  }
+
+  function scheduleRetryBackoff() {
+    if (closed || retryTimer !== null || !queue.length) return;
+    const delayMs = Math.min(
+      RETRY_MAX_DELAY_MS,
+      RETRY_BASE_DELAY_MS * Math.pow(2, Math.max(0, consecutiveFailures - 1))
+    );
+    retryAfterMs = Date.now() + delayMs;
+    retryTimer = timers.setTimeout(() => {
+      retryTimer = null;
+      if (closed || draining || !queue.length) return;
+      if (Date.now() < retryAfterMs) return;
+      void flush();
+    }, delayMs);
+    if (typeof retryTimer?.unref === "function") retryTimer.unref();
+  }
+
+  function compactPendingQueueIfNeeded() {
+    if (queue.length < MAX_PENDING_QUEUE) return;
+    // 仅在持久化连续故障导致内存待写队列逼近上限时，合并相邻同层 progress（绝不删已持久化档案）
+    const compacted = [];
+    for (let i = 0; i < queue.length; i += 1) {
+      const cur = queue[i];
+      const prev = compacted.length > 0 ? compacted[compacted.length - 1] : null;
+      if (
+        prev &&
+        cur?.kind === "progress" &&
+        prev.kind === "progress" &&
+        cur.identity === prev.identity &&
+        cur.startedAt === prev.startedAt &&
+        cur.floor === prev.floor
+      ) {
+        compacted[compacted.length - 1] = cur;
+      } else {
+        compacted.push(cur);
+      }
+    }
+    queue.length = 0;
+    for (const item of compacted) queue.push(item);
   }
 
   function getBatchVersionToken(run, floorRecord) {
@@ -540,7 +734,7 @@ export function createArchiveStore({
       ? `${run.nextSeq ?? ""}|${run.lastObservedAt ?? ""}|${run.removedObservedAt ?? ""}|${Array.isArray(run.floors) ? run.floors.length : ""}`
       : "none";
     const floorToken = floorRecord
-      ? `${floorRecord.codec ?? ""}|${floorRecord.version ?? ""}|${floorRecord.manifest ?? ""}|${floorRecord.checksum ?? ""}|${floorRecord.length ?? ""}|${floorRecord.head?.checksum ?? ""}|${floorRecord.head?.length ?? ""}`
+      ? `${floorRecord.codec ?? ""}|${floorRecord.version ?? ""}|${floorRecord.sealedChunkCount ?? ""}|${floorRecord.manifest ?? ""}|${floorRecord.checksum ?? ""}|${floorRecord.length ?? ""}|${floorRecord.head?.checksum ?? ""}|${floorRecord.head?.length ?? ""}`
       : "none";
     return `${runToken}::${floorToken}`;
   }
@@ -549,8 +743,11 @@ export function createArchiveStore({
     const first = batch[0];
     const runKey = [first.identity, first.startedAt];
     const floorKey = [first.identity, first.startedAt, first.floor];
+    const db = await client.open();
+    if (!db) throw new Error("档案数据库不可用");
+    const hasChunkStore = db.objectStoreNames.contains(ARCHIVE_CHUNKS_STORE);
 
-    // 阶段 1：只读事务读取当前基线记录
+    // 阶段 1：只读事务读取当前基线记录（绝不读历史 floor_chunks）
     let current = await client.withTransaction(["runs", "floors"], "readonly", (tx, setResult) => {
       const runs = tx.objectStore("runs");
       const floors = tx.objectStore("floors");
@@ -566,7 +763,7 @@ export function createArchiveStore({
     });
     if (!current) throw new Error("档案数据库不可用");
 
-    // 阶段 2 + 3：事务外异步编解码 + 读写事务内 CAS 版本校验，防止多连接并发覆盖丢失事件
+    // 阶段 2 + 3：事务外异步编解码 + 读写事务内 CAS 版本校验，仅增量写入新增分块与 head
     const MAX_CAS_ATTEMPTS = 32;
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt += 1) {
       const expectedToken = getBatchVersionToken(current.run, current.floorRecord);
@@ -582,14 +779,23 @@ export function createArchiveStore({
         }
       }
       if (!changed) return;
-      const encodedFloor = await encodeArchiveAppend(floor, prior.chunks);
 
+      let encodedFloor;
+      let chunksToWrite = [];
+      if (hasChunkStore) {
+        ({ record: encodedFloor, chunksToWrite } = await encodeArchiveSplitAppend(floor, prior));
+      } else {
+        encodedFloor = await encodeArchiveAppend(floor, prior.chunks);
+      }
+
+      const txStores = chunksToWrite.length > 0 ? ["runs", "floors", ARCHIVE_CHUNKS_STORE] : ["runs", "floors"];
       let txFailure = null;
       let outcome;
       try {
-        outcome = await client.withTransaction(["runs", "floors"], "readwrite", (tx, setResult) => {
+        outcome = await client.withTransaction(txStores, "readwrite", (tx, setResult) => {
           const runs = tx.objectStore("runs");
           const floors = tx.objectStore("floors");
+          const floorChunks = chunksToWrite.length > 0 ? tx.objectStore(ARCHIVE_CHUNKS_STORE) : null;
           const runReq = runs.get(runKey);
           const floorReq = floors.get(floorKey);
           let ready = 0;
@@ -601,6 +807,11 @@ export function createArchiveStore({
               if (getBatchVersionToken(latestRun, latestFloor) !== expectedToken) {
                 setResult({ conflict: true, run: latestRun, floorRecord: latestFloor });
                 return;
+              }
+              if (floorChunks) {
+                for (const item of chunksToWrite) {
+                  floorChunks.put(item.block, [first.identity, first.startedAt, first.floor, item.idx]);
+                }
               }
               floors.put(encodedFloor, floorKey);
               runs.put(run, runKey);
@@ -627,7 +838,8 @@ export function createArchiveStore({
   }
 
   function flush() {
-    clearProgressTimer();
+    clearFlushTimer();
+    clearRetryTimer();
     if (draining) return draining;
     if (closed) return Promise.resolve(false);
     draining = (async () => {
@@ -644,10 +856,14 @@ export function createArchiveStore({
         try {
           await writeBatch(queue.slice(0, count));
         } catch (error) {
+          consecutiveFailures += 1;
           report(error?.message || "档案写入失败");
+          scheduleRetryBackoff();
           return false;
         }
         queue.splice(0, count);
+        consecutiveFailures = 0;
+        retryAfterMs = 0;
         status.lastSavedAt = Date.now();
         report("");
       }
@@ -661,14 +877,65 @@ export function createArchiveStore({
   async function readFloor(identity, startedAt, floorNumber) {
     const db = await client.open();
     if (!db) return null;
+    const idStr = String(identity);
+    const startStr = String(startedAt);
+    const hasChunkStore = db.objectStoreNames.contains(ARCHIVE_CHUNKS_STORE);
     const tx = db.transaction("floors", "readonly");
-    const record = await idbRequest(tx.objectStore("floors").get([String(identity), String(startedAt), floorNumber]));
-    return record ? decodeArchiveFloor(record) : null;
+    const record = await idbRequest(tx.objectStore("floors").get([idStr, startStr, floorNumber]));
+    if (!record) return null;
+    if (record.codec !== "gzip-chunks-v3" || record.version !== 3) {
+      return decodeArchiveFloor(record);
+    }
+    const inlineCount = Array.isArray(record.chunks) ? record.chunks.length : 0;
+    const totalCount = Number.isInteger(record.sealedChunkCount) ? record.sealedChunkCount : inlineCount;
+    const externalCount = Math.max(0, totalCount - inlineCount);
+    if (externalCount === 0) {
+      return decodeArchiveFloor(record, []);
+    }
+    if (!hasChunkStore) {
+      throw new Error("迷宫档案分块存储不可用，原记录已保留");
+    }
+    const chunkTx = db.transaction(ARCHIVE_CHUNKS_STORE, "readonly");
+    const chunksStore = chunkTx.objectStore(ARCHIVE_CHUNKS_STORE);
+    let externalChunks;
+    if (typeof chunksStore.getAll === "function" && typeof globalThis.IDBKeyRange?.bound === "function") {
+      const range = globalThis.IDBKeyRange.bound(
+        [idStr, startStr, floorNumber, inlineCount],
+        [idStr, startStr, floorNumber, totalCount - 1]
+      );
+      externalChunks = await idbRequest(chunksStore.getAll(range));
+    } else {
+      externalChunks = [];
+      for (let idx = inlineCount; idx < totalCount; idx += 1) {
+        externalChunks.push(await idbRequest(chunksStore.get([idStr, startStr, floorNumber, idx])));
+      }
+    }
+    return decodeArchiveFloor(record, externalChunks);
   }
 
   return Object.freeze({
     append(observation) {
       if (closed) return false;
+      compactPendingQueueIfNeeded();
+      if (queue.length >= MAX_PENDING_QUEUE) {
+        if (observation?.kind === "progress") return false;
+        const last = queue[queue.length - 1];
+        if (
+          last &&
+          last.kind === "snapshot" &&
+          observation?.kind === "snapshot" &&
+          last.identity === observation.identity &&
+          last.startedAt === observation.startedAt &&
+          last.floor === observation.floor
+        ) {
+          queue[queue.length - 1] = observation;
+          report(status.error || "档案待写队列已达上限，等待存储恢复");
+          return true;
+        }
+        report(status.error || "档案待写队列已达上限，等待存储恢复");
+        return false;
+      }
+
       const prev = queue.length > 0 ? queue[queue.length - 1] : null;
       const sameFloor =
         !prev ||
@@ -678,19 +945,24 @@ export function createArchiveStore({
       queue.push(observation);
       report(status.error);
       if (!status.error) {
-        if (observation?.kind === "progress" && sameFloor && queue.length < 32) {
-          scheduleProgressFlush();
-        } else {
+        if (queue.length >= 32 || !sameFloor) {
           void flush();
+        } else if (observation?.kind === "progress") {
+          scheduleFlush(progressDebounceMs);
+        } else {
+          scheduleFlush(batchDebounceMs);
         }
+      } else {
+        scheduleRetryBackoff();
       }
       return true;
     },
     flush,
     readFloor,
-    status: () => ({ ...status, pending: queue.length }),
+    status: () => ({ ...status, pending: queue.length, retryAfterMs }),
     async close() {
-      clearProgressTimer();
+      clearFlushTimer();
+      clearRetryTimer();
       const saved = await flush();
       closed = true;
       client.close();
@@ -707,36 +979,72 @@ export function createArchiveController({
   onStatus = () => {},
   indexedDB = globalThis.indexedDB,
   progressDebounceMs = 1200,
+  batchDebounceMs = DEFAULT_BATCH_DEBOUNCE_MS,
   pollIntervalMs = 1000,
+  idlePollIntervalMs = Math.max(5000, pollIntervalMs),
+  useExternalTick = false,
   win = globalThis.window || null,
+  doc = win?.document || globalThis.document || null,
   timers = globalThis
 } = {}) {
   const clientId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let store = null;
   let active = null;
   let lastSnapshotSignature = "";
-  let lastObservedOwner = "";
-  let lastObservedLab = null;
-  let lastObservedFloor = null;
-  let lastObservedPath = null;
-  let lastObservedTorch = null;
-  let lastObservedShroud = null;
-  let lastObservedBeacon = null;
-  let lastObservedRooms = null;
+  let lastObservedReact = null;
+  let lastObservedWs = null;
   let commandCounter = 0;
   let pollTimerId = 0;
+  let currentPollIntervalMs = 0;
   let destroyed = false;
   const unsubscribers = [];
 
   function resetObservedCache() {
-    lastObservedOwner = "";
-    lastObservedLab = null;
-    lastObservedFloor = null;
-    lastObservedPath = null;
-    lastObservedTorch = null;
-    lastObservedShroud = null;
-    lastObservedBeacon = null;
-    lastObservedRooms = null;
+    lastObservedReact = null;
+    lastObservedWs = null;
+  }
+
+  function matchesObservedCache(cache, owner, labyrinth) {
+    return Boolean(
+      cache &&
+      cache.owner === owner &&
+      cache.lab === labyrinth &&
+      cache.floor === labyrinth.currentFloor &&
+      cache.path === labyrinth.pathData &&
+      cache.torch === labyrinth.torchCount &&
+      cache.shroud === labyrinth.shroudCount &&
+      cache.beacon === labyrinth.beaconCount &&
+      cache.rooms === labyrinth.roomData
+    );
+  }
+
+  function captureObservedCache(owner, labyrinth) {
+    return {
+      owner,
+      lab: labyrinth,
+      floor: labyrinth.currentFloor,
+      path: labyrinth.pathData,
+      torch: labyrinth.torchCount,
+      shroud: labyrinth.shroudCount,
+      beacon: labyrinth.beaconCount,
+      rooms: labyrinth.roomData
+    };
+  }
+
+  function syncPollCadence() {
+    if (destroyed || !store || useExternalTick) return;
+    const desired = active ? pollIntervalMs : idlePollIntervalMs;
+    if (pollTimerId && currentPollIntervalMs === desired) return;
+    if (pollTimerId) {
+      timers.clearInterval(pollTimerId);
+      pollTimerId = 0;
+    }
+    currentPollIntervalMs = desired;
+    pollTimerId = timers.setInterval(() => {
+      if (destroyed || !store) return;
+      if (doc?.hidden) return;
+      observeState(getGameState());
+    }, desired);
   }
 
   function resolveIdentity(state) {
@@ -750,6 +1058,7 @@ export function createArchiveController({
       active = null;
       lastSnapshotSignature = "";
       resetObservedCache();
+      syncPollCadence();
       return;
     }
     if (active && active.identity !== owner) {
@@ -762,32 +1071,21 @@ export function createArchiveController({
       active = null;
       lastSnapshotSignature = "";
       resetObservedCache();
+      syncPollCadence();
       return;
     }
-    if (
-      source === "state" &&
-      owner === lastObservedOwner &&
-      labyrinth === lastObservedLab &&
-      labyrinth.currentFloor === lastObservedFloor &&
-      labyrinth.pathData === lastObservedPath &&
-      labyrinth.torchCount === lastObservedTorch &&
-      labyrinth.shroudCount === lastObservedShroud &&
-      labyrinth.beaconCount === lastObservedBeacon &&
-      labyrinth.roomData === lastObservedRooms
-    ) {
+    const isWsSource = source === "server";
+    const prevCache = isWsSource ? lastObservedWs : lastObservedReact;
+    if (matchesObservedCache(prevCache, owner, labyrinth)) {
       return;
     }
     const observation = createArchiveSnapshot(labyrinth, owner, Date.now(), source);
     if (!observation) return;
     active = observation;
-    lastObservedOwner = owner;
-    lastObservedLab = labyrinth;
-    lastObservedFloor = labyrinth.currentFloor;
-    lastObservedPath = labyrinth.pathData;
-    lastObservedTorch = labyrinth.torchCount;
-    lastObservedShroud = labyrinth.shroudCount;
-    lastObservedBeacon = labyrinth.beaconCount;
-    lastObservedRooms = labyrinth.roomData;
+    const nextCache = captureObservedCache(owner, labyrinth);
+    if (isWsSource) lastObservedWs = nextCache;
+    else lastObservedReact = nextCache;
+    syncPollCadence();
 
     const signature = buildSnapshotSignature(observation);
     if (signature === lastSnapshotSignature) return;
@@ -824,6 +1122,7 @@ export function createArchiveController({
         active = null;
         lastSnapshotSignature = "";
         resetObservedCache();
+        syncPollCadence();
       } else {
         observeState(state, "server", msg.labyrinth);
       }
@@ -836,10 +1135,15 @@ export function createArchiveController({
 
   function handleOutbound(packet) {
     if (!store || destroyed || !packet?.msg) return;
-    const state = packet.getState ? packet.getState() : getGameState();
+    const isCancel = packet.msg.type === "cancel_character_action";
+    const queueState = isCancel
+      ? (packet.peekState?.() ?? (active ? (packet.getState ? packet.getState() : getGameState()) : null))
+      : null;
+    const command = parseArchiveCommand(packet.msg, queueState);
+    if (!command) return;
+    const state = queueState || (packet.getState ? packet.getState() : getGameState());
     observeState(state);
-    const command = parseArchiveCommand(packet.msg, state);
-    if (command && active?.identity === resolveIdentity(state)) {
+    if (active?.identity === resolveIdentity(state)) {
       appendEvent("command", command, "client", `${clientId}:${++commandCounter}`);
     }
   }
@@ -848,9 +1152,18 @@ export function createArchiveController({
     void store?.flush();
   };
 
+  const onVisibilityChange = () => {
+    if (destroyed || !store) return;
+    if (doc?.hidden) {
+      void store.flush();
+    } else {
+      observeState(getGameState());
+    }
+  };
+
   function start() {
     if (store || destroyed) return;
-    store = createArchiveStore({ indexedDB, onStatus, progressDebounceMs, timers });
+    store = createArchiveStore({ indexedDB, onStatus, progressDebounceMs, batchDebounceMs, timers });
     observeState(getGameState());
 
     if (wsBus) {
@@ -862,17 +1175,9 @@ export function createArchiveController({
       }
     }
 
-    // 后台标签页与其他游戏页面期间持续轮询采集，不依赖可见性
-    pollTimerId = timers.setInterval(() => {
-      if (destroyed || !store) return;
-      observeState(getGameState());
-      if (store.status().error) {
-        onStatus(store.status());
-        void store.flush();
-      }
-    }, pollIntervalMs);
-
+    syncPollCadence();
     win?.addEventListener?.("pagehide", onPageHide);
+    doc?.addEventListener?.("visibilitychange", onVisibilityChange);
   }
 
   async function destroy() {
@@ -882,6 +1187,7 @@ export function createArchiveController({
       timers.clearInterval(pollTimerId);
       pollTimerId = 0;
     }
+    currentPollIntervalMs = 0;
     for (const off of unsubscribers) {
       try {
         off();
@@ -891,6 +1197,7 @@ export function createArchiveController({
     }
     unsubscribers.length = 0;
     win?.removeEventListener?.("pagehide", onPageHide);
+    doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
     const saved = store ? await store.close() : true;
     store = null;
     active = null;

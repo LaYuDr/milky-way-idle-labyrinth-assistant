@@ -19,7 +19,8 @@ import { getSkillExperienceValue } from "../live/room-log.js";
 
 const EXPERIENCE_SCAN_STORAGE_KEY = "mwi-labyrinth:calculator:experience-scan:v1";
 const LEGACY_PREFILL_STORAGE_KEY = "mwi-labyrinth:prefill-enabled:v1";
-const SAVE_DEBOUNCE_MS = 250;
+const ROOM_SAVE_DEBOUNCE_MS = 800;
+const REC_SAVE_DEBOUNCE_MS = 250;
 const MAX_ROOM_RESULTS_BYTES = 2000000;
 const MAX_RECOMMENDATION_BYTES = 1000000;
 
@@ -28,22 +29,23 @@ const EXPERIENCE_ROOM_KEYS = new Set([
   ...LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES.map((e) => e.key)
 ]);
 
-// ---------- 兼容旧版 Infinity 标记的安全 JSON 解码 ----------
-
-function reviveLegacyInfinities(value) {
-  if (!value || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(reviveLegacyInfinities);
-  const keys = Object.keys(value);
-  if (keys.length === 1 && (value.mwiLabNumber === "Infinity" || value.mwiLabInfinity === true)) {
-    return Infinity;
-  }
-  const out = {};
-  for (const k of keys) out[k] = reviveLegacyInfinities(value[k]);
-  return out;
-}
+// ---------- 兼容旧版 Infinity 标记的单次 JSON 解码 ----------
 
 function decodeStoredJson(raw) {
-  return reviveLegacyInfinities(decodeFiniteSafeJson(raw));
+  return JSON.parse(raw, (_k, v) => {
+    if (v === "__MWI_POS_INF__") return Number.POSITIVE_INFINITY;
+    if (v === "__MWI_NEG_INF__") return Number.NEGATIVE_INFINITY;
+    if (
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      (v.mwiLabNumber === "Infinity" || v.mwiLabInfinity === true) &&
+      Object.keys(v).length === 1
+    ) {
+      return Number.POSITIVE_INFINITY;
+    }
+    return v;
+  });
 }
 
 function normalizeFloorScope(raw) {
@@ -216,6 +218,11 @@ export function createResultsStore({
 
   // ---- 1. 单层房间计算结果 ----
   let roomScope = "";
+  let roomScopeOwner = "";
+  let lastScopeIdentity = "";
+  let lastScopeStartedAt = "";
+  let lastScopeFloor = NaN;
+  let lastScopeJson = "";
   let roomRecords = new Map();
   let roomRecordsRevision = 0;
   let roomWriteRevision = 0;
@@ -223,13 +230,22 @@ export function createResultsStore({
   let roomSaveTimer = null;
   let roomStorageError = false;
   const pendingRoomWrites = new Map();
+  const oversizeRoomOwners = new Set();
 
   function computeRoomScope(state) {
     const labyrinth = state?.characterLabyrinth;
     const identity = getIdentity();
-    return identity && labyrinth?.startedAt && Number.isInteger(labyrinth.currentFloor)
-      ? JSON.stringify([identity, String(labyrinth.startedAt), labyrinth.currentFloor])
-      : "";
+    if (!identity || !labyrinth?.startedAt || !Number.isInteger(labyrinth.currentFloor)) return "";
+    const startedAt = String(labyrinth.startedAt);
+    const floor = labyrinth.currentFloor;
+    if (identity === lastScopeIdentity && startedAt === lastScopeStartedAt && floor === lastScopeFloor) {
+      return lastScopeJson;
+    }
+    lastScopeIdentity = identity;
+    lastScopeStartedAt = startedAt;
+    lastScopeFloor = floor;
+    lastScopeJson = JSON.stringify([identity, startedAt, floor]);
+    return lastScopeJson;
   }
 
   function flushRoomResults() {
@@ -237,8 +253,9 @@ export function createResultsStore({
       timers.clearTimeout(roomSaveTimer);
       roomSaveTimer = null;
     }
-    if (roomDirty && roomScope) {
-      const owner = JSON.parse(roomScope)[0];
+    if (roomDirty && roomScope && roomScopeOwner) {
+      const owner = roomScopeOwner;
+      oversizeRoomOwners.delete(owner);
       pendingRoomWrites.set(owner, {
         schema: 1,
         scope: roomScope,
@@ -251,18 +268,24 @@ export function createResultsStore({
     for (const [owner, payload] of pendingRoomWrites) {
       try {
         const raw = encodeFiniteSafeJson(payload);
-        if (raw.length > MAX_ROOM_RESULTS_BYTES) continue;
+        if (raw.length > MAX_ROOM_RESULTS_BYTES) {
+          pendingRoomWrites.delete(owner);
+          oversizeRoomOwners.add(owner);
+          continue;
+        }
         storage.setItem(STORAGE_KEYS.ROOM_RESULTS, raw, owner);
         const stored = storage.getItem(STORAGE_KEYS.ROOM_RESULTS, owner);
         if (stored && stored.length === raw.length && stored.slice(-32) === raw.slice(-32)) {
           pendingRoomWrites.delete(owner);
+          oversizeRoomOwners.delete(owner);
         }
       } catch {
         /* 保留待重试快照，绝不串写到其他角色 */
       }
     }
-    roomStorageError = pendingRoomWrites.has(getIdentity());
-    return pendingRoomWrites.size === 0;
+    const currentId = getIdentity();
+    roomStorageError = pendingRoomWrites.has(currentId) || oversizeRoomOwners.has(currentId);
+    return pendingRoomWrites.size === 0 && !oversizeRoomOwners.has(currentId);
   }
 
   function scheduleRoomResultsFlush() {
@@ -270,7 +293,7 @@ export function createResultsStore({
     roomSaveTimer = timers.setTimeout(() => {
       roomSaveTimer = null;
       flushRoomResults();
-    }, SAVE_DEBOUNCE_MS);
+    }, ROOM_SAVE_DEBOUNCE_MS);
   }
 
   function syncRoomResultScope(state) {
@@ -278,9 +301,11 @@ export function createResultsStore({
     if (!next || next === roomScope) return next;
     flushRoomResults();
     roomScope = next;
+    roomScopeOwner = getIdentity();
     roomRecords = new Map();
     roomRecordsRevision += 1;
-    roomStorageError = false;
+    oversizeRoomOwners.delete(roomScopeOwner);
+    roomStorageError = pendingRoomWrites.has(roomScopeOwner);
     onRoomScopeChanged?.(next);
 
     const raw = storage?.getItem(STORAGE_KEYS.ROOM_RESULTS);
@@ -322,7 +347,9 @@ export function createResultsStore({
       roomSaveTimer = null;
     }
     roomDirty = false;
-    pendingRoomWrites.delete(getIdentity());
+    const owner = getIdentity();
+    pendingRoomWrites.delete(owner);
+    oversizeRoomOwners.delete(owner);
     roomRecords.clear();
     roomRecordsRevision += 1;
     storage?.removeItem(STORAGE_KEYS.ROOM_RESULTS);
@@ -410,27 +437,54 @@ export function createResultsStore({
       const expectedSkillKey = getLatestSkillProfileKey?.(skillHrid);
       if (expectedSkillKey && preview.profileKey !== expectedSkillKey) return false;
     }
-    return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 1;
+    return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 2;
   }
 
   function getRoomEvaluations(floorKey = "", extraEstimatesMap = null) {
     const state = getGameState();
     const liveScope = computeRoomScope(state);
     const activeScope = roomScope || liveScope;
-    if (floorKey && (!activeScope || normalizeFloorScope(floorKey) !== normalizeFloorScope(activeScope))) return {};
+    if (
+      floorKey &&
+      (!activeScope || (floorKey !== activeScope && normalizeFloorScope(floorKey) !== normalizeFloorScope(activeScope)))
+    ) {
+      return {};
+    }
 
     const rows = Array.isArray(state?.characterLabyrinth?.roomData) ? state.characterLabyrinth.roomData : null;
     const shroudItemHrid = state?.characterLabyrinth?.shroudItemHrid || null;
     const manualIgnoreSkip = Boolean(state?.characterSetting?.labyrinthManualPathIgnoreSkip);
     const out = {};
 
-    const toEval = (roomKey, clearChance, expectedSecondsPerClear) => {
+    const toEval = (roomKey, clearChance, expectedSecondsPerClear, baseline = null) => {
       if (!Number.isFinite(clearChance)) return null;
       const p = Math.min(1, Math.max(0, Number(clearChance)));
-      const tF = 120;
+      const bounded = (v) => Math.min(120, Math.max(1, v));
+      let tF = 120;
       let tS = 120;
-      if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
-        tS = Math.min(120, Math.max(1, expectedSecondsPerClear - ((1 - p) * tF + 1) / p));
+      const bTrials = Number(baseline?.trials);
+      const bSuccesses = Number(baseline?.successes);
+      const bTotal = Number(baseline?.totalSpentSeconds);
+      const bComoment = Number(baseline?.durationSuccessComomentSeconds);
+      const bDeaths = Number(baseline?.failedByDeath);
+      if (Number.isFinite(bTrials) && bTrials > 0 && Number.isFinite(bTotal) && bTotal > 0) {
+        const mean = bTotal / bTrials;
+        const failures = bTrials - bSuccesses;
+        if (Number.isFinite(bComoment) && bSuccesses > 0 && failures > 0) {
+          tS = bounded(mean + bComoment / bSuccesses);
+          tF = bounded(mean - bComoment / failures);
+        } else if (bSuccesses > 0 && failures <= 0) {
+          tS = bounded(mean);
+        } else if (bSuccesses <= 0) {
+          tF = bounded(mean);
+        } else if (Number.isFinite(bDeaths) && bDeaths > 0) {
+          tS = bounded(mean);
+          tF = bounded(mean);
+        } else if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
+          tS = bounded(expectedSecondsPerClear - ((1 - p) * tF + 1) / p);
+        }
+      } else if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
+        tS = bounded(expectedSecondsPerClear - ((1 - p) * tF + 1) / p);
       }
       const [x, y] = roomKey.split(",").map(Number);
       const room = rows?.[y]?.[x] || null;
@@ -457,13 +511,18 @@ export function createResultsStore({
     for (const [roomKey, entry] of roomRecords.entries()) {
       const r = entry?.result;
       if (!r || !Number.isFinite(r.clearChance)) continue;
-      const ev = toEval(roomKey, r.clearChance, r.expectedSecondsPerClear);
+      const ev = toEval(roomKey, r.clearChance, r.expectedSecondsPerClear, entry?.combatPreview?.liveCombatBaseline);
       if (ev) out[roomKey] = ev;
     }
     if (extraEstimatesMap instanceof Map) {
       for (const [roomKey, est] of extraEstimatesMap.entries()) {
         if (Object.prototype.hasOwnProperty.call(out, roomKey) || !est) continue;
-        const ev = toEval(roomKey, est.clearChance, est.expectedSeconds ?? est.expectedSecondsPerClear);
+        const ev = toEval(
+          roomKey,
+          est.clearChance,
+          est.expectedSeconds ?? est.expectedSecondsPerClear,
+          est.liveCombatBaseline
+        );
         if (ev) out[roomKey] = ev;
       }
     }
@@ -500,6 +559,7 @@ export function createResultsStore({
       }
       const raw = encodeFiniteSafeJson({
         schema: 1,
+        rules: "challenge-70",
         owner: targetOwner,
         basis: recBasis,
         visible: recVisible,
@@ -529,7 +589,7 @@ export function createResultsStore({
     recSaveTimer = timers.setTimeout(() => {
       recSaveTimer = null;
       flushRecommendations();
-    }, SAVE_DEBOUNCE_MS);
+    }, REC_SAVE_DEBOUNCE_MS);
   }
 
   function syncRecommendationOwner() {
@@ -552,8 +612,10 @@ export function createResultsStore({
             Array.isArray(saved.entries) &&
             saved.entries.length <= 100
           ) {
+            const dropOldSkilling = saved.rules !== "challenge-70";
             for (const entry of saved.entries) {
               if (isValidRecommendationEntry(entry)) {
+                if (dropOldSkilling && String(entry[0] || "").startsWith("skilling:")) continue;
                 recommendationMap.set(entry[0], { ...entry[1], stale: false });
               }
             }
@@ -679,32 +741,45 @@ export function createResultsStore({
     });
   }
 
-  // ---- 4. 推荐等级预填写开关（兼容旧键读回） ----
+  // ---- 4. 推荐等级预填写开关（兼容旧键读回 + 内存缓存与 storage 事件失效） ----
+  let cachedPrefillEnabled = null;
+
   function getPrefillEnabled() {
+    if (cachedPrefillEnabled !== null) return cachedPrefillEnabled;
     try {
       const current = storage?.rawGet
         ? storage.rawGet(STORAGE_KEYS.RECOMMENDATION_PREFILL)
         : globalThis.localStorage?.getItem(STORAGE_KEYS.RECOMMENDATION_PREFILL);
-      if (current !== null && current !== undefined) return current !== "false";
+      if (current !== null && current !== undefined) {
+        cachedPrefillEnabled = current !== "false";
+        return cachedPrefillEnabled;
+      }
       const legacy = storage?.rawGet
         ? storage.rawGet(LEGACY_PREFILL_STORAGE_KEY)
         : globalThis.localStorage?.getItem(LEGACY_PREFILL_STORAGE_KEY);
-      return legacy !== "false";
+      cachedPrefillEnabled = legacy !== "false";
+      return cachedPrefillEnabled;
     } catch {
       return true;
     }
   }
 
   function setPrefillEnabled(enabled) {
-    const raw = String(Boolean(enabled));
+    const boolVal = Boolean(enabled);
+    const raw = String(boolVal);
     try {
+      let ok;
       if (storage?.rawSet) {
         storage.rawSet(STORAGE_KEYS.RECOMMENDATION_PREFILL, raw);
-        return storage.rawGet(STORAGE_KEYS.RECOMMENDATION_PREFILL) === raw;
+        ok = storage.rawGet(STORAGE_KEYS.RECOMMENDATION_PREFILL) === raw;
+      } else {
+        globalThis.localStorage?.setItem(STORAGE_KEYS.RECOMMENDATION_PREFILL, raw);
+        ok = globalThis.localStorage?.getItem(STORAGE_KEYS.RECOMMENDATION_PREFILL) === raw;
       }
-      globalThis.localStorage?.setItem(STORAGE_KEYS.RECOMMENDATION_PREFILL, raw);
-      return globalThis.localStorage?.getItem(STORAGE_KEYS.RECOMMENDATION_PREFILL) === raw;
+      cachedPrefillEnabled = ok ? boolVal : null;
+      return ok;
     } catch {
+      cachedPrefillEnabled = null;
       return false;
     }
   }
@@ -719,7 +794,18 @@ export function createResultsStore({
   const onVisibilityChange = () => {
     if (doc?.hidden) flushAll();
   };
+  const onStorage = (event) => {
+    if (
+      !event ||
+      !event.key ||
+      event.key === STORAGE_KEYS.RECOMMENDATION_PREFILL ||
+      event.key === LEGACY_PREFILL_STORAGE_KEY
+    ) {
+      cachedPrefillEnabled = null;
+    }
+  };
   win?.addEventListener?.("pagehide", onPageHide);
+  win?.addEventListener?.("storage", onStorage);
   doc?.addEventListener?.("visibilitychange", onVisibilityChange);
 
   function destroy() {
@@ -727,6 +813,7 @@ export function createResultsStore({
     destroyed = true;
     flushAll();
     win?.removeEventListener?.("pagehide", onPageHide);
+    win?.removeEventListener?.("storage", onStorage);
     doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
   }
 

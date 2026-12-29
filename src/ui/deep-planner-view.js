@@ -23,6 +23,9 @@ import { createDeepPlannerHost } from "../planner/worker-host.js";
 import { setElementTooltip } from "./tooltip.js";
 
 const SHROUD_PREF_KEY = "mwi-labyrinth:deep-planner:shroud-pref:v1";
+const PLAN_DEBOUNCE_MS = 220;
+const TREASURE_LABEL_SELECTOR =
+  '[class*="LabyrinthPanel_label"],[class*="LabyrinthPanel_floor"],[class*="LabyrinthPanel_treasure"],[class*="LabyrinthPanel_header"],[class*="LabyrinthPanel_info"],[class*="LabyrinthPanel_status"]';
 
 const PREF_DESCRIPTIONS = Object.freeze({
   save: "抬高斗篷价值，优先保篷进下层",
@@ -37,9 +40,8 @@ function formatDurationShort(seconds) {
   return mins >= 10 ? `${Math.round(mins)}m` : `${mins.toFixed(1)}m`;
 }
 
-function parseDomTreasureCount(doc, grid) {
-  const scope = grid?.closest?.('[class*="LabyrinthPanel_activeRun"]')?.parentElement || doc;
-  const text = scope?.textContent || "";
+function matchTreasureText(text) {
+  if (!text) return null;
   const match =
     text.match(/宝箱\s*[:：]?\s*(\d+)\s*\/\s*(\d+)/) || text.match(/Treasures?\s*[:：]?\s*(\d+)\s*\/\s*(\d+)/i);
   if (!match) return null;
@@ -49,6 +51,39 @@ function parseDomTreasureCount(doc, grid) {
     return null;
   }
   return { remaining, total };
+}
+
+function parseDomTreasureCount(_doc, grid) {
+  const activeRun = grid?.closest?.('[class*="LabyrinthPanel_activeRun"]') || null;
+  const roots = activeRun ? [activeRun] : grid?.parentElement ? [grid.parentElement] : [];
+  for (const root of roots) {
+    if (typeof root.querySelectorAll === "function") {
+      for (const el of root.querySelectorAll(TREASURE_LABEL_SELECTOR)) {
+        if (grid && (el === grid || (typeof grid.contains === "function" && grid.contains(el)))) continue;
+        if (el.closest?.("#mwi-labyrinth-planner")) continue;
+        const parsed = matchTreasureText(el.textContent || "");
+        if (parsed) return parsed;
+      }
+    }
+    for (const child of root.children || []) {
+      if (
+        child === grid ||
+        child.id === "mwi-labyrinth-planner" ||
+        child.classList?.contains?.("mwi-labyrinth-map-group") ||
+        (child.childElementCount ?? 0) > 6
+      ) {
+        continue;
+      }
+      const parsed = matchTreasureText(child.textContent || "");
+      if (parsed) return parsed;
+    }
+  }
+  const prevSibling = activeRun?.previousElementSibling || null;
+  if (prevSibling && (prevSibling.childElementCount ?? 0) <= 6) {
+    const parsed = matchTreasureText(prevSibling.textContent || "");
+    if (parsed) return parsed;
+  }
+  return null;
 }
 
 function readSkipContext(state, initClientData = null) {
@@ -260,7 +295,7 @@ function buildSnapshot(doc, map, state, options = {}) {
     .sort((a, b) => Number(a) - Number(b))
     .map((id) => {
       const e = roomEvalById[id];
-      return [id, Math.round(e.winRate * 10000), Math.round(e.avgClearSeconds), e.wouldSkip ? 1 : 0];
+      return [id, Math.round(e.winRate * 10000), e.avgClearSeconds, e.avgFailSeconds, e.wouldSkip ? 1 : 0];
     });
 
   return {
@@ -378,6 +413,12 @@ export function createDeepPlannerView({
   const segmentsBox = doc.createElement("div");
   segmentsBox.className = "mwi-lab-deep-segments";
   segmentsBox.hidden = true;
+  const segLeft = doc.createElement("span");
+  const segCapPrefix = doc.createTextNode("");
+  const segRangeBold = doc.createElement("b");
+  segLeft.append(segCapPrefix, segRangeBold);
+  const segRight = doc.createElement("span");
+  segmentsBox.append(segLeft, segRight);
 
   const ledgerBox = doc.createElement("div");
   ledgerBox.className = "mwi-lab-deep-ledger";
@@ -393,6 +434,45 @@ export function createDeepPlannerView({
   let lastFactsQueueSig = null;
   let committedPlan = null;
   let selectedPlanId = null;
+  let lastNotifiedPlanRef = null;
+  let lastNotifiedPlanId = null;
+  let planDebounceTimer = null;
+  let deferredWhileBatching = false;
+  let lastBatchCalculating = false;
+  let lastSegmentsSig = "";
+  let lastLedgerSig = "";
+  let lastLayoutSig = "";
+  const rowPool = new Map();
+  const ledgerPool = [];
+
+  function cancelPlanDebounce() {
+    if (planDebounceTimer !== null) {
+      win?.clearTimeout?.(planDebounceTimer);
+      planDebounceTimer = null;
+    }
+  }
+
+  function notifyPlan(viewPlan, meta = undefined) {
+    if (viewPlan) {
+      lastNotifiedPlanRef = committedPlan;
+      lastNotifiedPlanId = selectedPlanId;
+    } else {
+      lastNotifiedPlanRef = null;
+      lastNotifiedPlanId = null;
+    }
+    onPlanChange?.(viewPlan, meta);
+  }
+
+  tbody.addEventListener("click", (event) => {
+    const tr = event.target?.closest?.('tr[data-clickable="true"]');
+    if (!tr || !tbody.contains(tr)) return;
+    const rowId = tr.dataset.planId;
+    if (!rowId || selectedPlanId === rowId) return;
+    selectedPlanId = rowId;
+    const nextView = resolveActiveViewPlan(committedPlan);
+    renderPanel(committedPlan);
+    notifyPlan(nextView);
+  });
 
   function resolveActiveViewPlan(basePlan) {
     if (!basePlan) return null;
@@ -503,48 +583,12 @@ export function createDeepPlannerView({
       unknownBox.hidden = true;
     }
 
-    tbody.textContent = "";
-    for (const row of basePlan.comparison || []) {
-      const tr = doc.createElement("tr");
+    const rowsList = Array.isArray(basePlan.comparison) ? basePlan.comparison : [];
+    const activeRowIds = new Set();
+    for (let i = 0; i < rowsList.length; i += 1) {
+      const row = rowsList[i];
+      activeRowIds.add(row.id);
       const isSelected = row.id === selectedPlanId;
-      tr.dataset.planId = row.id;
-      tr.dataset.reachable = String(Boolean(row.reachable));
-      if (isSelected) tr.dataset.selected = "true";
-      if (row.id === "recommended") tr.dataset.rec = "true";
-      if (row.reachable) {
-        tr.dataset.clickable = "true";
-        tr.addEventListener("click", () => {
-          if (selectedPlanId === row.id) return;
-          selectedPlanId = row.id;
-          const nextView = resolveActiveViewPlan(committedPlan);
-          renderPanel(committedPlan);
-          onPlanChange?.(nextView);
-        });
-      }
-
-      const planRows = [];
-      if (row.reachable) {
-        if (row.revealUnknownCount > 0) {
-          planRows.push(["顺路揭格", `${row.revealUnknownCount} 格 (+${(row.opportunityValue || 0).toFixed(1)})`]);
-        }
-        if (row.torchSafety) {
-          const safeTone =
-            row.torchSafety.status === "safe" ? "good" : row.torchSafety.status === "warn" ? "warn" : "danger";
-          planRows.push([
-            "火把",
-            `${row.torchSafety.expectedTorches.toFixed(1)}/${row.torchSafety.torchCount} (${Math.round(row.torchSafety.safeProb * 100)}%)`,
-            safeTone
-          ]);
-        }
-      }
-      setElementTooltip(tr, {
-        title: row.label,
-        badge: row.reachable ? `价值 ${row.expectedValue.toFixed(1)}` : "不可达",
-        tone: row.reachable ? (row.torchSafety?.insufficient ? "warn" : "good") : "danger",
-        rows: planRows,
-        note: row.note || ""
-      });
-
       const treasText = !row.reachable
         ? "—"
         : Math.abs(row.expectedTreasures - Math.round(row.expectedTreasures)) < 0.05
@@ -552,71 +596,164 @@ export function createDeepPlannerView({
           : row.expectedTreasures.toFixed(1);
       const shroudText = row.reachable ? String(Math.round(row.expectedShrouds)) : row.note || "—";
       const timeText = row.reachable ? (row.exitProb > 0 ? formatDurationShort(row.expectedSeconds) : "未达") : "—";
+      const valText = row.reachable ? row.expectedValue.toFixed(1) : "—";
+      const rowSig = `${row.label}|${valText}|${treasText}|${shroudText}|${timeText}|${row.reachable ? 1 : 0}|${
+        isSelected ? 1 : 0
+      }|${row.revealUnknownCount || 0}|${row.opportunityValue || 0}|${row.torchSafety?.status || ""}|${
+        row.torchSafety?.expectedTorches || ""
+      }|${row.note || ""}`;
 
-      for (const text of [
-        row.label,
-        row.reachable ? row.expectedValue.toFixed(1) : "—",
-        treasText,
-        shroudText,
-        timeText
-      ]) {
-        const td = doc.createElement("td");
-        td.textContent = text;
-        tr.append(td);
+      let rec = rowPool.get(row.id);
+      if (!rec) {
+        const tr = doc.createElement("tr");
+        tr.dataset.planId = row.id;
+        const cells = [];
+        for (let c = 0; c < 5; c += 1) {
+          const td = doc.createElement("td");
+          tr.append(td);
+          cells.push(td);
+        }
+        rec = { tr, cells, sig: "" };
+        rowPool.set(row.id, rec);
       }
-      tbody.append(tr);
+
+      if (rec.sig !== rowSig) {
+        rec.sig = rowSig;
+        const { tr, cells } = rec;
+        tr.dataset.reachable = String(Boolean(row.reachable));
+        if (isSelected) tr.dataset.selected = "true";
+        else delete tr.dataset.selected;
+        if (row.id === "recommended") tr.dataset.rec = "true";
+        else delete tr.dataset.rec;
+        if (row.reachable) tr.dataset.clickable = "true";
+        else delete tr.dataset.clickable;
+
+        const planRows = [];
+        if (row.reachable) {
+          if (row.revealUnknownCount > 0) {
+            planRows.push(["顺路揭格", `${row.revealUnknownCount} 格 (+${(row.opportunityValue || 0).toFixed(1)})`]);
+          }
+          if (row.torchSafety) {
+            const safeTone =
+              row.torchSafety.status === "safe" ? "good" : row.torchSafety.status === "warn" ? "warn" : "danger";
+            planRows.push([
+              "火把",
+              `${row.torchSafety.expectedTorches.toFixed(1)}/${row.torchSafety.torchCount} (${Math.round(row.torchSafety.safeProb * 100)}%)`,
+              safeTone
+            ]);
+          }
+        }
+        setElementTooltip(tr, {
+          title: row.label,
+          badge: row.reachable ? `价值 ${row.expectedValue.toFixed(1)}` : "不可达",
+          tone: row.reachable ? (row.torchSafety?.insufficient ? "warn" : "good") : "danger",
+          rows: planRows,
+          note: row.note || ""
+        });
+
+        const texts = [row.label, valText, treasText, shroudText, timeText];
+        for (let c = 0; c < 5; c += 1) {
+          if (cells[c].textContent !== texts[c]) cells[c].textContent = texts[c];
+        }
+      }
+
+      const currentAtPos = tbody.children[i] || null;
+      if (currentAtPos !== rec.tr) {
+        tbody.insertBefore(rec.tr, currentAtPos);
+      }
+    }
+    for (const [id, rec] of rowPool.entries()) {
+      if (!activeRowIds.has(id)) {
+        rec.tr.remove();
+        rowPool.delete(id);
+      }
     }
 
     // 队列分段展示（按原生队列上限拆分，不折叠直接展示）
     const seg = viewPlan?.segments;
     const ranges = Array.isArray(seg?.ranges) ? seg.ranges : [];
-    if (ranges.length > 0) {
-      segmentsBox.hidden = false;
-      const rangeText = ranges.map((r) => (r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`)).join(" · ");
-      const batchNote = seg.firstBatchEnd > 0 ? `首批连排 ${seg.firstBatchEnd} 格` : "需先用斗篷";
-      segmentsBox.innerHTML = `<span>分段(${seg.queueCap || 7}) <b>${rangeText}</b></span><span>${batchNote}</span>`;
-    } else {
-      segmentsBox.hidden = true;
+    const nextSegSig = ranges.length
+      ? `${seg.queueCap || 7}|${seg.firstBatchEnd ?? 0}|${ranges.map((r) => `${r.start}-${r.end}`).join(",")}`
+      : "";
+    if (nextSegSig !== lastSegmentsSig) {
+      lastSegmentsSig = nextSegSig;
+      if (ranges.length > 0) {
+        segmentsBox.hidden = false;
+        const rangeText = ranges.map((r) => (r.start === r.end ? `${r.start}` : `${r.start}-${r.end}`)).join(" · ");
+        const batchNote = seg.firstBatchEnd > 0 ? `首批连排 ${seg.firstBatchEnd} 格` : "需先用斗篷";
+        segCapPrefix.nodeValue = `分段(${seg.queueCap || 7}) `;
+        if (segRangeBold.textContent !== rangeText) segRangeBold.textContent = rangeText;
+        if (segRight.textContent !== batchNote) segRight.textContent = batchNote;
+      } else {
+        segmentsBox.hidden = true;
+      }
     }
 
     // 已知宝箱边际账本
     const ledger = Array.isArray(basePlan.treasureLedger) ? basePlan.treasureLedger : [];
-    if (ledger.length > 0) {
-      ledgerBox.hidden = false;
-      ledgerBox.textContent = "";
-      for (const item of ledger) {
-        const line = doc.createElement("div");
-        line.className = "mwi-lab-deep-ledger-item";
-        line.dataset.included = String(Boolean(item.included));
-        const coord = doc.createElement("span");
-        coord.className = "mwi-lab-deep-ledger-coord";
-        coord.textContent = `${item.included ? "✓" : "·"} (${item.x},${item.y})`;
-        const reason = doc.createElement("span");
-        reason.className = "mwi-lab-deep-ledger-reason";
-        reason.textContent = item.included
-          ? item.extraShrouds === 0
-            ? "+0篷"
-            : `+${item.extraShrouds}篷 +${Math.max(0, item.marginalNet).toFixed(1)}`
-          : Number.isFinite(item.marginalNet)
-            ? `+${item.extraShrouds}篷 ${item.marginalNet.toFixed(1)}`
-            : "不可达";
-        setElementTooltip(line, {
-          title: `宝箱 (${item.x},${item.y})`,
-          badge: item.included ? "纳入" : "跳过",
-          tone: item.included ? "good" : "warn",
-          note: item.reason
-        });
-        line.append(coord, reason);
-        ledgerBox.append(line);
+    const nextLedgerSig = ledger.length
+      ? ledger
+          .map(
+            (item) =>
+              `${item.x},${item.y}:${item.included ? 1 : 0}:${item.extraShrouds}:${item.marginalNet}:${item.reason || ""}`
+          )
+          .join("|")
+      : "";
+    if (nextLedgerSig !== lastLedgerSig) {
+      lastLedgerSig = nextLedgerSig;
+      if (ledger.length > 0) {
+        ledgerBox.hidden = false;
+        for (let i = 0; i < ledger.length; i += 1) {
+          const item = ledger[i];
+          let entry = ledgerPool[i];
+          if (!entry) {
+            const line = doc.createElement("div");
+            line.className = "mwi-lab-deep-ledger-item";
+            const coord = doc.createElement("span");
+            coord.className = "mwi-lab-deep-ledger-coord";
+            const reason = doc.createElement("span");
+            reason.className = "mwi-lab-deep-ledger-reason";
+            line.append(coord, reason);
+            entry = { line, coord, reason };
+            ledgerPool.push(entry);
+          }
+          entry.line.dataset.included = String(Boolean(item.included));
+          const coordText = `${item.included ? "✓" : "·"} (${item.x},${item.y})`;
+          if (entry.coord.textContent !== coordText) entry.coord.textContent = coordText;
+          const reasonText = item.included
+            ? item.extraShrouds === 0
+              ? "+0篷"
+              : `+${item.extraShrouds}篷 +${Math.max(0, item.marginalNet).toFixed(1)}`
+            : Number.isFinite(item.marginalNet)
+              ? `+${item.extraShrouds}篷 ${item.marginalNet.toFixed(1)}`
+              : "不可达";
+          if (entry.reason.textContent !== reasonText) entry.reason.textContent = reasonText;
+          setElementTooltip(entry.line, {
+            title: `宝箱 (${item.x},${item.y})`,
+            badge: item.included ? "纳入" : "跳过",
+            tone: item.included ? "good" : "warn",
+            note: item.reason
+          });
+          if (entry.line.parentElement !== ledgerBox) ledgerBox.append(entry.line);
+        }
+        for (let i = ledger.length; i < ledgerPool.length; i += 1) {
+          if (ledgerPool[i].line.parentElement) ledgerPool[i].line.remove();
+        }
+      } else {
+        ledgerBox.hidden = true;
       }
-    } else {
-      ledgerBox.hidden = true;
     }
 
-    currentOptions.onLayoutChange?.();
+    const layoutSig = `${warnBox.hidden ? 0 : 1}|${unknownBox.hidden ? 0 : 1}|${rowsList.length}|${
+      segmentsBox.hidden ? 0 : 1
+    }|${ledger.length}`;
+    if (layoutSig !== lastLayoutSig) {
+      lastLayoutSig = layoutSig;
+      currentOptions.onLayoutChange?.();
+    }
   }
 
-  function triggerPlan(force = false) {
+  function executePlan(force = false) {
     if (!active || !currentMap) return;
     const roomEvaluations =
       currentOptions.roomEvaluations ??
@@ -640,15 +777,21 @@ export function createDeepPlannerView({
       unknownBox.hidden = true;
       segmentsBox.hidden = true;
       ledgerBox.hidden = true;
-      tbody.textContent = "";
-      onPlanChange?.(null, { paused: true, message: "已暂停" });
+      lastSegmentsSig = "";
+      lastLedgerSig = "";
+      lastLayoutSig = "";
+      for (const rec of rowPool.values()) rec.tr.remove();
+      rowPool.clear();
+      notifyPlan(null, { paused: true, message: "已暂停" });
       currentOptions.onLayoutChange?.();
       return;
     }
 
     const factsOrQueueChanged = snap.factsQueueSig !== lastFactsQueueSig;
     if (!force && !factsOrQueueChanged && snap.obsHash === lastObsHash && committedPlan) {
-      onPlanChange?.(resolveActiveViewPlan(committedPlan));
+      if (lastNotifiedPlanRef !== committedPlan || lastNotifiedPlanId !== selectedPlanId) {
+        notifyPlan(resolveActiveViewPlan(committedPlan));
+      }
       return;
     }
     lastObsHash = snap.obsHash;
@@ -659,7 +802,7 @@ export function createDeepPlannerView({
     }
 
     panel.dataset.stage = "pending";
-    if (!committedPlan) onPlanChange?.(null, { pending: true });
+    if (!committedPlan) notifyPlan(null, { pending: true });
 
     const queueCap = Number(currentState?.characterLabyrinth?.maxQueueLength) || 7;
     host.plan(
@@ -691,7 +834,7 @@ export function createDeepPlannerView({
           }
           const viewPlan = resolveActiveViewPlan(committedPlan);
           renderPanel(committedPlan);
-          onPlanChange?.(viewPlan);
+          notifyPlan(viewPlan);
         },
         onError(err) {
           if (!active) return;
@@ -703,27 +846,65 @@ export function createDeepPlannerView({
     );
   }
 
+  function triggerPlan(force = false) {
+    if (!active || !currentMap) return;
+    if (!force && currentOptions?.batchCalculating) {
+      deferredWhileBatching = true;
+      cancelPlanDebounce();
+      return;
+    }
+    deferredWhileBatching = false;
+    cancelPlanDebounce();
+    if (!force && typeof win?.setTimeout === "function") {
+      planDebounceTimer = win.setTimeout(() => {
+        planDebounceTimer = null;
+        if (active && !currentOptions?.batchCalculating) {
+          executePlan(false);
+        }
+      }, PLAN_DEBOUNCE_MS);
+      return;
+    }
+    executePlan(force);
+  }
+
   function update(map, state = null, options = {}) {
     if (!map) {
       hide();
       return;
     }
     const wasActive = active;
+    const isBatching = Boolean(options?.batchCalculating);
+    const batchJustFinished = lastBatchCalculating && !isBatching;
+    lastBatchCalculating = isBatching;
     active = true;
     currentMap = map;
     currentState = state;
     currentOptions = options || {};
     if (!wasActive) host.setPanelActive(true);
     panel.hidden = false;
-    triggerPlan(Boolean(options?.force || !wasActive));
+    const forceNow = Boolean(options?.force || !wasActive);
+    if (batchJustFinished && deferredWhileBatching) {
+      deferredWhileBatching = false;
+      triggerPlan(false);
+      return;
+    }
+    triggerPlan(forceNow);
   }
 
   function hide() {
+    cancelPlanDebounce();
     active = false;
+    deferredWhileBatching = false;
+    lastBatchCalculating = false;
     lastObsHash = null;
     lastFactsQueueSig = null;
     committedPlan = null;
     selectedPlanId = null;
+    lastNotifiedPlanRef = null;
+    lastNotifiedPlanId = null;
+    lastSegmentsSig = "";
+    lastLedgerSig = "";
+    lastLayoutSig = "";
     delete panel.dataset.stage;
     host.setPanelActive(false);
     panel.hidden = true;

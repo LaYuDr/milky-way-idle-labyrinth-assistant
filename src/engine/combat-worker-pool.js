@@ -29,6 +29,13 @@ function tagError(error, retryable) {
   return err;
 }
 
+function makeCancelError(reason = "任务已取消") {
+  const err = reason instanceof Error ? reason : new Error(String(reason || "任务已取消"));
+  err.cancelled = true;
+  err.combatRetryable = false;
+  return err;
+}
+
 export async function unpackEmbeddedAsset(base64) {
   return gunzipBase64ToArrayBuffer(base64);
 }
@@ -75,11 +82,16 @@ export function createCombatWorkerPool({
   const slots = [];
   const queue = [];
   const pendingRequests = new Map();
+  const tagCancelGeneration = new Map();
+  const overrideGameDataCache = new WeakMap();
+  const subsetKeyCache = new WeakMap();
   let requestSeq = 0;
   let jobSeq = 0;
   let generation = 0;
   let destroyed = false;
   let assetsPromise = null;
+  let sharedWorkerUrl = "";
+  let sharedWorkerBuffer = null;
 
   let adaptiveLimit = null;
   let monitor = null;
@@ -204,17 +216,20 @@ export function createCombatWorkerPool({
       const delay = now() - expected;
       const hidden = Boolean(win?.document?.hidden);
       observeResponsiveness(delay, hidden);
-      if (!hidden && delay <= 40 && queue.length) healthyTicks += 1;
+      const hasForegroundQueued = queue.some((job) => job.priority <= 1);
+      if (!hidden && delay <= 40 && hasForegroundQueued) healthyTicks += 1;
       else healthyTicks = 0;
-      if (healthyTicks >= (backoffs ? 10 : 3) && currentLimit() < getParallelism()) {
+      if (hasForegroundQueued && healthyTicks >= (backoffs ? 10 : 3) && currentLimit() < getParallelism()) {
         growConcurrency();
         pump();
       }
       if (queue.length || slots.some((slot) => slot?.busy)) startMonitor();
     }, 100);
+    if (typeof monitor?.unref === "function") monitor.unref();
   }
 
-  function completedJob() {
+  function completedJob(jobPriority = 0) {
+    if (jobPriority > 1) return;
     healthyCompletions += 1;
     if (
       !win?.document?.hidden &&
@@ -226,7 +241,11 @@ export function createCombatWorkerPool({
     ) {
       saveConcurrency(currentLimit());
     }
-    if (queue.length && healthyCompletions >= currentLimit() && now() - lastChange >= (backoffs ? 600 : 150)) {
+    if (
+      queue.some((job) => job.priority <= 1) &&
+      healthyCompletions >= currentLimit() &&
+      now() - lastChange >= (backoffs ? 600 : 150)
+    ) {
       growConcurrency();
     }
   }
@@ -241,6 +260,18 @@ export function createCombatWorkerPool({
     saveConcurrency(nextLimit);
   }
 
+  function revokeSharedWorkerUrl() {
+    if (sharedWorkerUrl) {
+      try {
+        URL.revokeObjectURL(sharedWorkerUrl);
+      } catch {
+        /* 忽略撤销异常 */
+      }
+      sharedWorkerUrl = "";
+      sharedWorkerBuffer = null;
+    }
+  }
+
   function teardownSlotWorker(slot) {
     if (slot.worker) {
       if (slot.onMessage) slot.worker.removeEventListener?.("message", slot.onMessage);
@@ -249,10 +280,6 @@ export function createCombatWorkerPool({
       slot.onError = null;
       slot.worker.terminate?.();
       slot.worker = null;
-    }
-    if (slot.url) {
-      URL.revokeObjectURL(slot.url);
-      slot.url = "";
     }
     slot.initialization = null;
     slot.gameKey = null;
@@ -282,7 +309,7 @@ export function createCombatWorkerPool({
     }
   }
 
-  function releaseIdleWorkers() {
+  function releaseIdleWorkers({ includePrimary = false } = {}) {
     cancelIdleRelease();
     if (!queue.length && !slots.some((slot) => slot?.busy)) {
       if (monitor !== null) cancelTimeout(monitor);
@@ -293,7 +320,8 @@ export function createCombatWorkerPool({
       lastObservedDelay = null;
       lastChange = now();
     }
-    for (let i = 1; i < slots.length; i += 1) {
+    const startIndex = includePrimary ? 0 : 1;
+    for (let i = startIndex; i < slots.length; i += 1) {
       const slot = slots[i];
       if (!slot || slot.busy) continue;
       teardownSlotWorker(slot);
@@ -301,28 +329,40 @@ export function createCombatWorkerPool({
     }
   }
 
-  function scheduleIdleRelease(delayMs = idleReleaseMs) {
+  function scheduleIdleRelease(delayMs = idleReleaseMs, { includePrimary = false } = {}) {
     cancelIdleRelease();
     if (destroyed) return;
-    if (!slots.slice(1).some(Boolean)) return;
+    const hasExtraSlots = slots.slice(1).some(Boolean);
+    const hasPrimarySlot = Boolean(slots[0]);
+    if (!hasExtraSlots && !hasPrimarySlot) return;
     const ms = Math.max(0, Math.floor(finiteNumber(delayMs, idleReleaseMs)));
     if (ms === 0) {
-      releaseIdleWorkers();
+      releaseIdleWorkers({ includePrimary });
       return;
     }
+    const longIdleMs = Math.max(ms * 3, 180000);
+    const firstDelay = hasExtraSlots || includePrimary ? ms : longIdleMs;
+    const firstIncludePrimary = !hasExtraSlots || includePrimary;
     idleReleaseTimer = scheduleTimeout(() => {
       idleReleaseTimer = null;
-      if (!destroyed && !queue.length && !slots.some((slot) => slot?.busy)) {
-        releaseIdleWorkers();
+      if (destroyed || queue.length || slots.some((slot) => slot?.busy)) return;
+      releaseIdleWorkers({ includePrimary: firstIncludePrimary });
+      if (!firstIncludePrimary && slots[0] && !slots[0].busy) {
+        idleReleaseTimer = scheduleTimeout(() => {
+          idleReleaseTimer = null;
+          if (!destroyed && !queue.length && !slots.some((slot) => slot?.busy)) {
+            releaseIdleWorkers({ includePrimary: true });
+          }
+        }, longIdleMs);
+        if (typeof idleReleaseTimer?.unref === "function") idleReleaseTimer.unref();
       }
-    }, ms);
+    }, firstDelay);
     if (typeof idleReleaseTimer?.unref === "function") idleReleaseTimer.unref();
   }
 
   function slotAt(index) {
     return (slots[index] ||= {
       worker: null,
-      url: "",
       initialization: null,
       busy: false,
       gameKey: null,
@@ -333,9 +373,13 @@ export function createCombatWorkerPool({
   }
 
   function resolveGameData(overrideGameData = null) {
-    if (overrideGameData) {
+    if (overrideGameData && typeof overrideGameData === "object") {
+      const cached = overrideGameDataCache.get(overrideGameData);
+      if (cached) return cached;
       const subset = buildCombatGameDataSubset(overrideGameData);
-      return { gameData: subset, gameKey: subset ? JSON.stringify(subset) : "" };
+      const resolved = { gameData: subset, gameKey: subset ? JSON.stringify(subset) : "" };
+      overrideGameDataCache.set(overrideGameData, resolved);
+      return resolved;
     }
     const subset =
       typeof stateReader?.getCombatGameDataSubset === "function"
@@ -343,7 +387,13 @@ export function createCombatWorkerPool({
         : buildCombatGameDataSubset(stateReader?.getInitClientData?.());
     if (!subset) return { gameData: null, gameKey: "" };
     const rawKey = stateReader?.getCachedInitClientDataRaw?.() || "";
-    return { gameData: subset, gameKey: rawKey || JSON.stringify(subset) };
+    if (rawKey) return { gameData: subset, gameKey: rawKey };
+    let gameKey = subsetKeyCache.get(subset);
+    if (gameKey === undefined) {
+      gameKey = JSON.stringify(subset);
+      subsetKeyCache.set(subset, gameKey);
+    }
+    return { gameData: subset, gameKey };
   }
 
   function request(worker, index, type, data, trials = 0, progressTracker = null) {
@@ -490,8 +540,12 @@ export function createCombatWorkerPool({
       if (typeof workerFactory === "function") {
         worker = workerFactory(assets.workerBuffer, index);
       } else {
-        slot.url = URL.createObjectURL(new Blob([assets.workerBuffer], { type: "text/javascript" }));
-        worker = new Worker(slot.url);
+        if (!sharedWorkerUrl || sharedWorkerBuffer !== assets.workerBuffer) {
+          revokeSharedWorkerUrl();
+          sharedWorkerBuffer = assets.workerBuffer;
+          sharedWorkerUrl = URL.createObjectURL(new Blob([assets.workerBuffer], { type: "text/javascript" }));
+        }
+        worker = new Worker(sharedWorkerUrl);
       }
       slot.worker = worker;
       slot.onMessage = (event) => {
@@ -507,9 +561,7 @@ export function createCombatWorkerPool({
 
       await request(worker, index, "init", {
         wasm: assets.wasmModule || assets.wasmBuffer.slice(0),
-        hash: MWISIM_WASM_SHA256,
         gameData: resolved.gameData,
-        fallbackData: assets.data?.fallbackData,
         originalMaps: assets.data?.originalMaps
       });
       if (destroyed || token !== generation) throw tagError(new Error("战斗引擎初始化已取消"), false);
@@ -541,11 +593,33 @@ export function createCombatWorkerPool({
   }
 
   function cancelQueuedByPriority(minPriority = 2, error = new Error("后台预计算已取消")) {
+    const err = makeCancelError(error);
     let removed = 0;
     for (let i = queue.length - 1; i >= 0; i -= 1) {
       if (queue[i].priority >= minPriority) {
         const [job] = queue.splice(i, 1);
-        job.reject(error);
+        job.reject(err);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  function cancelByTag(tag, reason = new Error("任务已取消")) {
+    const targetTag = tag ? String(tag) : "";
+    if (!targetTag) return 0;
+    const nextSeq = (tagCancelGeneration.get(targetTag) || 0) + 1;
+    tagCancelGeneration.delete(targetTag);
+    tagCancelGeneration.set(targetTag, nextSeq);
+    if (tagCancelGeneration.size > 512) {
+      tagCancelGeneration.delete(tagCancelGeneration.keys().next().value);
+    }
+    const err = makeCancelError(reason);
+    let removed = 0;
+    for (let i = queue.length - 1; i >= 0; i -= 1) {
+      if (queue[i].tag === targetTag) {
+        const [job] = queue.splice(i, 1);
+        job.reject(err);
         removed += 1;
       }
     }
@@ -560,7 +634,7 @@ export function createCombatWorkerPool({
     const cap = currentLimit();
     if (job.priority >= 2) {
       if (queue.some((queued) => queued.priority < 2)) return 0;
-      const bgCap = Math.max(1, Math.min(4, Math.floor(cap / 2)));
+      const bgCap = Math.max(1, Math.min(2, Math.floor(cap / 2)));
       return Math.min(job.limit, bgCap);
     }
     return Math.min(job.limit, cap);
@@ -576,9 +650,14 @@ export function createCombatWorkerPool({
   function pump() {
     if (scheduler?.isGainPlannerActive?.()) return;
     for (let j = 0; j < queue.length;) {
+      const job = queue[j];
+      if (job.isCancelled?.()) {
+        queue.splice(j, 1);
+        job.reject(makeCancelError("任务已取消"));
+        continue;
+      }
       const activeCount = slots.filter((slot) => slot?.busy).length;
       if (activeCount >= currentLimit()) break;
-      const job = queue[j];
       const limit = effectiveJobLimit(job);
       if (activeCount >= limit) {
         j += 1;
@@ -597,8 +676,9 @@ export function createCombatWorkerPool({
       slot.busy = true;
 
       (async () => {
+        if (job.isCancelled?.()) throw makeCancelError("任务已取消");
         const worker = await ensureSlot(index, job.gameData, job.gameKey);
-        if (token !== generation || destroyed) throw tagError(new Error("战斗计算已取消"), false);
+        if (token !== generation || destroyed || job.isCancelled?.()) throw makeCancelError("战斗计算已取消");
         const attemptTracker = job.createAttemptTracker?.() || null;
 
         if (job.kind === "batch") {
@@ -626,7 +706,7 @@ export function createCombatWorkerPool({
           // 兼容无 batch 能力的测试替身 Worker
           const results = [];
           for (const sub of job.jobs) {
-            if (token !== generation || destroyed) throw tagError(new Error("战斗计算已取消"), false);
+            if (token !== generation || destroyed || job.isCancelled?.()) throw makeCancelError("战斗计算已取消");
             const single = await request(
               worker,
               index,
@@ -656,11 +736,18 @@ export function createCombatWorkerPool({
       })()
         .then(
           (value) => {
-            completedJob();
+            completedJob(job.priority);
             job.resolve(value);
           },
           (error) => {
-            if (token === generation && !destroyed && error?.combatRetryable && job.retriesLeft > 0) {
+            if (
+              token === generation &&
+              !destroyed &&
+              !error?.cancelled &&
+              !job.isCancelled?.() &&
+              error?.combatRetryable &&
+              job.retriesLeft > 0
+            ) {
               job.retriesLeft -= 1;
               insertJobByPriority(job);
               return;
@@ -675,6 +762,13 @@ export function createCombatWorkerPool({
             if (queue.length || slots.some((entry) => entry?.busy)) startMonitor();
           }
         });
+    }
+    if (!queue.length && !slots.some((slot) => slot?.busy)) {
+      if (monitor !== null) {
+        cancelTimeout(monitor);
+        monitor = null;
+      }
+      scheduleIdleRelease(idleReleaseMs);
     }
   }
 
@@ -697,16 +791,33 @@ export function createCombatWorkerPool({
     };
   }
 
-  function enqueue(kind, data, { progressTracker = null, parallel = true, priority = 0, gameData = null } = {}) {
-    if (destroyed) return Promise.reject(new Error("战斗计算已取消"));
+  function enqueue(
+    kind,
+    data,
+    { progressTracker = null, parallel = true, priority = 0, gameData = null, tag = "", isCancelled = null } = {}
+  ) {
+    if (destroyed) return Promise.reject(makeCancelError("战斗计算已取消"));
+    if (typeof isCancelled === "function" && isCancelled()) return Promise.reject(makeCancelError("任务已取消"));
     const resolved = resolveGameData(gameData);
     if (!resolved.gameData) return Promise.reject(new Error("游戏数据尚未就绪"));
     const createAttemptTracker = createRetrySafeTracker(progressTracker);
+    const normalizedTag = tag ? String(tag) : "";
+    const tagSeqAtEnqueue = normalizedTag ? tagCancelGeneration.get(normalizedTag) || 0 : 0;
+    const jobCancelled =
+      typeof isCancelled === "function" || normalizedTag
+        ? () =>
+            Boolean(
+              (normalizedTag && (tagCancelGeneration.get(normalizedTag) || 0) !== tagSeqAtEnqueue) ||
+              (typeof isCancelled === "function" && isCancelled())
+            )
+        : null;
     return new Promise((resolve, reject) => {
       insertJobByPriority({
         kind,
         priority: Math.max(0, Math.min(2, Math.floor(finiteNumber(priority, 0)))),
         seq: ++jobSeq,
+        tag: normalizedTag,
+        isCancelled: jobCancelled,
         ...data,
         createAttemptTracker,
         resolve,
@@ -721,12 +832,26 @@ export function createCombatWorkerPool({
     });
   }
 
-  async function runSingle(params, progressTracker = null) {
+  function createCallCancelCheck(params) {
     const token = generation;
     const owner = getIdentity ? String(getIdentity() || "") : "";
-    const isCancelled = () =>
-      destroyed || token !== generation || (getIdentity ? String(getIdentity() || "") !== owner : false);
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    const tagKey = params?.tag ? String(params.tag) : "";
+    const tagGen = tagKey ? tagCancelGeneration.get(tagKey) || 0 : 0;
+    const userCancelled = typeof params?.isCancelled === "function" ? params.isCancelled : null;
+    return {
+      tagKey,
+      isCancelled: () =>
+        destroyed ||
+        token !== generation ||
+        (getIdentity ? String(getIdentity() || "") !== owner : false) ||
+        Boolean(tagKey && (tagCancelGeneration.get(tagKey) || 0) !== tagGen) ||
+        Boolean(userCancelled?.())
+    };
+  }
+
+  async function runSingle(params, progressTracker = null) {
+    const { tagKey, isCancelled } = createCallCancelCheck(params);
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     const trials = Math.max(1, Math.floor(finiteNumber(params?.trials, 1)));
     const startIndex = Math.max(0, Math.floor(finiteNumber(params?.startIndex, 0)));
     // postMessage 本身执行结构化克隆，避免重复 deepCloneJson。
@@ -746,19 +871,18 @@ export function createCombatWorkerPool({
         progressTracker,
         parallel: params.parallel !== false,
         priority: params.priority ?? 0,
-        gameData: params.gameData || null
+        gameData: params.gameData || null,
+        tag: tagKey,
+        isCancelled
       }
     );
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     return result;
   }
 
   async function runBatch(params, progressTracker = null) {
-    const token = generation;
-    const owner = getIdentity ? String(getIdentity() || "") : "";
-    const isCancelled = () =>
-      destroyed || token !== generation || (getIdentity ? String(getIdentity() || "") !== owner : false);
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    const { tagKey, isCancelled } = createCallCancelCheck(params);
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     const defaultSeed = Number(DEFAULT_COMBAT_SIM_SEED) >>> 0;
     const jobs = Array.isArray(params?.jobs)
       ? params.jobs
@@ -783,14 +907,18 @@ export function createCombatWorkerPool({
         progressTracker,
         parallel: params.parallel !== false,
         priority: params.priority ?? 1,
-        gameData: params.gameData || null
+        gameData: params.gameData || null,
+        tag: tagKey,
+        isCancelled
       }
     );
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     return rows;
   }
 
   async function runChunked(params, progressTracker = null) {
+    const { tagKey, isCancelled } = createCallCancelCheck(params);
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     const existingTrials = Math.max(0, Math.floor(finiteNumber(params?.existingTrials, 0)));
     const targetTrials = Math.max(1, Math.floor(finiteNumber(params?.trials, 1)));
     const baseSeed = Number.isSafeInteger(params?.seed) ? params.seed : DEFAULT_COMBAT_SIM_SEED;
@@ -814,36 +942,65 @@ export function createCombatWorkerPool({
           ],
           parallel: params.parallel !== false,
           priority: params.priority ?? 0,
-          gameData: params.gameData || null
+          gameData: params.gameData || null,
+          tag: tagKey,
+          isCancelled
         },
         progressTracker
       );
       return rows[0]?.stats || null;
     }
 
-    const chunkResults = await Promise.all(
-      plan.map((chunk) =>
-        runBatch(
-          {
-            playerDto: params.playerDto,
-            monsterHrid: params.monsterHrid,
-            mazeCrateItemHrids: params.mazeCrateItemHrids,
-            jobs: [
-              {
-                level: params.mazeDifficulty,
-                trials: chunk.trials,
-                seed: chunk.seed,
-                startIndex: chunk.startIndex
-              }
-            ],
-            parallel: true,
-            priority: params.priority ?? 0,
-            gameData: params.gameData || null
-          },
-          progressTracker
-        ).then((rows) => rows[0]?.stats || null)
-      )
-    );
+    // 受控滑窗派发：限制单房同时在队列中的分片数，每片发前检查取消状态，消灭僵尸任务雪崩
+    const activeLimit = currentLimit();
+    const windowSize = params.parallel === false ? 1 : Math.min(plan.length, Math.max(2, Math.min(4, activeLimit)));
+    const chunkResults = new Array(plan.length);
+    let cursor = 0;
+    let firstError = null;
+
+    const runLane = async () => {
+      while (!firstError) {
+        if (isCancelled()) {
+          firstError = makeCancelError("战斗计算已取消");
+          return;
+        }
+        const idx = cursor++;
+        if (idx >= plan.length) return;
+        const chunk = plan[idx];
+        try {
+          const rows = await runBatch(
+            {
+              playerDto: params.playerDto,
+              monsterHrid: params.monsterHrid,
+              mazeCrateItemHrids: params.mazeCrateItemHrids,
+              jobs: [
+                {
+                  level: params.mazeDifficulty,
+                  trials: chunk.trials,
+                  seed: chunk.seed,
+                  startIndex: chunk.startIndex
+                }
+              ],
+              parallel: params.parallel !== false,
+              priority: params.priority ?? 0,
+              gameData: params.gameData || null,
+              tag: tagKey,
+              isCancelled
+            },
+            progressTracker
+          );
+          chunkResults[idx] = rows[0]?.stats || null;
+        } catch (err) {
+          if (!firstError) firstError = err;
+          return;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: windowSize }, runLane));
+    if (firstError) throw firstError;
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
+
     let merged = null;
     for (const chunkStats of chunkResults) {
       if (chunkStats) merged = mergeStats(merged, chunkStats);
@@ -852,11 +1009,8 @@ export function createCombatWorkerPool({
   }
 
   async function runResume(params) {
-    const token = generation;
-    const owner = getIdentity ? String(getIdentity() || "") : "";
-    const isCancelled = () =>
-      destroyed || token !== generation || (getIdentity ? String(getIdentity() || "") !== owner : false);
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    const { tagKey, isCancelled } = createCallCancelCheck(params);
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     const trials = Math.max(1, Math.min(10000, Math.floor(finiteNumber(params?.trials, 4000))));
     const seed = Number.isSafeInteger(params?.seed) ? params.seed : Number(DEFAULT_COMBAT_SIM_SEED) >>> 0;
     const payload = {
@@ -875,10 +1029,12 @@ export function createCombatWorkerPool({
         progressTracker: null,
         parallel: true,
         priority: params.priority ?? 0,
-        gameData: params.gameData || null
+        gameData: params.gameData || null,
+        tag: tagKey,
+        isCancelled
       }
     );
-    if (isCancelled()) throw new Error("战斗计算已取消");
+    if (isCancelled()) throw makeCancelError("战斗计算已取消");
     return result;
   }
 
@@ -911,6 +1067,8 @@ export function createCombatWorkerPool({
     if (destroyed) return;
     destroyed = true;
     reset(new Error("计算已停止"));
+    revokeSharedWorkerUrl();
+    tagCancelGeneration.clear();
     unsubscribeScheduler?.();
     unsubscribeScheduler = null;
     assetsPromise = null;
@@ -926,6 +1084,7 @@ export function createCombatWorkerPool({
     runChunked,
     runResume,
     cancelQueuedByPriority,
+    cancelByTag,
     hasForegroundWork,
     releaseIdleWorkers,
     scheduleIdleRelease,

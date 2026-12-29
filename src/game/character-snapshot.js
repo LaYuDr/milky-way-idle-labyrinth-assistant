@@ -46,21 +46,28 @@ import {
 
 // ---------- 规则与时间 ----------
 
+function hasOwnKey(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  for (const key in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) return true;
+  }
+  return false;
+}
+
 export function isLabyrinthTestRulesActive(initClientData, state = null, hostname = "") {
   if (initClientData && typeof initClientData.testRules === "boolean") return initClientData.testRules;
   if (initClientData?.testServer === true) return true;
   if (initClientData?.talismanInfo && typeof initClientData.talismanInfo === "object") return true;
-  const modMap = initClientData?.talismanModifierDetailMap;
-  if (modMap && typeof modMap === "object" && Object.keys(modMap).length > 0) return true;
+  if (hasOwnKey(initClientData?.talismanModifierDetailMap)) return true;
   if (state && state.characterTalismanMap !== undefined && state.characterTalismanMap !== null) return true;
   if (/^test\./i.test(String(hostname || globalThis.window?.location?.hostname || ""))) return true;
   // 正式服 v1.20261223.0 默认 0.7；仅在显式传入不含符石体系的旧目录时保留 0.8 兼容
   const hasExplicitPreTalismanCatalog = Boolean(
     initClientData &&
     typeof initClientData === "object" &&
-    ((initClientData.itemDetailMap && Object.keys(initClientData.itemDetailMap).length > 0) ||
-      (initClientData.abilityDetailMap && Object.keys(initClientData.abilityDetailMap).length > 0) ||
-      (initClientData.combatMonsterDetailMap && Object.keys(initClientData.combatMonsterDetailMap).length > 0))
+    (hasOwnKey(initClientData.itemDetailMap) ||
+      hasOwnKey(initClientData.abilityDetailMap) ||
+      hasOwnKey(initClientData.combatMonsterDetailMap))
   );
   return !hasExplicitPreTalismanCatalog;
 }
@@ -211,7 +218,7 @@ export function areLabyrinthUpgradeLevelsEqual(left, right) {
   return true;
 }
 
-export function readLabyrinthUpgradeLevelsFromState(state) {
+function readLabyrinthUpgradeLevelsWithCount(state) {
   const info = state?.characterInfo;
   if (!info || typeof info !== "object") return null;
   const result = {};
@@ -230,7 +237,11 @@ export function readLabyrinthUpgradeLevelsFromState(state) {
   assign(LABYRINTH_UPGRADE_KEY_CAST_SPEED, info.labyrinthCastSpeedLevel);
   assign(LABYRINTH_UPGRADE_KEY_CRITICAL_RATE, info.labyrinthCriticalRateLevel);
   assign(LABYRINTH_UPGRADE_KEY_LABYRINTH_EXPERIENCE, info.labyrinthExperienceLevel);
-  return matched > 0 ? result : null;
+  return matched > 0 ? { levels: result, matched } : null;
+}
+
+export function readLabyrinthUpgradeLevelsFromState(state) {
+  return readLabyrinthUpgradeLevelsWithCount(state)?.levels || null;
 }
 
 export function getLabyrinthUpgradeLevel(levels, upgradeKey) {
@@ -251,28 +262,106 @@ export function getCombatUpgradeOptions(labyrinthUpgradeLevels) {
   });
 }
 
-export function resolveUpgradeLevelsWithStorage(state, storage = null, overrideLevels = null) {
-  if (overrideLevels && typeof overrideLevels === "object") {
-    return normalizeLabyrinthUpgradeLevels(overrideLevels);
+const upgradeStorageCache = new WeakMap();
+
+function serializeUpgradeLevels(levels) {
+  let out = "";
+  for (let i = 0; i < LABYRINTH_UPGRADE_KEYS.length; i += 1) {
+    if (i > 0) out += ",";
+    out += String(clampUpgradeLevel(levels?.[LABYRINTH_UPGRADE_KEYS[i]], 0));
   }
-  let stored = createEmptyLabyrinthUpgradeLevels();
-  if (storage) {
+  return out;
+}
+
+function getUpgradeCacheSlot(storage, identity) {
+  if (!storage || typeof storage !== "object") return null;
+  return upgradeStorageCache.get(storage)?.get(identity) || null;
+}
+
+function setUpgradeCacheSlot(storage, identity, entry) {
+  if (!storage || typeof storage !== "object") return;
+  let byIdentity = upgradeStorageCache.get(storage);
+  if (!byIdentity) {
+    byIdentity = new Map();
+    upgradeStorageCache.set(storage, byIdentity);
+  }
+  byIdentity.set(identity, entry);
+}
+
+function readStoredUpgradeLevelsCached(storage, identity) {
+  let raw = "";
+  try {
+    raw = storage.getItem(STORAGE_KEYS.UPGRADE_LEVELS) || "";
+  } catch {
+    return { raw: "", parsed: createEmptyLabyrinthUpgradeLevels() };
+  }
+  const cached = getUpgradeCacheSlot(storage, identity);
+  if (cached && cached.raw === raw) {
+    return { raw, parsed: cached.parsed };
+  }
+  let parsed = createEmptyLabyrinthUpgradeLevels();
+  if (raw) {
     try {
-      stored = normalizeLabyrinthUpgradeLevels(JSON.parse(storage.getItem(STORAGE_KEYS.UPGRADE_LEVELS) || "null"));
+      parsed = normalizeLabyrinthUpgradeLevels(JSON.parse(raw));
     } catch {
       /* 忽略损坏缓存 */
     }
   }
-  const fromState = readLabyrinthUpgradeLevelsFromState(state);
-  const resolved = fromState ? mergeLabyrinthUpgradeLevels(stored, fromState) : stored;
-  if (storage && fromState && !areLabyrinthUpgradeLevelsEqual(resolved, stored)) {
+  setUpgradeCacheSlot(storage, identity, { raw, parsed, syncedSig: serializeUpgradeLevels(parsed) });
+  return { raw, parsed };
+}
+
+export function resolveUpgradeLevelsWithStorage(state, storage = null, overrideLevels = null) {
+  if (overrideLevels && typeof overrideLevels === "object") {
+    return normalizeLabyrinthUpgradeLevels(overrideLevels);
+  }
+  const stateInfo = readLabyrinthUpgradeLevelsWithCount(state);
+  const identity = String(state?.character?.id ?? state?.characterId ?? "");
+
+  // state.characterInfo 已含全部升级等级时直接优先使用，避免高频读/解析 localStorage
+  if (stateInfo && stateInfo.matched === LABYRINTH_UPGRADE_KEYS.length) {
+    const resolved = stateInfo.levels;
+    if (storage) {
+      const resolvedSig = serializeUpgradeLevels(resolved);
+      const cached = identity ? getUpgradeCacheSlot(storage, identity) : null;
+      if (!cached || cached.syncedSig !== resolvedSig) {
+        const { raw, parsed: stored } = readStoredUpgradeLevelsCached(storage, identity);
+        if (!areLabyrinthUpgradeLevelsEqual(resolved, stored)) {
+          const json = JSON.stringify(resolved);
+          try {
+            storage.setItem(STORAGE_KEYS.UPGRADE_LEVELS, json);
+          } catch {
+            /* 忽略写入失败 */
+          }
+          if (identity) {
+            setUpgradeCacheSlot(storage, identity, { raw: json, parsed: { ...resolved }, syncedSig: resolvedSig });
+          }
+        } else if (identity) {
+          setUpgradeCacheSlot(storage, identity, { raw, parsed: { ...resolved }, syncedSig: resolvedSig });
+        }
+      }
+    }
+    return { ...resolved };
+  }
+
+  const stored = storage
+    ? readStoredUpgradeLevelsCached(storage, identity).parsed
+    : createEmptyLabyrinthUpgradeLevels();
+  const resolved = stateInfo ? mergeLabyrinthUpgradeLevels(stored, stateInfo.levels) : { ...stored };
+  if (storage && stateInfo && !areLabyrinthUpgradeLevelsEqual(resolved, stored)) {
+    const json = JSON.stringify(resolved);
     try {
-      storage.setItem(STORAGE_KEYS.UPGRADE_LEVELS, JSON.stringify(resolved));
+      storage.setItem(STORAGE_KEYS.UPGRADE_LEVELS, json);
     } catch {
       /* 忽略写入失败 */
     }
+    setUpgradeCacheSlot(storage, identity, {
+      raw: json,
+      parsed: { ...resolved },
+      syncedSig: serializeUpgradeLevels(resolved)
+    });
   }
-  return resolved;
+  return { ...resolved };
 }
 
 export function buildSimulatorLabyrinthUpgrades(levels) {
@@ -454,11 +543,14 @@ export function computeSkillingExperienceBonusForRoom(
   crateMetrics,
   includePersonalBuffs,
   labyrinthExperienceBonus = 0,
-  epiphanyBonus = 0
+  epiphanyBonus = 0,
+  precomputedGlobalWithoutPersonal = null
 ) {
-  const { globalMetrics: globalWithoutPersonal } = getSkillingGlobalMetrics(state, skillId, actionTypeHrid, {
-    includePersonalBuffs: false
-  });
+  const globalWithoutPersonal =
+    precomputedGlobalWithoutPersonal ||
+    getSkillingGlobalMetrics(state, skillId, actionTypeHrid, {
+      includePersonalBuffs: false
+    }).globalMetrics;
   let genericBonus = 0;
   let actionExperienceBonus = 0;
   let skillingBonus = 0;
@@ -782,8 +874,9 @@ export function getLabyrinthRoomLoadoutSettingKey(room) {
 }
 
 export function getLoadoutById(loadoutDict, loadoutId) {
-  if (!loadoutDict || !Number.isFinite(Number(loadoutId))) return null;
+  if (!loadoutDict || typeof loadoutDict !== "object") return null;
   const num = Number(loadoutId);
+  if (!Number.isFinite(num) || num <= 0) return null;
   if (loadoutDict[num]) return loadoutDict[num];
   if (loadoutDict[String(num)]) return loadoutDict[String(num)];
   for (const value of Object.values(loadoutDict)) {
@@ -819,10 +912,21 @@ export function hasInventoryData(state) {
   return Boolean(itemMap && (isMapObject(itemMap) || typeof itemMap === "object"));
 }
 
+const maxEnhancementByItemCache = new WeakMap();
+
 export function buildMaxEnhancementByItem(state) {
+  const itemMap = state?.characterItemMap;
+  const cacheable = Boolean(itemMap && typeof itemMap === "object");
+  const mapSize = isMapObject(itemMap) ? itemMap.size : -1;
+  if (cacheable) {
+    const cached = maxEnhancementByItemCache.get(itemMap);
+    if (cached && cached.size === mapSize) {
+      return cached.result;
+    }
+  }
+
   const maxByItem = new Map();
   const ownedByItem = new Map();
-  const itemMap = state?.characterItemMap;
 
   const consume = (item) => {
     if (!item?.itemHrid) return;
@@ -852,6 +956,9 @@ export function buildMaxEnhancementByItem(state) {
     enumerable: false,
     configurable: true
   });
+  if (cacheable) {
+    maxEnhancementByItemCache.set(itemMap, { size: mapSize, result: maxByItem });
+  }
   return maxByItem;
 }
 
@@ -1157,10 +1264,17 @@ export function getEnhancementBonusMultiplier(initClientData, enhancementLevel) 
   return Number.isFinite(fromTable) ? fromTable : level;
 }
 
-export function resolveRoomTalismans(state, initClientData, loadout, maxEnhancementByItem, kind) {
+export function resolveRoomTalismans(
+  state,
+  initClientData,
+  loadout,
+  maxEnhancementByItem,
+  kind,
+  resolvedWearableMap = null
+) {
   const beltSlot = "/item_locations/belt";
   const beltEntry = loadout
-    ? resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem).get(beltSlot) || null
+    ? (resolvedWearableMap || resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem)).get(beltSlot) || null
     : getCurrentEquippedItemForLocation(state, beltSlot);
   if (!beltEntry?.itemHrid) return { belt: null, talismanSlots: 0, talismanPower: 0, slots: [] };
 
@@ -1245,10 +1359,16 @@ export function resolveRoomTalismans(state, initClientData, loadout, maxEnhancem
   return { belt, talismanSlots, talismanPower, slots };
 }
 
-export function buildCombatEquipmentDto(state, initClientData, loadout, maxEnhancementByItem) {
+export function buildCombatEquipmentDto(
+  state,
+  initClientData,
+  loadout,
+  maxEnhancementByItem,
+  resolvedWearableMap = null
+) {
   const equipment = {};
   const entries = loadout
-    ? resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem).values()
+    ? (resolvedWearableMap || resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem)).values()
     : getCurrentEquippedCombatItems(state);
   for (const entry of entries) {
     if (!entry?.itemHrid) continue;
@@ -1298,6 +1418,15 @@ export function buildCombatAbilityDtos(state, initClientData, loadout, intellige
   return abilityDtos;
 }
 
+function getSnapshotWearableMap(snapshot, state, loadout, maxEnhancementByItem) {
+  if (!loadout) return null;
+  const cache = snapshot?._wearableMapCache;
+  if (cache?.has(loadout)) return cache.get(loadout);
+  const resolved = resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem);
+  cache?.set(loadout, resolved);
+  return resolved;
+}
+
 // 共享单次角色全局快照（彻底消除 detectRoomProfileChanges 中 10 只怪物重复构建房屋/成就/社区/公会/补给箱）
 export function createCharacterSnapshot(state, initClientData, options = {}) {
   const maxEnhancementByItem = options.maxEnhancementByItem || buildMaxEnhancementByItem(state);
@@ -1322,7 +1451,10 @@ export function createCharacterSnapshot(state, initClientData, options = {}) {
     simulatorUpgrades: buildSimulatorLabyrinthUpgrades(labyrinthUpgradeLevels),
     skillingUpgradeMetrics: buildLabyrinthUpgradeSkillingMetrics(labyrinthUpgradeLevels),
     labyrinthExperienceBonus: getLabyrinthUpgradeExperienceBonus(labyrinthUpgradeLevels),
-    skillingBaseSuccessRate: getLabyrinthSkillingBaseSuccessRate(initClientData, state)
+    skillingBaseSuccessRate: getLabyrinthSkillingBaseSuccessRate(initClientData, state),
+    _wearableMapCache: new Map(),
+    _combatLoadoutCache: new Map(),
+    _skillingTalismanStatsCache: new Map()
   };
 }
 
@@ -1338,20 +1470,41 @@ export function buildCombatPlayerDtoForRoom(state, initClientData, room, maxEnha
 
   const levels = snapshot.combatLevels;
   const intelligenceLevel = positiveNumber(levels.intelligence, 1);
-  const equipment = buildCombatEquipmentDto(
-    state,
-    initClientData,
-    useCurrent ? null : loadout,
-    snapshot.maxEnhancementByItem
-  );
-  const abilities = buildCombatAbilityDtos(state, initClientData, useCurrent ? null : loadout, intelligenceLevel);
-  const combatTalismans = resolveRoomTalismans(
-    state,
-    initClientData,
-    useCurrent ? null : loadout,
-    snapshot.maxEnhancementByItem,
-    "combat"
-  );
+  const effectiveLoadout = useCurrent ? null : loadout;
+  const canCacheLoadout = !options.resolvedWearableMap && Boolean(snapshot._combatLoadoutCache);
+  const loadoutCacheKey = effectiveLoadout
+    ? loadoutInfo.loadoutId > 0
+      ? loadoutInfo.loadoutId
+      : effectiveLoadout
+    : "__current__";
+
+  let cachedCombat = canCacheLoadout ? snapshot._combatLoadoutCache.get(loadoutCacheKey) : null;
+  if (!cachedCombat) {
+    const resolvedWearableMap = effectiveLoadout
+      ? options.resolvedWearableMap ||
+        getSnapshotWearableMap(snapshot, state, effectiveLoadout, snapshot.maxEnhancementByItem)
+      : null;
+    const equipment = buildCombatEquipmentDto(
+      state,
+      initClientData,
+      effectiveLoadout,
+      snapshot.maxEnhancementByItem,
+      resolvedWearableMap
+    );
+    const abilities = buildCombatAbilityDtos(state, initClientData, effectiveLoadout, intelligenceLevel);
+    const combatTalismans = resolveRoomTalismans(
+      state,
+      initClientData,
+      effectiveLoadout,
+      snapshot.maxEnhancementByItem,
+      "combat",
+      resolvedWearableMap
+    );
+    cachedCombat = { equipment, abilities, combatTalismans };
+    if (canCacheLoadout) snapshot._combatLoadoutCache.set(loadoutCacheKey, cachedCombat);
+  }
+
+  const { equipment, abilities, combatTalismans } = cachedCombat;
 
   const playerDto = {
     hrid: "player1",
@@ -1442,11 +1595,20 @@ export function getToolSlotForActionType(actionTypeHrid) {
     : `/item_locations/${skillId}_tool`;
 }
 
-export function buildLoadoutNoncombatStatTotals(state, initClientData, loadout, maxEnhancementByItem, actionTypeHrid) {
+export function buildLoadoutNoncombatStatTotals(
+  state,
+  initClientData,
+  loadout,
+  maxEnhancementByItem,
+  actionTypeHrid,
+  options = null
+) {
   const totals = {};
   if (!loadout) return totals;
   const requiredToolSlot = getToolSlotForActionType(actionTypeHrid);
-  const resolvedSlots = resolveLoadoutWearableMap(state, loadout, maxEnhancementByItem);
+  const snapshot = options?.snapshot || null;
+  const resolvedSlots =
+    options?.resolvedWearableMap || getSnapshotWearableMap(snapshot, state, loadout, maxEnhancementByItem);
 
   const addEntry = (entry) => {
     if (!entry?.itemHrid) return;
@@ -1478,27 +1640,34 @@ export function buildLoadoutNoncombatStatTotals(state, initClientData, loadout, 
     addEntry(getCurrentEquippedItemForLocation(state, requiredToolSlot));
   }
 
-  const { belt, talismanSlots, talismanPower, slots } = resolveRoomTalismans(
-    state,
-    initClientData,
-    loadout,
-    maxEnhancementByItem,
-    "skilling"
-  );
-  if (belt && slots.length && talismanSlots > 0) {
-    const { stats } = computeTalismanStats(
-      slots,
-      talismanSlots,
-      talismanPower,
-      getTalismanModifierDetailMap(state, initClientData),
-      {
-        talismanTypeHrid: "/talisman_types/skilling",
-        targetHrid: "/talisman_modifier_targets/noncombat_stat"
-      }
+  const talismanCache = !options?.resolvedWearableMap ? snapshot?._skillingTalismanStatsCache : null;
+  let talismanStats = talismanCache?.has(loadout) ? talismanCache.get(loadout) : null;
+  if (!talismanStats) {
+    const { belt, talismanSlots, talismanPower, slots } = resolveRoomTalismans(
+      state,
+      initClientData,
+      loadout,
+      maxEnhancementByItem,
+      "skilling",
+      resolvedSlots
     );
-    for (const [k, v] of Object.entries(stats)) {
-      if (Number.isFinite(Number(v))) totals[k] = finiteNumber(totals[k], 0) + Number(v);
-    }
+    talismanStats =
+      belt && slots.length && talismanSlots > 0
+        ? computeTalismanStats(
+            slots,
+            talismanSlots,
+            talismanPower,
+            getTalismanModifierDetailMap(state, initClientData),
+            {
+              talismanTypeHrid: "/talisman_types/skilling",
+              targetHrid: "/talisman_modifier_targets/noncombat_stat"
+            }
+          ).stats
+        : {};
+    talismanCache?.set(loadout, talismanStats);
+  }
+  for (const [k, v] of Object.entries(talismanStats)) {
+    if (Number.isFinite(Number(v))) totals[k] = finiteNumber(totals[k], 0) + Number(v);
   }
   return totals;
 }
@@ -1536,7 +1705,8 @@ export function getSkillingRoomLoadoutMetrics(
   skillId,
   actionTypeHrid,
   maxEnhancementByItem,
-  fallbackMetrics
+  fallbackMetrics,
+  options = null
 ) {
   const loadoutInfo = getLabyrinthRoomLoadout(state, room);
   const extractChallenge = (stats) => ({
@@ -1554,7 +1724,14 @@ export function getSkillingRoomLoadoutMetrics(
       mode: "current"
     };
   }
-  const totals = buildLoadoutNoncombatStatTotals(state, initClientData, loadout, maxEnhancementByItem, actionTypeHrid);
+  const totals = buildLoadoutNoncombatStatTotals(
+    state,
+    initClientData,
+    loadout,
+    maxEnhancementByItem,
+    actionTypeHrid,
+    options
+  );
   const metrics = getSkillingBuffMetrics(skillId, buildSkillingEquipmentBuffsFromTotals(skillId, totals));
   const mode =
     loadout.actionTypeHrid === actionTypeHrid ? (loadout.useExactEnhancement ? "exact" : "highest") : "configured";

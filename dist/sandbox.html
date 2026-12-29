@@ -469,1024 +469,1158 @@
     </main>
     <script>
       var MwiLabyrinthCore = (function (exports) {
-  'use strict';
+'use strict';
 
-  // 纯 ESM 迷宫基础寻路引擎：速通最短新格路线、斗篷破局与宝箱支线求解
+function neighbors(id, size) {
+  const x = id % size;
+  const y = (id / size) | 0;
+  const out = [];
+  if (x + 1 < size) out.push(id + 1);
+  if (y + 1 < size) out.push(id + size);
+  if (x > 0) out.push(id - 1);
+  if (y > 0) out.push(id - size);
+  return out;
+}
 
-  function neighbors(id, size) {
-    const x = id % size;
-    const y = (id / size) | 0;
-    const out = [];
-    if (x + 1 < size) out.push(id + 1);
-    if (y + 1 < size) out.push(id + size);
-    if (x > 0) out.push(id - 1);
-    if (y > 0) out.push(id - size);
-    return out;
+function normalize(input) {
+  const { size, cells } = input;
+  if (!Number.isInteger(size) || size < 2 || size > 20 || !Array.isArray(cells) || cells.length !== size * size) {
+    throw new Error("地图尺寸或格子数量无效");
+  }
+  const types = ["unknown", "challenge", "treasure", "start", "exit"];
+  const normalized = cells.map((c, id) => {
+    if (!c || !types.includes(c.type) || ![true, false, null].includes(c.passable)) {
+      throw new Error(`房间 ${id} 状态无效`);
+    }
+    if (typeof c.revealed !== "boolean" || typeof c.visited !== "boolean") {
+      throw new Error("探索状态缺失");
+    }
+    if (c.visited && (!c.revealed || c.passable === false)) {
+      throw new Error("已通关房间状态冲突");
+    }
+    return { ...c, entered: c.visited || c.entered === true };
+  });
+  if (!normalized[0].visited) throw new Error("尚未确认入口状态");
+  return { size, cells: normalized };
+}
+
+const BITS = Array.from({ length: 400 }, (_, i) => 1n << BigInt(i));
+const bit = (i) => (i < BITS.length ? BITS[i] : 1n << BigInt(i));
+
+function popcountBigInt(mask) {
+  let n = 0;
+  while (mask) {
+    mask &= mask - 1n;
+    n += 1;
+  }
+  return n;
+}
+
+function distances(adj, costs, source, reverse = false) {
+  const n = adj.length;
+  const d = Array(n).fill(Infinity);
+  const starts = Array.isArray(source) ? source : [source];
+  const heapDist = [];
+  const heapNode = [];
+
+  const push = (dist, node) => {
+    let i = heapDist.length;
+    heapDist.push(dist);
+    heapNode.push(node);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (heapDist[p] <= dist) break;
+      heapDist[i] = heapDist[p];
+      heapNode[i] = heapNode[p];
+      i = p;
+    }
+    heapDist[i] = dist;
+    heapNode[i] = node;
+  };
+
+  const pop = () => {
+    const topNode = heapNode[0];
+    const topDist = heapDist[0];
+    const lastDist = heapDist.pop();
+    const lastNode = heapNode.pop();
+    const len = heapDist.length;
+    if (len > 0) {
+      let i = 0;
+      const half = len >> 1;
+      while (i < half) {
+        let c = (i << 1) + 1;
+        const r = c + 1;
+        if (r < len && heapDist[r] < heapDist[c]) c = r;
+        if (lastDist <= heapDist[c]) break;
+        heapDist[i] = heapDist[c];
+        heapNode[i] = heapNode[c];
+        i = c;
+      }
+      heapDist[i] = lastDist;
+      heapNode[i] = lastNode;
+    }
+    return [topDist, topNode];
+  };
+
+  for (const id of starts) {
+    if (d[id] > 0) {
+      d[id] = 0;
+      push(0, id);
+    }
   }
 
-  function normalize(input) {
-    const { size, cells } = input;
-    if (!Number.isInteger(size) || size < 2 || size > 20 || !Array.isArray(cells) || cells.length !== size * size) {
-      throw new Error("地图尺寸或格子数量无效");
+  while (heapDist.length) {
+    const [du, u] = pop();
+    if (du > d[u]) continue;
+    for (const v of adj[u]) {
+      const nd = du + (reverse ? costs[u] : costs[v]);
+      if (nd < d[v]) {
+        d[v] = nd;
+        push(nd, v);
+      }
     }
-    const types = ["unknown", "challenge", "treasure", "start", "exit"];
-    const normalized = cells.map((c, id) => {
-      if (!c || !types.includes(c.type) || ![true, false, null].includes(c.passable)) {
-        throw new Error(`房间 ${id} 状态无效`);
-      }
-      if (typeof c.revealed !== "boolean" || typeof c.visited !== "boolean") {
-        throw new Error("探索状态缺失");
-      }
-      if (c.visited && (!c.revealed || c.passable === false)) {
-        throw new Error("已通关房间状态冲突");
-      }
-      return { ...c, entered: c.visited || c.entered === true };
-    });
-    if (!normalized[0].visited) throw new Error("尚未确认入口状态");
-    return { size, cells: normalized };
   }
+  return d;
+}
 
-  const BITS = Array.from({ length: 400 }, (_, i) => 1n << BigInt(i));
-  const bit = (i) => (i < BITS.length ? BITS[i] : 1n << BigInt(i));
+const canForce = (cell) =>
+  cell.passable === false &&
+  cell.type === "challenge" &&
+  cell.revealed &&
+  Number.isFinite(cell.forceChance) &&
+  cell.forceChance > 0 &&
+  cell.forceChance <= 1;
 
-  function popcountBigInt(mask) {
-    let n = 0;
-    while (mask) {
-      mask &= mask - 1n;
-      n += 1;
-    }
-    return n;
-  }
+function buildGraph(board, knownOnly, force = false) {
+  const { size, cells } = board;
+  const nodeOf = Array(cells.length).fill(-1);
+  const nodes = [];
 
-  function distances(adj, costs, source, reverse = false) {
-    const n = adj.length;
-    const d = Array(n).fill(Infinity);
-    const starts = Array.isArray(source) ? source : [source];
-    const heapDist = [];
-    const heapNode = [];
+  const allowed = (id) =>
+    (cells[id].passable !== false || (force && canForce(cells[id]))) &&
+    (!knownOnly ||
+      (cells[id].revealed &&
+        (cells[id].visited ||
+          cells[id].passable === true ||
+          cells[id].type === "start" ||
+          cells[id].type === "exit" ||
+          cells[id].type === "treasure")));
 
-    const push = (dist, node) => {
-      let i = heapDist.length;
-      heapDist.push(dist);
-      heapNode.push(node);
-      while (i > 0) {
-        const p = (i - 1) >> 1;
-        if (heapDist[p] <= dist) break;
-        heapDist[i] = heapDist[p];
-        heapNode[i] = heapNode[p];
-        i = p;
-      }
-      heapDist[i] = dist;
-      heapNode[i] = node;
-    };
-
-    const pop = () => {
-      const topNode = heapNode[0];
-      const topDist = heapDist[0];
-      const lastDist = heapDist.pop();
-      const lastNode = heapNode.pop();
-      const len = heapDist.length;
-      if (len > 0) {
-        let i = 0;
-        const half = len >> 1;
-        while (i < half) {
-          let c = (i << 1) + 1;
-          const r = c + 1;
-          if (r < len && heapDist[r] < heapDist[c]) c = r;
-          if (lastDist <= heapDist[c]) break;
-          heapDist[i] = heapDist[c];
-          heapNode[i] = heapNode[c];
-          i = c;
-        }
-        heapDist[i] = lastDist;
-        heapNode[i] = lastNode;
-      }
-      return [topDist, topNode];
-    };
-
-    for (const id of starts) {
-      if (d[id] > 0) {
-        d[id] = 0;
-        push(0, id);
-      }
-    }
-
-    while (heapDist.length) {
-      const [du, u] = pop();
-      if (du > d[u]) continue;
-      for (const v of adj[u]) {
-        const nd = du + (reverse ? costs[u] : costs[v]);
-        if (nd < d[v]) {
-          d[v] = nd;
-          push(nd, v);
-        }
-      }
-    }
-    return d;
-  }
-
-  const canForce = (cell) =>
-    cell.passable === false &&
-    cell.type === "challenge" &&
-    cell.revealed &&
-    Number.isFinite(cell.forceChance) &&
-    cell.forceChance > 0 &&
-    cell.forceChance <= 1;
-
-  // 将连通零成本区域缩成单顶点，避免免费通行回路
-  function buildGraph(board, knownOnly, force = false) {
-    const { size, cells } = board;
-    const nodeOf = Array(cells.length).fill(-1);
-    const nodes = [];
-
-    const allowed = (id) =>
-      (cells[id].passable !== false || (force && canForce(cells[id]))) &&
-      (!knownOnly ||
-        (cells[id].revealed &&
-          (cells[id].visited ||
-            cells[id].passable === true ||
-            cells[id].type === "start" ||
-            cells[id].type === "exit" ||
-            cells[id].type === "treasure")));
-
-    for (let id = 0; id < cells.length; id += 1) {
-      if (nodeOf[id] !== -1 || !allowed(id)) continue;
-      const index = nodes.length;
-      const members = [id];
-      nodeOf[id] = index;
-      if (cells[id].entered && cells[id].passable !== false) {
-        for (let k = 0; k < members.length; k += 1) {
-          for (const v of neighbors(members[k], size)) {
-            if (nodeOf[v] === -1 && allowed(v) && cells[v].entered && cells[v].passable !== false) {
-              nodeOf[v] = index;
-              members.push(v);
-            }
-          }
-        }
-      }
-      nodes.push(members);
-    }
-
-    const adj = nodes.map(() => new Set());
-    // 单次强行突破代价高于任意无斗篷简单路径的新开格总数
-    const costs = nodes.map(
-      (n) => (cells[n[0]].entered ? 0 : 1) + (cells[n[0]].passable === false ? cells.length + 1 : 0)
-    );
-    for (let id = 0; id < cells.length; id += 1) {
-      if (nodeOf[id] >= 0) {
-        for (const v of neighbors(id, size)) {
-          if (nodeOf[v] >= 0 && nodeOf[v] !== nodeOf[id]) {
-            adj[nodeOf[id]].add(nodeOf[v]);
+  for (let id = 0; id < cells.length; id += 1) {
+    if (nodeOf[id] !== -1 || !allowed(id)) continue;
+    const index = nodes.length;
+    const members = [id];
+    nodeOf[id] = index;
+    if (cells[id].entered && cells[id].passable !== false) {
+      for (let k = 0; k < members.length; k += 1) {
+        for (const v of neighbors(members[k], size)) {
+          if (nodeOf[v] === -1 && allowed(v) && cells[v].entered && cells[v].passable !== false) {
+            nodeOf[v] = index;
+            members.push(v);
           }
         }
       }
     }
-    return { nodeOf, nodes, costs, adj: adj.map((s) => [...s]) };
+    nodes.push(members);
   }
 
-  // 预建 Int16Array 映射将节点位次查询由 O(L) 降为 O(1)
-  function expand(nodePath, g, board, target, source = 0) {
-    const nodePos = new Int16Array(g.nodes.length);
-    nodePos.fill(-1);
-    for (let i = 0; i < nodePath.length; i += 1) {
-      nodePos[nodePath[i]] = i;
-    }
-
-    const previous = new Int16Array(board.cells.length);
-    previous.fill(-2);
-    previous[source] = -1;
-    const queue = [source];
-
-    for (let k = 0; k < queue.length && previous[target] === -2; k += 1) {
-      const u = queue[k];
-      const a = nodePos[g.nodeOf[u]];
-      for (const v of neighbors(u, board.size)) {
-        if (previous[v] !== -2) continue;
-        const nv = g.nodeOf[v];
-        if (nv < 0) continue;
-        const b = nodePos[nv];
-        if (b >= 0 && (a === b || b === a + 1)) {
-          previous[v] = u;
-          queue.push(v);
+  const adj = nodes.map(() => new Set());
+  const costs = nodes.map(
+    (n) => (cells[n[0]].entered ? 0 : 1) + (cells[n[0]].passable === false ? cells.length + 1 : 0)
+  );
+  for (let id = 0; id < cells.length; id += 1) {
+    if (nodeOf[id] >= 0) {
+      for (const v of neighbors(id, size)) {
+        if (nodeOf[v] >= 0 && nodeOf[v] !== nodeOf[id]) {
+          adj[nodeOf[id]].add(nodeOf[v]);
         }
       }
     }
+  }
+  return { nodeOf, nodes, costs, adj: adj.map((s) => [...s]) };
+}
 
-    if (previous[target] === -2) throw new Error("路线展开失败");
-    const path = [];
-    for (let u = target; u !== -1; u = previous[u]) path.push(u);
-    return path.reverse();
+function expand(nodePath, g, board, target, source = 0) {
+  const nodePos = new Int16Array(g.nodes.length);
+  nodePos.fill(-1);
+  for (let i = 0; i < nodePath.length; i += 1) {
+    nodePos[nodePath[i]] = i;
   }
 
-  function coverageMasks(board, path) {
-    let direct = 0n;
-    let opportunity = 0n;
-    for (const id of path) {
-      const nbrs = neighbors(id, board.size);
-      if (!board.cells[id].revealed) direct |= bit(id);
-      for (let i = 0; i < nbrs.length; i += 1) {
-        const side = nbrs[i];
-        const cell = board.cells[side];
-        if (!cell.revealed) direct |= bit(side);
-        // 未知格可能是宝箱；已知非宝箱挑战房不计为顺路外扩收获机会
-        if (
-          cell.passable === false ||
-          cell.visited ||
-          (cell.revealed && cell.type !== "treasure" && cell.type !== "unknown")
-        ) {
-          continue;
-        }
-        const outers = neighbors(side, board.size);
-        for (let j = 0; j < outers.length; j += 1) {
-          const outer = outers[j];
-          if (!board.cells[outer].revealed) opportunity |= bit(outer);
+  const previous = new Int16Array(board.cells.length);
+  previous.fill(-2);
+  previous[source] = -1;
+  const queue = [source];
+
+  for (let k = 0; k < queue.length && previous[target] === -2; k += 1) {
+    const u = queue[k];
+    const a = nodePos[g.nodeOf[u]];
+    for (const v of neighbors(u, board.size)) {
+      if (previous[v] !== -2) continue;
+      const nv = g.nodeOf[v];
+      if (nv < 0) continue;
+      const b = nodePos[nv];
+      if (b >= 0 && (a === b || b === a + 1)) {
+        previous[v] = u;
+        queue.push(v);
+      }
+    }
+  }
+
+  if (previous[target] === -2) throw new Error("路线展开失败");
+  const path = [];
+  for (let u = target; u !== -1; u = previous[u]) path.push(u);
+  return path.reverse();
+}
+
+function coverageMasks(board, path) {
+  let direct = 0n;
+  let opportunity = 0n;
+  for (const id of path) {
+    const nbrs = neighbors(id, board.size);
+    if (!board.cells[id].revealed) direct |= bit(id);
+    for (let i = 0; i < nbrs.length; i += 1) {
+      const side = nbrs[i];
+      const cell = board.cells[side];
+      if (!cell.revealed) direct |= bit(side);
+      if (
+        cell.passable === false ||
+        cell.visited ||
+        (cell.revealed && cell.type !== "treasure" && cell.type !== "unknown")
+      ) {
+        continue;
+      }
+      const outers = neighbors(side, board.size);
+      for (let j = 0; j < outers.length; j += 1) {
+        const outer = outers[j];
+        if (!board.cells[outer].revealed) opportunity |= bit(outer);
+      }
+    }
+  }
+  return { direct, opportunity: opportunity | direct };
+}
+
+function scoreRoute(board, path) {
+  const { direct, opportunity } = coverageMasks(board, path);
+  return {
+    newRevealed: popcountBigInt(direct),
+    opportunityReach: popcountBigInt(opportunity),
+    extraOpportunity: popcountBigInt(opportunity & ~direct)
+  };
+}
+
+function planningOrigins(board, queue) {
+  const { cells, size } = board;
+  const connected = new Set();
+
+  function connect(id) {
+    const pending = [id];
+    connected.add(id);
+    for (let i = 0; i < pending.length; i += 1) {
+      for (const next of neighbors(pending[i], size)) {
+        if (!connected.has(next) && cells[next].visited) {
+          connected.add(next);
+          pending.push(next);
         }
       }
     }
-    return { direct, opportunity: opportunity | direct };
   }
 
-  function scoreRoute(board, path) {
-    const { direct, opportunity } = coverageMasks(board, path);
+  connect(0);
+  const planned = new Set();
+  for (const id of Array.isArray(queue) ? queue : []) {
+    if (!Number.isInteger(id) || !cells[id] || cells[id].passable === false || planned.has(id)) continue;
+    if (!connected.has(id) && !neighbors(id, size).some((next) => connected.has(next))) continue;
+    planned.add(id);
+    connect(id);
+  }
+
+  const hasPendingQueue = [...planned].some((id) => !cells[id].visited);
+  const sources = cells.flatMap((cell, id) =>
+    connected.has(id) ||
+    (!hasPendingQueue &&
+      cell.type === "challenge" &&
+      cell.revealed &&
+      cell.passable === true &&
+      neighbors(id, size).some((next) => connected.has(next)))
+      ? [id]
+      : []
+  );
+  return { sources, planned };
+}
+
+function solve(board, target, knownOnly, maxStates, source = 0, force = false, options = {}) {
+  const committed = options.committed || [];
+  const baseline = coverageMasks(board, committed);
+  const sources = Array.isArray(source) ? source : [source];
+  if (sources.includes(target)) {
     return {
-      newRevealed: popcountBigInt(direct),
-      opportunityReach: popcountBigInt(opportunity),
-      extraOpportunity: popcountBigInt(opportunity & ~direct)
+      path: [target],
+      source: target,
+      newCells: [],
+      cost: 0,
+      ...scoreRoute(board, [...committed, target]),
+      explorationOptimal: true,
+      searchedStates: 1,
+      uncertain: !board.cells[target].revealed,
+      next: null
     };
   }
 
-  function planningOrigins(board, queue) {
-    const { cells, size } = board;
-    const connected = new Set();
+  const g = buildGraph(board, knownOnly, force);
+  const starts = [...new Set(sources.map((id) => g.nodeOf[id]).filter((id) => id >= 0))];
+  const end = g.nodeOf[target];
+  if (!starts.length || end < 0) return null;
 
-    function connect(id) {
-      const pending = [id];
-      connected.add(id);
-      for (let i = 0; i < pending.length; i += 1) {
-        for (const next of neighbors(pending[i], size)) {
-          if (!connected.has(next) && cells[next].visited) {
-            connected.add(next);
-            pending.push(next);
-          }
-        }
-      }
-    }
+  const from = distances(g.adj, g.costs, starts);
+  const to = distances(g.adj, g.costs, end, true);
+  const cost = from[end];
+  if (!Number.isFinite(cost)) return null;
 
-    connect(0);
-    // 原生队列顺序生效：靠后的格子无法修补前面的断链；仅进入未通关不连通已清区域
-    const planned = new Set();
-    for (const id of Array.isArray(queue) ? queue : []) {
-      if (!Number.isInteger(id) || !cells[id] || cells[id].passable === false || planned.has(id)) continue;
-      if (!connected.has(id) && !neighbors(id, size).some((next) => connected.has(next))) continue;
-      planned.add(id);
-      connect(id);
-    }
+  const coverage = g.nodes.map((members) => coverageMasks(board, members));
+  const masks = coverage.map((c) => c.direct);
+  const opportunities = coverage.map((c) => c.opportunity);
+  const next = g.adj.map((list, u) => list.filter((v) => from[u] + g.costs[v] === from[v] && from[v] + to[v] === cost));
 
-    // 一旦队列已有待处理房间，未排队的相邻白房不再作为免费起点
-    const hasPendingQueue = [...planned].some((id) => !cells[id].visited);
-    const sources = cells.flatMap((cell, id) =>
-      connected.has(id) ||
-      (!hasPendingQueue &&
-        cell.type === "challenge" &&
-        cell.revealed &&
-        cell.passable === true &&
-        neighbors(id, size).some((next) => connected.has(next)))
-        ? [id]
-        : []
+  const reliability = (path) =>
+    path.reduce(
+      (value, node) =>
+        value * (board.cells[g.nodes[node][0]].passable === false ? board.cells[g.nodes[node][0]].forceChance : 1),
+      1
     );
-    return { sources, planned };
+
+  let best = null;
+  let bestReliability = -1;
+  let bestScore = -1;
+  let bestOpportunity = -1;
+  let states = 0;
+  let complete = true;
+
+  function consider(path, direct, opportunity) {
+    const score = popcountBigInt(direct);
+    const potentialScore = popcountBigInt(opportunity);
+    const chance = reliability(path);
+    if (
+      chance > bestReliability ||
+      (chance === bestReliability &&
+        (potentialScore > bestOpportunity || (potentialScore === bestOpportunity && score > bestScore)))
+    ) {
+      bestReliability = chance;
+      bestOpportunity = potentialScore;
+      bestScore = score;
+      best = [...path];
+    }
   }
 
-  function solve(board, target, knownOnly, maxStates, source = 0, force = false, options = {}) {
-    const committed = options.committed || [];
-    const baseline = coverageMasks(board, committed);
-    const sources = Array.isArray(source) ? source : [source];
-    if (sources.includes(target)) {
-      return {
-        path: [target],
-        source: target,
-        newCells: [],
-        cost: 0,
-        ...scoreRoute(board, [...committed, target]),
-        explorationOptimal: true,
-        searchedStates: 1,
-        uncertain: !board.cells[target].revealed,
-        next: null
-      };
+  function seed(ids) {
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.at(-1) !== target ||
+      ids.some(
+        (id, i) =>
+          !Number.isInteger(id) || !board.cells[id] || (i > 0 && !neighbors(ids[i - 1], board.size).includes(id))
+      )
+    ) {
+      return;
+    }
+    const nodePath = [];
+    for (const id of ids) {
+      if (g.nodeOf[id] !== nodePath.at(-1)) nodePath.push(g.nodeOf[id]);
+    }
+    const originIndex = nodePath.findLastIndex((node) => starts.includes(node) && to[node] === cost);
+    if (originIndex < 0) return;
+    nodePath.splice(0, originIndex);
+    if (
+      nodePath.some((v) => v < 0) ||
+      new Set(nodePath).size !== nodePath.length ||
+      nodePath.some((v, i) => i > 0 && !next[nodePath[i - 1]].includes(v))
+    ) {
+      return;
+    }
+    let direct = baseline.direct;
+    let potential = baseline.opportunity;
+    for (const node of nodePath) {
+      direct |= masks[node];
+      potential |= opportunities[node];
+    }
+    consider(nodePath, direct, potential);
+  }
+
+  seed(options.preferredPath);
+
+  const inPath = new Uint8Array(g.nodes.length);
+  const candOppKey = new Int16Array(g.nodes.length);
+  const candDirKey = new Int16Array(g.nodes.length);
+  const dfsPath = [];
+
+  function visit(u, mask, opportunity) {
+    if (states >= maxStates) {
+      complete = false;
+      return;
+    }
+    states += 1;
+    const combined = mask | masks[u];
+    const potential = opportunity | opportunities[u];
+    if (u === end) {
+      consider(dfsPath, combined, potential);
+      return;
     }
 
-    const g = buildGraph(board, knownOnly, force);
-    const starts = [...new Set(sources.map((id) => g.nodeOf[id]).filter((id) => id >= 0))];
-    const end = g.nodeOf[target];
-    if (!starts.length || end < 0) return null;
-
-    const from = distances(g.adj, g.costs, starts);
-    const to = distances(g.adj, g.costs, end, true);
-    const cost = from[end];
-    if (!Number.isFinite(cost)) return null;
-
-    const coverage = g.nodes.map((members) => coverageMasks(board, members));
-    const masks = coverage.map((c) => c.direct);
-    const opportunities = coverage.map((c) => c.opportunity);
-    const next = g.adj.map((list, u) => list.filter((v) => from[u] + g.costs[v] === from[v] && from[v] + to[v] === cost));
-
-    const reliability = (path) =>
-      path.reduce(
-        (value, node) =>
-          value * (board.cells[g.nodes[node][0]].passable === false ? board.cells[g.nodes[node][0]].forceChance : 1),
-        1
-      );
-
-    let best = null;
-    let bestReliability = -1;
-    let bestScore = -1;
-    let bestOpportunity = -1;
-    let states = 0;
-    let complete = true;
-
-    function consider(path, direct, opportunity) {
-      const score = popcountBigInt(direct);
-      const potentialScore = popcountBigInt(opportunity);
-      const chance = reliability(path);
-      if (
-        chance > bestReliability ||
-        (chance === bestReliability &&
-          (potentialScore > bestOpportunity || (potentialScore === bestOpportunity && score > bestScore)))
-      ) {
-        bestReliability = chance;
-        bestOpportunity = potentialScore;
-        bestScore = score;
-        best = [...path];
-      }
+    const rawNext = next[u];
+    const candidates = [];
+    for (let i = 0; i < rawNext.length; i += 1) {
+      const v = rawNext[i];
+      if (!inPath[v]) candidates.push(v);
     }
 
-    function seed(ids) {
-      if (
-        !Array.isArray(ids) ||
-        !ids.length ||
-        ids.at(-1) !== target ||
-        ids.some(
-          (id, i) =>
-            !Number.isInteger(id) || !board.cells[id] || (i > 0 && !neighbors(ids[i - 1], board.size).includes(id))
-        )
-      ) {
-        return;
+    if (candidates.length === 2) {
+      const a = candidates[0];
+      const b = candidates[1];
+      const oa = popcountBigInt(opportunities[a] & ~potential);
+      const ob = popcountBigInt(opportunities[b] & ~potential);
+      let swap = ob > oa;
+      if (ob === oa) {
+        const da = popcountBigInt(masks[a] & ~combined);
+        const db = popcountBigInt(masks[b] & ~combined);
+        swap = db > da || (db === da && a > b);
       }
-      const nodePath = [];
-      for (const id of ids) {
-        if (g.nodeOf[id] !== nodePath.at(-1)) nodePath.push(g.nodeOf[id]);
+      if (swap) {
+        candidates[0] = b;
+        candidates[1] = a;
       }
-      const originIndex = nodePath.findLastIndex((node) => starts.includes(node) && to[node] === cost);
-      if (originIndex < 0) return;
-      nodePath.splice(0, originIndex);
-      if (
-        nodePath.some((v) => v < 0) ||
-        new Set(nodePath).size !== nodePath.length ||
-        nodePath.some((v, i) => i > 0 && !next[nodePath[i - 1]].includes(v))
-      ) {
-        return;
-      }
-      let direct = baseline.direct;
-      let potential = baseline.opportunity;
-      for (const node of nodePath) {
-        direct |= masks[node];
-        potential |= opportunities[node];
-      }
-      consider(nodePath, direct, potential);
-    }
-
-    // 上一次路线可在完全打平时优先保留，但绝不覆盖连通性、成本或更优探索收益
-    seed(options.preferredPath);
-
-    const inPath = new Uint8Array(g.nodes.length);
-    const candOppKey = new Int16Array(g.nodes.length);
-    const candDirKey = new Int16Array(g.nodes.length);
-    const dfsPath = [];
-
-    function visit(u, mask, opportunity) {
-      if (states >= maxStates) {
-        complete = false;
-        return;
-      }
-      states += 1;
-      const combined = mask | masks[u];
-      const potential = opportunity | opportunities[u];
-      if (u === end) {
-        consider(dfsPath, combined, potential);
-        return;
-      }
-
-      const rawNext = next[u];
-      const candidates = [];
-      for (let i = 0; i < rawNext.length; i += 1) {
-        const v = rawNext[i];
-        if (!inPath[v]) candidates.push(v);
-      }
-
-      // 预计算排序键，避免比较器内重复执行 BigInt popcount
-      if (candidates.length === 2) {
-        const a = candidates[0];
-        const b = candidates[1];
-        const oa = popcountBigInt(opportunities[a] & ~potential);
-        const ob = popcountBigInt(opportunities[b] & ~potential);
-        let swap = ob > oa;
-        if (ob === oa) {
-          const da = popcountBigInt(masks[a] & ~combined);
-          const db = popcountBigInt(masks[b] & ~combined);
-          swap = db > da || (db === da && a > b);
-        }
-        if (swap) {
-          candidates[0] = b;
-          candidates[1] = a;
-        }
-      } else if (candidates.length > 2) {
-        for (let i = 0; i < candidates.length; i += 1) {
-          const v = candidates[i];
-          candOppKey[v] = popcountBigInt(opportunities[v] & ~potential);
-          candDirKey[v] = popcountBigInt(masks[v] & ~combined);
-        }
-        candidates.sort((a, b) => candOppKey[b] - candOppKey[a] || candDirKey[b] - candDirKey[a] || a - b);
-      }
-
+    } else if (candidates.length > 2) {
       for (let i = 0; i < candidates.length; i += 1) {
         const v = candidates[i];
-        inPath[v] = 1;
-        dfsPath.push(v);
-        visit(v, combined, potential);
-        dfsPath.pop();
-        inPath[v] = 0;
-        if (!complete) break;
+        candOppKey[v] = popcountBigInt(opportunities[v] & ~potential);
+        candDirKey[v] = popcountBigInt(masks[v] & ~combined);
       }
+      candidates.sort((a, b) => candOppKey[b] - candOppKey[a] || candDirKey[b] - candDirKey[a] || a - b);
     }
 
-    // 在有限状态 DFS 前预置内部走廊种子，避免大图把预算耗尽在贴边分支上
-    if (!knownOnly && sources.includes(0) && target === board.cells.length - 1) {
-      const n = board.size;
-      for (let x = 1; x < n - 1; x += 1) {
-        for (let y = 1; y < n - 1; y += 1) {
-          for (const transpose of [false, true]) {
-            const points = [
-              [0, 0],
-              [x, 0],
-              [x, y],
-              [n - 2, y],
-              [n - 2, n - 1],
-              [n - 1, n - 1]
-            ];
-            const ids = [0];
-            for (let k = 1; k < points.length; k += 1) {
-              let [a, b] = points[k - 1];
-              const [c, d] = points[k];
-              while (a !== c || b !== d) {
-                if (a !== c) a += Math.sign(c - a);
-                else b += Math.sign(d - b);
-                ids.push(transpose ? a * n + b : b * n + a);
-              }
+    for (let i = 0; i < candidates.length; i += 1) {
+      const v = candidates[i];
+      inPath[v] = 1;
+      dfsPath.push(v);
+      visit(v, combined, potential);
+      dfsPath.pop();
+      inPath[v] = 0;
+      if (!complete) break;
+    }
+  }
+
+  if (!knownOnly && sources.includes(0) && target === board.cells.length - 1) {
+    const n = board.size;
+    for (let x = 1; x < n - 1; x += 1) {
+      for (let y = 1; y < n - 1; y += 1) {
+        for (const transpose of [false, true]) {
+          const points = [
+            [0, 0],
+            [x, 0],
+            [x, y],
+            [n - 2, y],
+            [n - 2, n - 1],
+            [n - 1, n - 1]
+          ];
+          const ids = [0];
+          for (let k = 1; k < points.length; k += 1) {
+            let [a, b] = points[k - 1];
+            const [c, d] = points[k];
+            while (a !== c || b !== d) {
+              if (a !== c) a += Math.sign(c - a);
+              else b += Math.sign(d - b);
+              ids.push(transpose ? a * n + b : b * n + a);
             }
-            seed(ids);
           }
+          seed(ids);
         }
       }
     }
-
-    for (const start of starts) {
-      if (to[start] === cost) {
-        inPath[start] = 1;
-        dfsPath.push(start);
-        visit(start, baseline.direct, baseline.opportunity);
-        dfsPath.pop();
-        inPath[start] = 0;
-      }
-    }
-
-    // 即使 DFS 达到上限，仍通过最短 DAG BFS 兜底返回一条最小成本路线
-    if (!best) {
-      const queue = starts.filter((id) => to[id] === cost).map((id) => [id]);
-      const seen = new Set(queue.map(([id]) => id));
-      for (let head = 0; head < queue.length; head += 1) {
-        const p = queue[head];
-        const u = p.at(-1);
-        if (u === end) {
-          best = p;
-          break;
-        }
-        for (const v of next[u]) {
-          if (!seen.has(v)) {
-            seen.add(v);
-            queue.push([...p, v]);
-          }
-        }
-      }
-    }
-
-    const origin = sources.find((id) => g.nodeOf[id] === best[0]);
-    const path = expand(best, g, board, target, origin);
-    const score = scoreRoute(board, [...committed, ...best.flatMap((node) => g.nodes[node])]);
-    const newCells = path.slice(1).filter((id) => !board.cells[id].entered);
-    return {
-      path,
-      source: origin,
-      newCells,
-      cost: newCells.length,
-      ...score,
-      explorationOptimal: complete,
-      searchedStates: states,
-      uncertain: path.some(
-        (id) =>
-          !board.cells[id].revealed ||
-          (board.cells[id].type === "challenge" && !board.cells[id].visited && board.cells[id].passable !== true)
-      ),
-      next: path.slice(1).find((id) => !board.cells[id].visited) ?? null
-    };
   }
 
-  function plan(input, options = {}) {
-    const board = normalize(input);
-    const limit = options.maxStates ?? 20000;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200000) throw new Error("搜索上限无效");
+  for (const start of starts) {
+    if (to[start] === cost) {
+      inPath[start] = 1;
+      dfsPath.push(start);
+      visit(start, baseline.direct, baseline.opportunity);
+      dfsPath.pop();
+      inPath[start] = 0;
+    }
+  }
 
-    const { sources, planned } = planningOrigins(board, input.queue);
-    const scoring = { committed: [...planned], preferredPath: options.preferredPath };
-    let main = solve(board, board.cells.length - 1, false, limit, sources, false, scoring);
-    let breakthrough = null;
-    let forceStatus = "";
-
-    if (!main && input.forcePlanningEnabled) {
-      breakthrough = solve(board, board.cells.length - 1, false, limit, sources, true, scoring);
-      if (breakthrough) {
-        const forcedRooms = [...new Set(breakthrough.path.filter((id) => board.cells[id].passable === false))];
-        Object.assign(breakthrough, {
-          forcedRooms,
-          forceCount: forcedRooms.length,
-          forceSuccess: forcedRooms.reduce((chance, id) => chance * board.cells[id].forceChance, 1),
-          availableShrouds: Number.isInteger(input.shroudCount) && input.shroudCount >= 0 ? input.shroudCount : null
-        });
-        if (breakthrough.availableShrouds !== null && breakthrough.forceCount <= breakthrough.availableShrouds) {
-          main = breakthrough;
-          forceStatus = "ready";
-        } else {
-          forceStatus = breakthrough.availableShrouds === null ? "unknown-count" : "insufficient";
+  if (!best) {
+    const queue = starts.filter((id) => to[id] === cost).map((id) => [id]);
+    const seen = new Set(queue.map(([id]) => id));
+    for (let head = 0; head < queue.length; head += 1) {
+      const p = queue[head];
+      const u = p.at(-1);
+      if (u === end) {
+        best = p;
+        break;
+      }
+      for (const v of next[u]) {
+        if (!seen.has(v)) {
+          seen.add(v);
+          queue.push([...p, v]);
         }
+      }
+    }
+  }
+
+  const origin = sources.find((id) => g.nodeOf[id] === best[0]);
+  const path = expand(best, g, board, target, origin);
+  const score = scoreRoute(board, [...committed, ...best.flatMap((node) => g.nodes[node])]);
+  const newCells = path.slice(1).filter((id) => !board.cells[id].entered);
+  return {
+    path,
+    source: origin,
+    newCells,
+    cost: newCells.length,
+    ...score,
+    explorationOptimal: complete,
+    searchedStates: states,
+    uncertain: path.some(
+      (id) =>
+        !board.cells[id].revealed ||
+        (board.cells[id].type === "challenge" && !board.cells[id].visited && board.cells[id].passable !== true)
+    ),
+    next: path.slice(1).find((id) => !board.cells[id].visited) ?? null
+  };
+}
+
+function plan(input, options = {}) {
+  const board = normalize(input);
+  const limit = options.maxStates ?? 20000;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200000) throw new Error("搜索上限无效");
+
+  const { sources, planned } = planningOrigins(board, input.queue);
+  const scoring = { committed: [...planned], preferredPath: options.preferredPath };
+  let main = solve(board, board.cells.length - 1, false, limit, sources, false, scoring);
+  let breakthrough = null;
+  let forceStatus = "";
+
+  if (!main && input.forcePlanningEnabled) {
+    breakthrough = solve(board, board.cells.length - 1, false, limit, sources, true, scoring);
+    if (breakthrough) {
+      const forcedRooms = [...new Set(breakthrough.path.filter((id) => board.cells[id].passable === false))];
+      Object.assign(breakthrough, {
+        forcedRooms,
+        forceCount: forcedRooms.length,
+        forceSuccess: forcedRooms.reduce((chance, id) => chance * board.cells[id].forceChance, 1),
+        availableShrouds: Number.isInteger(input.shroudCount) && input.shroudCount >= 0 ? input.shroudCount : null
+      });
+      if (breakthrough.availableShrouds !== null && breakthrough.forceCount <= breakthrough.availableShrouds) {
+        main = breakthrough;
+        forceStatus = "ready";
       } else {
-        forceStatus = input.shroudInfoKnown ? "ineligible" : "unknown-item";
+        forceStatus = breakthrough.availableShrouds === null ? "unknown-count" : "insufficient";
       }
+    } else {
+      forceStatus = input.shroudInfoKnown ? "ineligible" : "unknown-item";
     }
-
-    if (main && main !== breakthrough) {
-      Object.assign(main, { forcedRooms: [], forceCount: 0, forceSuccess: 1 });
-    }
-
-    const treasures = [];
-    board.cells.forEach((c, id) => {
-      if (c.type === "treasure" && c.revealed && !c.visited && !planned.has(id) && !main?.path.includes(id)) {
-        const route = solve(board, id, true, 1, sources);
-        if (route) treasures.push({ target: id, ...route });
-      }
-    });
-    treasures.sort((a, b) => a.cost - b.cost || a.target - b.target);
-    return { main, treasures, breakthrough, forceStatus };
   }
 
-  exports.neighbors = neighbors;
-  exports.normalize = normalize;
-  exports.plan = plan;
-  exports.planningOrigins = planningOrigins;
-  exports.scoreRoute = scoreRoute;
+  if (main && main !== breakthrough) {
+    Object.assign(main, { forcedRooms: [], forceCount: 0, forceSuccess: 1 });
+  }
 
-  Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+  const treasures = [];
+  board.cells.forEach((c, id) => {
+    if (c.type === "treasure" && c.revealed && !c.visited && !planned.has(id) && !main?.path.includes(id)) {
+      const route = solve(board, id, true, 1, sources);
+      if (route) treasures.push({ target: id, ...route });
+    }
+  });
+  treasures.sort((a, b) => a.cost - b.cost || a.target - b.target);
+  return { main, treasures, breakthrough, forceStatus };
+}
 
-  return exports;
+exports.neighbors = neighbors;
+exports.normalize = normalize;
+exports.plan = plan;
+exports.planningOrigins = planningOrigins;
+exports.scoreRoute = scoreRoute;
+
+Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+
+return exports;
 
 })({});
 
       var MwiLabyrinthBeacons = (function (exports) {
-  'use strict';
+'use strict';
 
-  // 共享无状态基础设施工具：数值、容器、哈希、网格邻域、二项分布、路径解析与角色隔离存储
+function matchRoomDataGrid(roomData, size) {
+  return (
+    Array.isArray(roomData) &&
+    roomData.length === size &&
+    roomData.every((row) => Array.isArray(row) && row.length === size)
+  );
+}
 
+const BEACON_PATTERNS = Object.freeze({
+  "/items/basic_beacon": Object.freeze([
+    [0, -1],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [0, 1]
+  ]),
+  "/items/advanced_beacon": Object.freeze([
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1]
+  ]),
+  "/items/expert_beacon": Object.freeze([
+    [-2, 0],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [0, 2],
+    [0, -2]
+  ])
+});
 
-  // 统一房间网格匹配校验（取代 5 处重复实现）
-  function matchRoomDataGrid(roomData, size) {
-    return (
-      Array.isArray(roomData) &&
-      roomData.length === size &&
-      roomData.every((row) => Array.isArray(row) && row.length === size)
-    );
+const patterns = BEACON_PATTERNS;
+
+function popcount32(x) {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
+function analyze(map, item, path = null) {
+  if (!Object.hasOwn(BEACON_PATTERNS, item)) return null;
+  const { size, cells } = map;
+  const routeReveal = new Set();
+  for (const id of path || []) {
+    if (!Number.isInteger(id) || id < 0 || id >= cells.length) continue;
+    routeReveal.add(id);
+    if (id % size > 0) routeReveal.add(id - 1);
+    if (id % size < size - 1) routeReveal.add(id + 1);
+    if (id >= size) routeReveal.add(id - size);
+    if (id + size < cells.length) routeReveal.add(id + size);
   }
 
-  // 纯 ESM 探照灯扫描模式与多盏联合精确最大覆盖规划（无堆分配 64 位双标量分支定界）
-
-
-  // 客户端 getBeaconPattern / getBeaconRevealRooms 扫描偏移模板
-  const BEACON_PATTERNS = Object.freeze({
-    "/items/basic_beacon": Object.freeze([
-      [0, -1],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [0, 1]
-    ]),
-    "/items/advanced_beacon": Object.freeze([
-      [-1, -1],
-      [0, -1],
-      [1, -1],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [-1, 1],
-      [0, 1],
-      [1, 1]
-    ]),
-    "/items/expert_beacon": Object.freeze([
-      [-2, 0],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [2, 0],
-      [-1, 1],
-      [0, 1],
-      [1, 1],
-      [-1, -1],
-      [0, -1],
-      [1, -1],
-      [0, 2],
-      [0, -2]
-    ])
+  const pattern = BEACON_PATTERNS[item];
+  const candidates = cells.map((_, id) => {
+    const targets = [];
+    let known = 0;
+    let exit = 0;
+    let outside = 0;
+    const cx = id % size;
+    const cy = (id / size) | 0;
+    for (let p = 0; p < pattern.length; p += 1) {
+      const nx = cx + pattern[p][0];
+      const ny = cy + pattern[p][1];
+      if (nx < 0 || ny < 0 || nx >= size || ny >= size) {
+        outside += 1;
+        continue;
+      }
+      const target = ny * size + nx;
+      if (target === cells.length - 1) exit += 1;
+      else if (target === 0 || cells[target].revealed || cells[target].visited) known += 1;
+      else targets.push(target);
+    }
+    targets.sort((a, b) => a - b);
+    return {
+      id,
+      targets,
+      count: targets.length,
+      known,
+      exit,
+      outside,
+      offRoute: path ? targets.filter((target) => !routeReveal.has(target)).length : null
+    };
   });
 
-  const patterns = BEACON_PATTERNS;
+  const ranked = candidates
+    .filter((c) => c.count > 0)
+    .slice()
+    .sort((a, b) => b.count - a.count || (b.offRoute ?? 0) - (a.offRoute ?? 0) || a.id - b.id);
 
-  function popcount32(x) {
-    x -= (x >>> 1) & 0x55555555;
-    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
-    return Math.imul((x + (x >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+  const groups = [];
+  const byTargets = new Map();
+  for (const candidate of ranked) {
+    const key = candidate.targets.join(",");
+    const group = byTargets.get(key);
+    if (group) {
+      group.centers.push(candidate.id);
+    } else {
+      const next = { ...candidate, centers: [candidate.id] };
+      groups.push(next);
+      byTargets.set(key, next);
+    }
   }
 
-  function analyze(map, item, path = null) {
-    if (!Object.hasOwn(BEACON_PATTERNS, item)) return null;
-    const { size, cells } = map;
-    const routeReveal = new Set();
-    for (const id of path || []) {
-      if (!Number.isInteger(id) || id < 0 || id >= cells.length) continue;
-      routeReveal.add(id);
-      if (id % size > 0) routeReveal.add(id - 1);
-      if (id % size < size - 1) routeReveal.add(id + 1);
-      if (id >= size) routeReveal.add(id - size);
-      if (id + size < cells.length) routeReveal.add(id + size);
-    }
+  const maxNew = ranked[0]?.count || 0;
+  return {
+    candidates,
+    groups,
+    maxNew,
+    positions: candidates.filter((c) => maxNew && c.count === maxNew).map((c) => c.id)
+  };
+}
 
-    const pattern = BEACON_PATTERNS[item];
-    const candidates = cells.map((_, id) => {
-      const targets = [];
-      let known = 0;
-      let exit = 0;
-      let outside = 0;
-      const cx = id % size;
-      const cy = (id / size) | 0;
-      for (let p = 0; p < pattern.length; p += 1) {
-        const nx = cx + pattern[p][0];
-        const ny = cy + pattern[p][1];
-        if (nx < 0 || ny < 0 || nx >= size || ny >= size) {
-          outside += 1;
-          continue;
-        }
-        const target = ny * size + nx;
-        if (target === cells.length - 1) exit += 1;
-        else if (target === 0 || cells[target].revealed || cells[target].visited) known += 1;
-        else targets.push(target);
-      }
-      targets.sort((a, b) => a - b);
-      return {
-        id,
-        targets,
-        count: targets.length,
-        known,
-        exit,
-        outside,
-        offRoute: path ? targets.filter((target) => !routeReveal.has(target)).length : null
-      };
-    });
+function recommend(map, item) {
+  const result = analyze(map, item);
+  return result && { maxNew: result.maxNew, positions: result.positions };
+}
 
-    const ranked = candidates
-      .filter((c) => c.count > 0)
-      .slice()
-      .sort((a, b) => b.count - a.count || (b.offRoute ?? 0) - (a.offRoute ?? 0) || a.id - b.id);
+const planModels = new WeakMap();
 
-    const groups = [];
-    const byTargets = new Map();
-    for (const candidate of ranked) {
-      const key = candidate.targets.join(",");
-      const group = byTargets.get(key);
-      if (group) {
-        group.centers.push(candidate.id);
-      } else {
-        const next = { ...candidate, centers: [candidate.id] };
-        groups.push(next);
-        byTargets.set(key, next);
+function getPlanModel(analysis) {
+  const cached = planModels.get(analysis);
+  if (cached) return cached;
+
+  const rawGroups = analysis.groups;
+  const targetIds = [];
+  const targetToBit = new Map();
+  for (const g of rawGroups) {
+    for (const t of g.targets) {
+      if (!targetToBit.has(t)) {
+        targetToBit.set(t, targetIds.length);
+        targetIds.push(t);
       }
     }
+  }
 
-    const maxNew = ranked[0]?.count || 0;
+  const U = targetIds.length;
+  const W = (U + 31) >>> 5;
+  const rawMasks = rawGroups.map((g) => {
+    const bits = new Uint32Array(W);
+    for (const t of g.targets) {
+      const b = targetToBit.get(t);
+      bits[b >>> 5] |= 1 << (b & 31);
+    }
     return {
-      candidates,
-      groups,
-      maxNew,
-      positions: candidates.filter((c) => maxNew && c.count === maxNew).map((c) => c.id)
+      id: g.id,
+      count: g.count,
+      offRoute: g.offRoute ?? 0,
+      bits,
+      lo: W > 0 ? bits[0] | 0 : 0,
+      hi: W > 1 ? bits[1] | 0 : 0
     };
-  }
+  });
 
-  function recommend(map, item) {
-    const result = analyze(map, item);
-    return result && { maxNew: result.maxNew, positions: result.positions };
-  }
-
-  const planModels = new WeakMap();
-
-  function getPlanModel(analysis) {
-    const cached = planModels.get(analysis);
-    if (cached) return cached;
-
-    const rawGroups = analysis.groups;
-    const targetIds = [];
-    const targetToBit = new Map();
-    for (const g of rawGroups) {
-      for (const t of g.targets) {
-        if (!targetToBit.has(t)) {
-          targetToBit.set(t, targetIds.length);
-          targetIds.push(t);
-        }
-      }
-    }
-
-    const U = targetIds.length;
-    const W = (U + 31) >>> 5;
-    const rawMasks = rawGroups.map((g) => {
-      const bits = new Uint32Array(W);
-      for (const t of g.targets) {
-        const b = targetToBit.get(t);
-        bits[b >>> 5] |= 1 << (b & 31);
-      }
-      return {
-        id: g.id,
-        count: g.count,
-        offRoute: g.offRoute ?? 0,
-        bits,
-        lo: W > 0 ? bits[0] | 0 : 0,
-        hi: W > 1 ? bits[1] | 0 : 0
-      };
-    });
-
-    // 支配集消元：剔除目标集合完全被其他候选包含的冗余项
-    const cands = [];
-    for (let i = 0; i < rawMasks.length; i += 1) {
-      const a = rawMasks[i];
-      let dominated = false;
-      for (let j = 0; j < rawMasks.length; j += 1) {
-        if (i === j) continue;
-        const b = rawMasks[j];
-        if (b.count < a.count || (b.count === a.count && j > i)) continue;
-        let sub = true;
-        if (W <= 2) {
-          sub = (a.lo & ~b.lo) === 0 && (a.hi & ~b.hi) === 0;
-        } else {
-          for (let w = 0; w < W; w += 1) {
-            if ((a.bits[w] & ~b.bits[w]) !== 0) {
-              sub = false;
-              break;
-            }
+  const cands = [];
+  for (let i = 0; i < rawMasks.length; i += 1) {
+    const a = rawMasks[i];
+    let dominated = false;
+    for (let j = 0; j < rawMasks.length; j += 1) {
+      if (i === j) continue;
+      const b = rawMasks[j];
+      if (b.count < a.count || (b.count === a.count && j > i)) continue;
+      let sub = true;
+      if (W <= 2) {
+        sub = (a.lo & ~b.lo) === 0 && (a.hi & ~b.hi) === 0;
+      } else {
+        for (let w = 0; w < W; w += 1) {
+          if ((a.bits[w] & ~b.bits[w]) !== 0) {
+            sub = false;
+            break;
           }
         }
-        if (sub) {
-          dominated = true;
+      }
+      if (sub) {
+        dominated = true;
+        break;
+      }
+    }
+    if (!dominated) cands.push(a);
+  }
+
+  const model = { targetIds, U, W, cands, results: new Map(), exactFull: null };
+  planModels.set(analysis, model);
+  return model;
+}
+
+function plan(analysis, count) {
+  const rawGroups = analysis?.groups || [];
+  const limit = Number.isFinite(count) ? Math.max(0, Math.min(rawGroups.length, Math.trunc(count))) : 0;
+  if (!limit || !rawGroups.length) return { total: 0, points: [], targets: [], exact: true };
+
+  const model = getPlanModel(analysis);
+  const { targetIds, U, W, cands } = model;
+  const G = cands.length;
+  const effLimit = Math.min(limit, G);
+  const fast64 = W <= 2;
+
+  function maskCount(m) {
+    let sum = 0;
+    for (let w = 0; w < W; w += 1) sum += popcount32(m[w]);
+    return sum;
+  }
+
+  function gainOf(idx, cov) {
+    if (fast64) {
+      const c = cands[idx];
+      return popcount32(c.lo & ~cov[0]) + (W > 1 ? popcount32(c.hi & ~cov[1]) : 0);
+    }
+    const b = cands[idx].bits;
+    let sum = 0;
+    for (let w = 0; w < W; w += 1) sum += popcount32(b[w] & ~cov[w]);
+    return sum;
+  }
+
+  const tmpMask = new Uint32Array(W);
+  function unionInto(dest, set, skipA = -1, skipB = -1) {
+    dest.fill(0);
+    for (let i = 0; i < set.length; i += 1) {
+      if (i === skipA || i === skipB) continue;
+      const b = cands[set[i]].bits;
+      for (let w = 0; w < W; w += 1) dest[w] |= b[w];
+    }
+    return dest;
+  }
+
+  function pruneRedundant(set) {
+    const out = set.slice();
+    for (let i = out.length - 1; i >= 0; i -= 1) {
+      if (gainOf(out[i], unionInto(tmpMask, out, i)) === 0) out.splice(i, 1);
+    }
+    return out;
+  }
+
+  function formatPlan(set, exact) {
+    const cleaned = pruneRedundant(set);
+    const rem = cleaned.slice();
+    const dispCov = new Uint32Array(W);
+    const points = [];
+    while (rem.length) {
+      let pickPos = 0;
+      let bestG = -1;
+      for (let i = 0; i < rem.length; i += 1) {
+        const g = gainOf(rem[i], dispCov);
+        const ca = cands[rem[i]];
+        const cb = cands[rem[pickPos]];
+        if (
+          g > bestG ||
+          (g === bestG &&
+            (ca.count > cb.count ||
+              (ca.count === cb.count && (ca.offRoute > cb.offRoute || (ca.offRoute === cb.offRoute && ca.id < cb.id)))))
+        ) {
+          bestG = g;
+          pickPos = i;
+        }
+      }
+      const idx = rem.splice(pickPos, 1)[0];
+      if (bestG <= 0) continue;
+      const bits = cands[idx].bits;
+      for (let w = 0; w < W; w += 1) dispCov[w] |= bits[w];
+      points.push({ id: cands[idx].id, added: bestG });
+    }
+    const targets = [];
+    for (let b = 0; b < U; b += 1) {
+      if (dispCov[b >>> 5] & (1 << (b & 31))) targets.push(targetIds[b]);
+    }
+    targets.sort((a, b) => a - b);
+    return { total: targets.length, points, targets, exact };
+  }
+
+  const existing = model.results.get(effLimit);
+  if (existing) return formatPlan(existing.set, existing.exact);
+  if (model.exactFull && model.exactFull.set.length <= effLimit) {
+    model.results.set(effLimit, { set: model.exactFull.set, tot: model.exactFull.tot, exact: true });
+    return formatPlan(model.exactFull.set, true);
+  }
+
+  const localBase = new Uint32Array(W);
+  function improveLocal(set) {
+    let cur = pruneRedundant(set);
+    let tot = maskCount(unionInto(localBase, cur));
+    let improved = true;
+    while (improved) {
+      improved = false;
+      for (let a = 0; a < cur.length; a += 1) {
+        unionInto(localBase, cur, a);
+        const baseCnt = maskCount(localBase);
+        if (baseCnt === tot) {
+          cur.splice(a, 1);
+          improved = true;
+          break;
+        }
+        let pick = -1;
+        let bestG = tot - baseCnt;
+        for (let i = 0; i < G; i += 1) {
+          const g = gainOf(i, localBase);
+          if (g > bestG) {
+            bestG = g;
+            pick = i;
+          }
+        }
+        if (pick >= 0) {
+          cur[a] = pick;
+          tot = baseCnt + bestG;
+          cur = pruneRedundant(cur);
+          improved = true;
           break;
         }
       }
-      if (!dominated) cands.push(a);
-    }
+      if (improved) continue;
 
-    const model = { targetIds, U, W, cands, results: new Map(), exactFull: null };
-    planModels.set(analysis, model);
-    return model;
+      if (cur.length >= 2 && cur.length <= 24) {
+        outer: for (let a = 0; a < cur.length; a += 1) {
+          for (let b = a + 1; b < cur.length; b += 1) {
+            unionInto(localBase, cur, a, b);
+            const baseCnt = maskCount(localBase);
+            const need = tot - baseCnt;
+            let pick = -1;
+            let bestG = Math.max(0, need - 1);
+            for (let i = 0; i < G; i += 1) {
+              const g = gainOf(i, localBase);
+              if (g > bestG) {
+                bestG = g;
+                pick = i;
+              }
+            }
+            if (pick >= 0) {
+              cur[a] = pick;
+              cur.splice(b, 1);
+              tot = baseCnt + bestG;
+              cur = pruneRedundant(cur);
+              improved = true;
+              break outer;
+            }
+          }
+        }
+      }
+      if (improved) continue;
+
+      if (tot < U && cur.length < effLimit) {
+        unionInto(localBase, cur);
+        let pick = -1;
+        let bestG = 0;
+        for (let i = 0; i < G; i += 1) {
+          const g = gainOf(i, localBase);
+          if (g > bestG) {
+            bestG = g;
+            pick = i;
+          }
+        }
+        if (pick >= 0) {
+          cur.push(pick);
+          tot += bestG;
+          improved = true;
+        }
+      }
+    }
+    return { set: cur, tot };
   }
 
-  // 1-3 盏灯及全部标准迷宫尺寸 (4x4..8x8) 精确最大覆盖规划
-  function plan(analysis, count) {
-    const rawGroups = analysis?.groups || [];
-    const limit = Number.isFinite(count) ? Math.max(0, Math.min(rawGroups.length, Math.trunc(count))) : 0;
-    if (!limit || !rawGroups.length) return { total: 0, points: [], targets: [], exact: true };
-
-    const model = getPlanModel(analysis);
-    const { targetIds, U, W, cands } = model;
-    const G = cands.length;
-    const effLimit = Math.min(limit, G);
-    const fast64 = W <= 2;
-
-    function maskCount(m) {
-      let sum = 0;
-      for (let w = 0; w < W; w += 1) sum += popcount32(m[w]);
-      return sum;
-    }
-
-    function gainOf(idx, cov) {
-      if (fast64) {
-        const c = cands[idx];
-        return popcount32(c.lo & ~cov[0]) + (W > 1 ? popcount32(c.hi & ~cov[1]) : 0);
+  const seedCov = new Uint32Array(W);
+  const seedChosen = [];
+  for (let s = 0; s < effLimit; s += 1) {
+    let pick = -1;
+    let bestG = 0;
+    for (let i = 0; i < G; i += 1) {
+      const g = gainOf(i, seedCov);
+      if (g > bestG) {
+        bestG = g;
+        pick = i;
       }
-      const b = cands[idx].bits;
-      let sum = 0;
-      for (let w = 0; w < W; w += 1) sum += popcount32(b[w] & ~cov[w]);
-      return sum;
     }
+    if (pick < 0) break;
+    seedChosen.push(pick);
+    const b = cands[pick].bits;
+    for (let w = 0; w < W; w += 1) seedCov[w] |= b[w];
+  }
 
-    const tmpMask = new Uint32Array(W);
-    function unionInto(dest, set, skipA = -1, skipB = -1) {
-      dest.fill(0);
-      for (let i = 0; i < set.length; i += 1) {
-        if (i === skipA || i === skipB) continue;
-        const b = cands[set[i]].bits;
-        for (let w = 0; w < W; w += 1) dest[w] |= b[w];
+  let { set: bestSet, tot: bestTotal } = improveLocal(seedChosen);
+  for (const prev of model.results.values()) {
+    if (prev.set.length > effLimit) continue;
+    const lifted = prev.set.length < effLimit && prev.tot < U ? improveLocal(prev.set) : prev;
+    if (lifted.tot > bestTotal || (lifted.tot === bestTotal && lifted.set.length < bestSet.length)) {
+      bestSet = lifted.set.slice();
+      bestTotal = lifted.tot;
+    }
+  }
+
+  const opBudget = effLimit <= 3 ? 500000 : 400000;
+  const timeBudgetMs = 45;
+  const nowMs =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? () => performance.now()
+      : () => Date.now();
+  const startMs = nowMs();
+  let ops = 0;
+  let nextTimeCheckOps = 4096;
+  let stopped = false;
+  const stack = [];
+
+  function checkBudget(stepOps) {
+    ops += stepOps;
+    if (stopped || ops > opBudget) {
+      stopped = true;
+      return true;
+    }
+    if (ops >= nextTimeCheckOps) {
+      nextTimeCheckOps = ops + 4096;
+      if (nowMs() - startMs >= timeBudgetMs) {
+        stopped = true;
+        return true;
       }
-      return dest;
     }
+    return false;
+  }
 
-    function pruneRedundant(set) {
-      const out = set.slice();
-      for (let i = out.length - 1; i >= 0; i -= 1) {
-        if (gainOf(out[i], unionInto(tmpMask, out, i)) === 0) out.splice(i, 1);
+  function topGainSum(scored, start, n) {
+    let sum = 0;
+    const end = Math.min(scored.length, start + n);
+    for (let t = start; t < end; t += 1) sum += scored[t].g;
+    return sum;
+  }
+
+  function searchFast64(avail, covLo, covHi, covCnt, depth) {
+    if (covCnt > bestTotal || (covCnt === bestTotal && depth < bestSet.length)) {
+      bestTotal = covCnt;
+      bestSet = stack.slice();
+    }
+    const left = effLimit - depth;
+    const tieLeft = Math.min(left, bestSet.length - 1 - depth);
+    const possibleA = bestTotal < U && left > 0;
+    const possibleB = tieLeft > 0;
+    if ((!possibleA && !possibleB) || avail.length === 0) return;
+
+    if (checkBudget(avail.length * W + 1)) return;
+
+    const notLo = ~covLo;
+    const notHi = ~covHi;
+    let unionLo = 0;
+    let unionHi = 0;
+    const scored = [];
+    for (let i = 0; i < avail.length; i += 1) {
+      const idx = avail[i];
+      const c = cands[idx];
+      const dLo = c.lo & notLo;
+      const dHi = c.hi & notHi;
+      if (dLo | dHi) {
+        const g = (dLo ? popcount32(dLo) : 0) + (dHi ? popcount32(dHi) : 0);
+        unionLo |= dLo;
+        unionHi |= dHi;
+        scored.push({ idx, g });
       }
-      return out;
+    }
+    if (!scored.length) return;
+
+    const unionCnt = (unionLo ? popcount32(unionLo) : 0) + (unionHi ? popcount32(unionHi) : 0);
+    const canUnionA = possibleA && covCnt + unionCnt > bestTotal;
+    const canUnionB = possibleB && covCnt + unionCnt >= bestTotal;
+    if (!canUnionA && !canUnionB) return;
+
+    scored.sort((a, b) => b.g - a.g || a.idx - b.idx);
+    const canA = canUnionA && covCnt + topGainSum(scored, 0, left) > bestTotal;
+    const canB = canUnionB && covCnt + topGainSum(scored, 0, tieLeft) >= bestTotal;
+    if (!canA && !canB) return;
+
+    const branchLeft = canA ? left : tieLeft;
+    if (branchLeft === 1) {
+      const nc = covCnt + scored[0].g;
+      if (nc > bestTotal || (nc === bestTotal && depth + 1 < bestSet.length)) {
+        bestTotal = nc;
+        bestSet = [...stack, scored[0].idx];
+      }
+      return;
     }
 
-    function formatPlan(set, exact) {
-      const cleaned = pruneRedundant(set);
-      const rem = cleaned.slice();
-      const dispCov = new Uint32Array(W);
-      const points = [];
-      while (rem.length) {
-        let pickPos = 0;
-        let bestG = -1;
-        for (let i = 0; i < rem.length; i += 1) {
-          const g = gainOf(rem[i], dispCov);
-          const ca = cands[rem[i]];
-          const cb = cands[rem[pickPos]];
-          if (
-            g > bestG ||
-            (g === bestG &&
-              (ca.count > cb.count ||
-                (ca.count === cb.count && (ca.offRoute > cb.offRoute || (ca.offRoute === cb.offRoute && ca.id < cb.id)))))
-          ) {
-            bestG = g;
-            pickPos = i;
+    const zeroSlack =
+      (!canA && canB && covCnt + unionCnt === bestTotal) || (canA && !canB && covCnt + unionCnt === bestTotal + 1);
+    if (zeroSlack) {
+      let bestBit = -1;
+      let bestFreq = Infinity;
+      let m = unionLo;
+      while (m) {
+        const lsb = m & -m;
+        let freq = 0;
+        for (let i = 0; i < scored.length; i += 1) {
+          if (cands[scored[i].idx].lo & lsb) {
+            if (++freq >= bestFreq) break;
           }
         }
-        const idx = rem.splice(pickPos, 1)[0];
-        if (bestG <= 0) continue;
-        const bits = cands[idx].bits;
-        for (let w = 0; w < W; w += 1) dispCov[w] |= bits[w];
-        points.push({ id: cands[idx].id, added: bestG });
+        if (freq < bestFreq) {
+          bestFreq = freq;
+          bestBit = 31 - Math.clz32(lsb);
+          if (bestFreq <= 1) break;
+        }
+        m ^= lsb;
       }
-      const targets = [];
-      for (let b = 0; b < U; b += 1) {
-        if (dispCov[b >>> 5] & (1 << (b & 31))) targets.push(targetIds[b]);
-      }
-      targets.sort((a, b) => a - b);
-      return { total: targets.length, points, targets, exact };
-    }
-
-    const existing = model.results.get(effLimit);
-    if (existing) return formatPlan(existing.set, existing.exact);
-    if (model.exactFull && model.exactFull.set.length <= effLimit) {
-      model.results.set(effLimit, { set: model.exactFull.set, tot: model.exactFull.tot, exact: true });
-      return formatPlan(model.exactFull.set, true);
-    }
-
-    const localBase = new Uint32Array(W);
-    function improveLocal(set) {
-      let cur = pruneRedundant(set);
-      let tot = maskCount(unionInto(localBase, cur));
-      let improved = true;
-      while (improved) {
-        improved = false;
-        for (let a = 0; a < cur.length; a += 1) {
-          unionInto(localBase, cur, a);
-          const baseCnt = maskCount(localBase);
-          if (baseCnt === tot) {
-            cur.splice(a, 1);
-            improved = true;
-            break;
-          }
-          let pick = -1;
-          let bestG = tot - baseCnt;
-          for (let i = 0; i < G; i += 1) {
-            const g = gainOf(i, localBase);
-            if (g > bestG) {
-              bestG = g;
-              pick = i;
+      if (bestFreq > 1) {
+        m = unionHi;
+        while (m) {
+          const lsb = m & -m;
+          let freq = 0;
+          for (let i = 0; i < scored.length; i += 1) {
+            if (cands[scored[i].idx].hi & lsb) {
+              if (++freq >= bestFreq) break;
             }
           }
-          if (pick >= 0) {
-            cur[a] = pick;
-            tot = baseCnt + bestG;
-            cur = pruneRedundant(cur);
-            improved = true;
-            break;
+          if (freq < bestFreq) {
+            bestFreq = freq;
+            bestBit = 32 + 31 - Math.clz32(lsb);
+            if (bestFreq <= 1) break;
           }
-        }
-        if (improved) continue;
-
-        // 2 换 1 缩灯：覆盖不下降时用单灯替代双灯
-        if (cur.length >= 2 && cur.length <= 24) {
-          outer: for (let a = 0; a < cur.length; a += 1) {
-            for (let b = a + 1; b < cur.length; b += 1) {
-              unionInto(localBase, cur, a, b);
-              const baseCnt = maskCount(localBase);
-              const need = tot - baseCnt;
-              let pick = -1;
-              let bestG = Math.max(0, need - 1);
-              for (let i = 0; i < G; i += 1) {
-                const g = gainOf(i, localBase);
-                if (g > bestG) {
-                  bestG = g;
-                  pick = i;
-                }
-              }
-              if (pick >= 0) {
-                cur[a] = pick;
-                cur.splice(b, 1);
-                tot = baseCnt + bestG;
-                cur = pruneRedundant(cur);
-                improved = true;
-                break outer;
-              }
-            }
-          }
-        }
-        if (improved) continue;
-
-        if (tot < U && cur.length < effLimit) {
-          unionInto(localBase, cur);
-          let pick = -1;
-          let bestG = 0;
-          for (let i = 0; i < G; i += 1) {
-            const g = gainOf(i, localBase);
-            if (g > bestG) {
-              bestG = g;
-              pick = i;
-            }
-          }
-          if (pick >= 0) {
-            cur.push(pick);
-            tot += bestG;
-            improved = true;
-          }
+          m ^= lsb;
         }
       }
-      return { set: cur, tot };
-    }
-
-    const seedCov = new Uint32Array(W);
-    const seedChosen = [];
-    for (let s = 0; s < effLimit; s += 1) {
-      let pick = -1;
-      let bestG = 0;
-      for (let i = 0; i < G; i += 1) {
-        const g = gainOf(i, seedCov);
-        if (g > bestG) {
-          bestG = g;
-          pick = i;
+      if (bestBit >= 0) {
+        const useHi = bestBit >= 32;
+        const bm = 1 << (bestBit & 31);
+        const covering = [];
+        const rest = [];
+        for (let i = 0; i < scored.length; i += 1) {
+          const c = cands[scored[i].idx];
+          if ((useHi ? c.hi : c.lo) & bm) covering.push(scored[i]);
+          else rest.push(scored[i].idx);
         }
-      }
-      if (pick < 0) break;
-      seedChosen.push(pick);
-      const b = cands[pick].bits;
-      for (let w = 0; w < W; w += 1) seedCov[w] |= b[w];
-    }
-
-    let { set: bestSet, tot: bestTotal } = improveLocal(seedChosen);
-    for (const prev of model.results.values()) {
-      if (prev.set.length > effLimit) continue;
-      const lifted = prev.set.length < effLimit && prev.tot < U ? improveLocal(prev.set) : prev;
-      if (lifted.tot > bestTotal || (lifted.tot === bestTotal && lifted.set.length < bestSet.length)) {
-        bestSet = lifted.set.slice();
-        bestTotal = lifted.tot;
+        for (let i = 0; i < covering.length; i += 1) {
+          if (stopped) return;
+          const pick = covering[i];
+          const c = cands[pick.idx];
+          const nextAvail = rest.slice();
+          for (let j = i + 1; j < covering.length; j += 1) nextAvail.push(covering[j].idx);
+          stack.push(pick.idx);
+          searchFast64(nextAvail, covLo | c.lo, covHi | c.hi, covCnt + pick.g, depth + 1);
+          stack.pop();
+        }
+        return;
       }
     }
 
-    // shortcut: opBudget bounds worst-case latency on huge 10x10-20x20 maps, upgrade only if maps exceed 8x8.
-    const opBudget = effLimit > 3 ? 3000000 : Infinity;
-    let ops = 0;
-    let stopped = false;
-    const stack = [];
-
-    function topGainSum(scored, start, n) {
-      let sum = 0;
-      const end = Math.min(scored.length, start + n);
-      for (let t = start; t < end; t += 1) sum += scored[t].g;
-      return sum;
+    for (let i = 0; i < scored.length; i += 1) {
+      if (stopped) return;
+      const curLeft = effLimit - depth;
+      const curTieLeft = Math.min(curLeft, bestSet.length - 1 - depth);
+      const subA = bestTotal < U && curLeft > 0 && covCnt + topGainSum(scored, i, curLeft) > bestTotal;
+      const subB = curTieLeft > 0 && covCnt + topGainSum(scored, i, curTieLeft) >= bestTotal;
+      if (!subA && !subB) break;
+      const pick = scored[i];
+      const c = cands[pick.idx];
+      const nextAvail = [];
+      for (let j = i + 1; j < scored.length; j += 1) nextAvail.push(scored[j].idx);
+      stack.push(pick.idx);
+      searchFast64(nextAvail, covLo | c.lo, covHi | c.hi, covCnt + pick.g, depth + 1);
+      stack.pop();
     }
+  }
 
-    // 8x8 及以下网格 (U <= 64, W <= 2) 采用双 32 位标量无堆分配递归
-    function searchFast64(avail, covLo, covHi, covCnt, depth) {
+  function runGeneralSearch() {
+    const covStack = new Uint32Array((effLimit + 2) * W);
+    const unionStack = new Uint32Array((effLimit + 2) * W);
+
+    function searchGeneral(avail, covCnt, depth) {
       if (covCnt > bestTotal || (covCnt === bestTotal && depth < bestSet.length)) {
         bestTotal = covCnt;
         bestSet = stack.slice();
@@ -1497,32 +1631,30 @@
       const possibleB = tieLeft > 0;
       if ((!possibleA && !possibleB) || avail.length === 0) return;
 
-      ops += avail.length * W + 1;
-      if (stopped || ops > opBudget) {
-        stopped = true;
-        return;
-      }
+      if (checkBudget(avail.length * W + 1)) return;
 
-      const notLo = ~covLo;
-      const notHi = ~covHi;
-      let unionLo = 0;
-      let unionHi = 0;
+      const covOff = depth * W;
+      const nextOff = (depth + 1) * W;
+      const unionOff = depth * W;
+      unionStack.fill(0, unionOff, unionOff + W);
       const scored = [];
       for (let i = 0; i < avail.length; i += 1) {
         const idx = avail[i];
-        const c = cands[idx];
-        const dLo = c.lo & notLo;
-        const dHi = c.hi & notHi;
-        if (dLo | dHi) {
-          const g = (dLo ? popcount32(dLo) : 0) + (dHi ? popcount32(dHi) : 0);
-          unionLo |= dLo;
-          unionHi |= dHi;
-          scored.push({ idx, g });
+        const bits = cands[idx].bits;
+        let g = 0;
+        for (let w = 0; w < W; w += 1) {
+          const d = bits[w] & ~covStack[covOff + w];
+          if (d) {
+            g += popcount32(d);
+            unionStack[unionOff + w] |= d;
+          }
         }
+        if (g > 0) scored.push({ idx, g });
       }
       if (!scored.length) return;
 
-      const unionCnt = (unionLo ? popcount32(unionLo) : 0) + (unionHi ? popcount32(unionHi) : 0);
+      let unionCnt = 0;
+      for (let w = 0; w < W; w += 1) unionCnt += popcount32(unionStack[unionOff + w]);
       const canUnionA = possibleA && covCnt + unionCnt > bestTotal;
       const canUnionB = possibleB && covCnt + unionCnt >= bestTotal;
       if (!canUnionA && !canUnionB) return;
@@ -1542,64 +1674,49 @@
         return;
       }
 
-      // 零松弛 MRV 分支：优先围绕最少被覆盖的必达格分支
       const zeroSlack =
         (!canA && canB && covCnt + unionCnt === bestTotal) || (canA && !canB && covCnt + unionCnt === bestTotal + 1);
       if (zeroSlack) {
         let bestBit = -1;
         let bestFreq = Infinity;
-        let m = unionLo;
-        while (m) {
-          const lsb = m & -m;
-          let freq = 0;
-          for (let i = 0; i < scored.length; i += 1) {
-            if (cands[scored[i].idx].lo & lsb) {
-              if (++freq >= bestFreq) break;
-            }
-          }
-          if (freq < bestFreq) {
-            bestFreq = freq;
-            bestBit = 31 - Math.clz32(lsb);
-            if (bestFreq <= 1) break;
-          }
-          m ^= lsb;
-        }
-        if (bestFreq > 1) {
-          m = unionHi;
+        for (let w = 0; w < W; w += 1) {
+          let m = unionStack[unionOff + w];
           while (m) {
             const lsb = m & -m;
+            const bitIdx = (w << 5) + 31 - Math.clz32(lsb);
             let freq = 0;
             for (let i = 0; i < scored.length; i += 1) {
-              if (cands[scored[i].idx].hi & lsb) {
+              if (cands[scored[i].idx].bits[w] & lsb) {
                 if (++freq >= bestFreq) break;
               }
             }
             if (freq < bestFreq) {
               bestFreq = freq;
-              bestBit = 32 + 31 - Math.clz32(lsb);
+              bestBit = bitIdx;
               if (bestFreq <= 1) break;
             }
             m ^= lsb;
           }
+          if (bestFreq <= 1) break;
         }
         if (bestBit >= 0) {
-          const useHi = bestBit >= 32;
+          const bw = bestBit >>> 5;
           const bm = 1 << (bestBit & 31);
           const covering = [];
           const rest = [];
           for (let i = 0; i < scored.length; i += 1) {
-            const c = cands[scored[i].idx];
-            if ((useHi ? c.hi : c.lo) & bm) covering.push(scored[i]);
+            if (cands[scored[i].idx].bits[bw] & bm) covering.push(scored[i]);
             else rest.push(scored[i].idx);
           }
           for (let i = 0; i < covering.length; i += 1) {
             if (stopped) return;
             const pick = covering[i];
-            const c = cands[pick.idx];
+            const bits = cands[pick.idx].bits;
+            for (let w = 0; w < W; w += 1) covStack[nextOff + w] = covStack[covOff + w] | bits[w];
             const nextAvail = rest.slice();
             for (let j = i + 1; j < covering.length; j += 1) nextAvail.push(covering[j].idx);
             stack.push(pick.idx);
-            searchFast64(nextAvail, covLo | c.lo, covHi | c.hi, covCnt + pick.g, depth + 1);
+            searchGeneral(nextAvail, covCnt + pick.g, depth + 1);
             stack.pop();
           }
           return;
@@ -1614,956 +1731,799 @@
         const subB = curTieLeft > 0 && covCnt + topGainSum(scored, i, curTieLeft) >= bestTotal;
         if (!subA && !subB) break;
         const pick = scored[i];
-        const c = cands[pick.idx];
+        const bits = cands[pick.idx].bits;
+        for (let w = 0; w < W; w += 1) covStack[nextOff + w] = covStack[covOff + w] | bits[w];
         const nextAvail = [];
         for (let j = i + 1; j < scored.length; j += 1) nextAvail.push(scored[j].idx);
         stack.push(pick.idx);
-        searchFast64(nextAvail, covLo | c.lo, covHi | c.hi, covCnt + pick.g, depth + 1);
+        searchGeneral(nextAvail, covCnt + pick.g, depth + 1);
         stack.pop();
       }
     }
 
-    // 大于 8x8 网格复用按深度分片的扁平栈缓冲区，同样避免递归期堆分配
-    function runGeneralSearch() {
-      const covStack = new Uint32Array((effLimit + 2) * W);
-      const unionStack = new Uint32Array((effLimit + 2) * W);
-
-      function searchGeneral(avail, covCnt, depth) {
-        if (covCnt > bestTotal || (covCnt === bestTotal && depth < bestSet.length)) {
-          bestTotal = covCnt;
-          bestSet = stack.slice();
-        }
-        const left = effLimit - depth;
-        const tieLeft = Math.min(left, bestSet.length - 1 - depth);
-        const possibleA = bestTotal < U && left > 0;
-        const possibleB = tieLeft > 0;
-        if ((!possibleA && !possibleB) || avail.length === 0) return;
-
-        ops += avail.length * W + 1;
-        if (stopped || ops > opBudget) {
-          stopped = true;
-          return;
-        }
-
-        const covOff = depth * W;
-        const nextOff = (depth + 1) * W;
-        const unionOff = depth * W;
-        unionStack.fill(0, unionOff, unionOff + W);
-        const scored = [];
-        for (let i = 0; i < avail.length; i += 1) {
-          const idx = avail[i];
-          const bits = cands[idx].bits;
-          let g = 0;
-          for (let w = 0; w < W; w += 1) {
-            const d = bits[w] & ~covStack[covOff + w];
-            if (d) {
-              g += popcount32(d);
-              unionStack[unionOff + w] |= d;
-            }
-          }
-          if (g > 0) scored.push({ idx, g });
-        }
-        if (!scored.length) return;
-
-        let unionCnt = 0;
-        for (let w = 0; w < W; w += 1) unionCnt += popcount32(unionStack[unionOff + w]);
-        const canUnionA = possibleA && covCnt + unionCnt > bestTotal;
-        const canUnionB = possibleB && covCnt + unionCnt >= bestTotal;
-        if (!canUnionA && !canUnionB) return;
-
-        scored.sort((a, b) => b.g - a.g || a.idx - b.idx);
-        const canA = canUnionA && covCnt + topGainSum(scored, 0, left) > bestTotal;
-        const canB = canUnionB && covCnt + topGainSum(scored, 0, tieLeft) >= bestTotal;
-        if (!canA && !canB) return;
-
-        const branchLeft = canA ? left : tieLeft;
-        if (branchLeft === 1) {
-          const nc = covCnt + scored[0].g;
-          if (nc > bestTotal || (nc === bestTotal && depth + 1 < bestSet.length)) {
-            bestTotal = nc;
-            bestSet = [...stack, scored[0].idx];
-          }
-          return;
-        }
-
-        const zeroSlack =
-          (!canA && canB && covCnt + unionCnt === bestTotal) || (canA && !canB && covCnt + unionCnt === bestTotal + 1);
-        if (zeroSlack) {
-          let bestBit = -1;
-          let bestFreq = Infinity;
-          for (let w = 0; w < W; w += 1) {
-            let m = unionStack[unionOff + w];
-            while (m) {
-              const lsb = m & -m;
-              const bitIdx = (w << 5) + 31 - Math.clz32(lsb);
-              let freq = 0;
-              for (let i = 0; i < scored.length; i += 1) {
-                if (cands[scored[i].idx].bits[w] & lsb) {
-                  if (++freq >= bestFreq) break;
-                }
-              }
-              if (freq < bestFreq) {
-                bestFreq = freq;
-                bestBit = bitIdx;
-                if (bestFreq <= 1) break;
-              }
-              m ^= lsb;
-            }
-            if (bestFreq <= 1) break;
-          }
-          if (bestBit >= 0) {
-            const bw = bestBit >>> 5;
-            const bm = 1 << (bestBit & 31);
-            const covering = [];
-            const rest = [];
-            for (let i = 0; i < scored.length; i += 1) {
-              if (cands[scored[i].idx].bits[bw] & bm) covering.push(scored[i]);
-              else rest.push(scored[i].idx);
-            }
-            for (let i = 0; i < covering.length; i += 1) {
-              if (stopped) return;
-              const pick = covering[i];
-              const bits = cands[pick.idx].bits;
-              for (let w = 0; w < W; w += 1) covStack[nextOff + w] = covStack[covOff + w] | bits[w];
-              const nextAvail = rest.slice();
-              for (let j = i + 1; j < covering.length; j += 1) nextAvail.push(covering[j].idx);
-              stack.push(pick.idx);
-              searchGeneral(nextAvail, covCnt + pick.g, depth + 1);
-              stack.pop();
-            }
-            return;
-          }
-        }
-
-        for (let i = 0; i < scored.length; i += 1) {
-          if (stopped) return;
-          const curLeft = effLimit - depth;
-          const curTieLeft = Math.min(curLeft, bestSet.length - 1 - depth);
-          const subA = bestTotal < U && curLeft > 0 && covCnt + topGainSum(scored, i, curLeft) > bestTotal;
-          const subB = curTieLeft > 0 && covCnt + topGainSum(scored, i, curTieLeft) >= bestTotal;
-          if (!subA && !subB) break;
-          const pick = scored[i];
-          const bits = cands[pick.idx].bits;
-          for (let w = 0; w < W; w += 1) covStack[nextOff + w] = covStack[covOff + w] | bits[w];
-          const nextAvail = [];
-          for (let j = i + 1; j < scored.length; j += 1) nextAvail.push(scored[j].idx);
-          stack.push(pick.idx);
-          searchGeneral(nextAvail, covCnt + pick.g, depth + 1);
-          stack.pop();
-        }
-      }
-
-      searchGeneral(
-        cands.map((_, i) => i),
-        0,
-        0
-      );
-    }
-
-    if (fast64) {
-      searchFast64(
-        cands.map((_, i) => i),
-        0,
-        0,
-        0,
-        0
-      );
-    } else {
-      runGeneralSearch();
-    }
-
-    ({ set: bestSet, tot: bestTotal } = improveLocal(bestSet));
-    const exact = !stopped;
-    model.results.set(effLimit, { set: bestSet.slice(), tot: bestTotal, exact });
-    if (exact && bestTotal === U && (!model.exactFull || bestSet.length < model.exactFull.set.length)) {
-      model.exactFull = { set: bestSet.slice(), tot: bestTotal };
-    }
-    return formatPlan(bestSet, exact);
+    searchGeneral(
+      cands.map((_, i) => i),
+      0,
+      0
+    );
   }
 
-  function apply(map, state) {
-    const labyrinth = state?.characterLabyrinth;
-    const rows = labyrinth?.roomData;
-    const matched = matchRoomDataGrid(rows, map.size);
-    const item = matched ? labyrinth.beaconItemHrid : null;
-    const rawCount = matched ? labyrinth.beaconCount : null;
-    const remaining = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
-    // 仅读取探照灯道具类型与数量，绝不读取隐藏房间内容
-    const result = recommend(map, item);
-    map.beaconAdvice = {
-      ...result,
-      item,
-      remaining,
-      status: remaining === 0 ? "empty" : !result ? "unknown" : result.maxNew === 0 ? "covered" : "ready"
-    };
-    return map;
+  if (fast64) {
+    searchFast64(
+      cands.map((_, i) => i),
+      0,
+      0,
+      0,
+      0
+    );
+  } else {
+    runGeneralSearch();
   }
 
-  exports.BEACON_PATTERNS = BEACON_PATTERNS;
-  exports.analyze = analyze;
-  exports.apply = apply;
-  exports.patterns = patterns;
-  exports.plan = plan;
-  exports.recommend = recommend;
+  ({ set: bestSet, tot: bestTotal } = improveLocal(bestSet));
+  const exact = !stopped;
+  model.results.set(effLimit, { set: bestSet.slice(), tot: bestTotal, exact });
+  if (exact && bestTotal === U && (!model.exactFull || bestSet.length < model.exactFull.set.length)) {
+    model.exactFull = { set: bestSet.slice(), tot: bestTotal };
+  }
+  return formatPlan(bestSet, exact);
+}
 
-  Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+function apply(map, state) {
+  const labyrinth = state?.characterLabyrinth;
+  const rows = labyrinth?.roomData;
+  const matched = matchRoomDataGrid(rows, map.size);
+  const item = matched ? labyrinth.beaconItemHrid : null;
+  const rawCount = matched ? labyrinth.beaconCount : null;
+  const remaining = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
+  const analysis = analyze(map, item);
+  const result = analysis && { maxNew: analysis.maxNew, positions: analysis.positions };
+  map.beaconAnalysis = analysis;
+  map.beaconAdvice = {
+    ...result,
+    item,
+    remaining,
+    status: remaining === 0 ? "empty" : !result ? "unknown" : result.maxNew === 0 ? "covered" : "ready"
+  };
+  return map;
+}
 
-  return exports;
+exports.BEACON_PATTERNS = BEACON_PATTERNS;
+exports.analyze = analyze;
+exports.apply = apply;
+exports.patterns = patterns;
+exports.plan = plan;
+exports.recommend = recommend;
+
+Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+
+return exports;
 
 })({});
 
       var MwiLabyrinthShrouds = { CAPS: MwiLabyrinthRules.SHROUD_CAPS, success: MwiLabyrinthRules.shroudSuccessRate, apply: MwiLabyrinthRules.applyShrouds };
       var MwiLabyrinthRules = (function (exports) {
-  'use strict';
+'use strict';
 
-  // 共享无状态基础设施工具：数值、容器、哈希、网格邻域、二项分布、路径解析与角色隔离存储
-
-
-  // 统一房间网格匹配校验（取代 5 处重复实现）
-  function matchRoomDataGrid(roomData, size) {
-    return (
-      Array.isArray(roomData) &&
-      roomData.length === size &&
-      roomData.every((row) => Array.isArray(row) && row.length === size)
-    );
-  }
-
-  function gridNeighbors(id, size) {
-    const row = (id / size) | 0;
-    const col = id % size;
-    const out = [];
-    if (row > 0) out.push(id - size);
-    if (row + 1 < size) out.push(id + size);
-    if (col > 0) out.push(id - 1);
-    if (col + 1 < size) out.push(id + 1);
-    return out;
-  }
-
-  // 纯 ESM 探照灯扫描模式与多盏联合精确最大覆盖规划（无堆分配 64 位双标量分支定界）
-
-
-  // 客户端 getBeaconPattern / getBeaconRevealRooms 扫描偏移模板
-  const BEACON_PATTERNS = Object.freeze({
-    "/items/basic_beacon": Object.freeze([
-      [0, -1],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [0, 1]
-    ]),
-    "/items/advanced_beacon": Object.freeze([
-      [-1, -1],
-      [0, -1],
-      [1, -1],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [-1, 1],
-      [0, 1],
-      [1, 1]
-    ]),
-    "/items/expert_beacon": Object.freeze([
-      [-2, 0],
-      [-1, 0],
-      [0, 0],
-      [1, 0],
-      [2, 0],
-      [-1, 1],
-      [0, 1],
-      [1, 1],
-      [-1, -1],
-      [0, -1],
-      [1, -1],
-      [0, 2],
-      [0, -2]
-    ])
-  });
-
-  // 纯 ESM 迷宫核心规则内核（无 DOM 依赖）：房间定义、斗篷公式、可见性、连通性与确定性计数随机流
-
-
-  const ROOM_TYPE = Object.freeze({
-    START: "/labyrinth_room_types/start",
-    DESCEND: "/labyrinth_room_types/descend",
-    COMBAT: "/labyrinth_room_types/combat",
-    SKILLING: "/labyrinth_room_types/skilling",
-    TREASURE: "/labyrinth_room_types/treasure"
-  });
-
-  const SKILL_ROOMS = Object.freeze([
-    { key: "milking", skillHrid: "/skills/milking", zh: "挤奶", gathering: true },
-    { key: "foraging", skillHrid: "/skills/foraging", zh: "采摘", gathering: true },
-    { key: "woodcutting", skillHrid: "/skills/woodcutting", zh: "伐木", gathering: true },
-    { key: "cheesesmithing", skillHrid: "/skills/cheesesmithing", zh: "奶酪", gathering: false },
-    { key: "crafting", skillHrid: "/skills/crafting", zh: "制作", gathering: false },
-    { key: "tailoring", skillHrid: "/skills/tailoring", zh: "缝纫", gathering: false },
-    { key: "cooking", skillHrid: "/skills/cooking", zh: "烹饪", gathering: false },
-    { key: "brewing", skillHrid: "/skills/brewing", zh: "冲泡", gathering: false },
-    { key: "alchemy", skillHrid: "/skills/alchemy", zh: "炼金", gathering: false },
-    { key: "enhancing", skillHrid: "/skills/enhancing", zh: "强化", gathering: false, enhancing: true }
-  ]);
-
-  const COMBAT_ROOMS = Object.freeze([
-    { key: "shadow_archer", monsterHrid: "/monsters/shadow_archer", zh: "暗影弓手", weakness: "刺/斩近战" },
-    { key: "pyre_hunter", monsterHrid: "/monsters/pyre_hunter", zh: "炎焰猎手", weakness: "斩/砸近战" },
-    { key: "frost_sniper", monsterHrid: "/monsters/frost_sniper", zh: "冰霜狙击", weakness: "砸/刺近战" },
-    { key: "siren", monsterHrid: "/monsters/siren", zh: "海妖", weakness: "远程" },
-    { key: "salamander", monsterHrid: "/monsters/salamander", zh: "火蝾螈", weakness: "远程" },
-    { key: "dryad", monsterHrid: "/monsters/dryad", zh: "树妖", weakness: "远程" },
-    { key: "giant_scorpion", monsterHrid: "/monsters/giant_scorpion", zh: "巨蝎", weakness: "水/自然法" },
-    { key: "giant_mantis", monsterHrid: "/monsters/giant_mantis", zh: "巨螳螂", weakness: "自然/火法" },
-    { key: "cyclops", monsterHrid: "/monsters/cyclops", zh: "独眼巨人", weakness: "火/水法" },
-    { key: "mimic", monsterHrid: "/monsters/mimic", zh: "宝箱怪", weakness: "反伤/反击" }
-  ]);
-
-  const SKILL_BY_HRID = Object.freeze(Object.fromEntries(SKILL_ROOMS.map((item) => [item.skillHrid, item])));
-  const COMBAT_BY_HRID = Object.freeze(Object.fromEntries(COMBAT_ROOMS.map((item) => [item.monsterHrid, item])));
-  const ROOM_META_BY_KEY = Object.freeze(
-    Object.fromEntries([
-      ...SKILL_ROOMS.map((item) => [item.key, { ...item, isCombat: false }]),
-      ...COMBAT_ROOMS.map((item) => [item.key, { ...item, isCombat: true }])
-    ])
+function matchRoomDataGrid(roomData, size) {
+  return (
+    Array.isArray(roomData) &&
+    roomData.length === size &&
+    roomData.every((row) => Array.isArray(row) && row.length === size)
   );
+}
 
-  // 火把保留率：基础 0%、进阶 10%、专家 20%
-  const TORCH_PRESERVE_RATES = Object.freeze({
-    "/items/basic_torch": 0,
-    "/items/advanced_torch": 0.1,
-    "/items/expert_torch": 0.2
-  });
+function gridNeighbors(id, size) {
+  const row = (id / size) | 0;
+  const col = id % size;
+  const out = [];
+  if (row > 0) out.push(id - size);
+  if (row + 1 < size) out.push(id + size);
+  if (col > 0) out.push(id - 1);
+  if (col + 1 < size) out.push(id + 1);
+  return out;
+}
 
-  // 斗篷唯一权威等级上限（高于上限每级 -2% 成功率）
-  const SHROUD_CAPS = Object.freeze({
-    "/items/basic_shroud": 50,
-    "/items/advanced_shroud": 100,
-    "/items/expert_shroud": 999
-  });
+const BEACON_PATTERNS = Object.freeze({
+  "/items/basic_beacon": Object.freeze([
+    [0, -1],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [0, 1]
+  ]),
+  "/items/advanced_beacon": Object.freeze([
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1]
+  ]),
+  "/items/expert_beacon": Object.freeze([
+    [-2, 0],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [2, 0],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [0, 2],
+    [0, -2]
+  ])
+});
 
-  const ROOM_DURATION_SECONDS = 120;
-  const BASE_SKILLING_ACTION_SECONDS = 10;
-  const BASE_ENHANCING_ACTION_SECONDS = 8;
-  const ENHANCING_TARGET_LEVEL = 5;
-  const TRAVEL_SECONDS = 1;
-  const INITIAL_TRAVEL_SECONDS = 3;
+const ROOM_TYPE = Object.freeze({
+  START: "/labyrinth_room_types/start",
+  DESCEND: "/labyrinth_room_types/descend",
+  COMBAT: "/labyrinth_room_types/combat",
+  SKILLING: "/labyrinth_room_types/skilling",
+  TREASURE: "/labyrinth_room_types/treasure"
+});
 
-  const DEFAULT_VARIANTS = Object.freeze({
-    shroudRevealsNeighbors: true,
-    shroudFailConsumes: true,
-    shroudFailReveals: false,
-    shroudConsumesTorch: false,
-    treasureConsumesTorch: true,
-    exitConsumesTorch: true,
-    revealNeighborsOn: "clear", // "clear" | "enter"
-    levelDistribution: "uniform", // "uniform" | "triangular"
-    skillingCombatRatio: 0.5,
-    roomTypeWeights: null,
-    treasurePlacement: "uniform", // "uniform" | "far_from_start" | "near_exit"
-    guaranteePathWithoutShroud: false,
-    treasureBoxesCoupled: true,
-    refundUnusedSupplies: false,
-    manualRetryCap: Infinity,
-    fullAutoTieBreak: "distance_then_id" // "distance_then_id" | "id" | "lowest_level"
-  });
+const SKILL_ROOMS = Object.freeze([
+  { key: "milking", skillHrid: "/skills/milking", zh: "挤奶", gathering: true },
+  { key: "foraging", skillHrid: "/skills/foraging", zh: "采摘", gathering: true },
+  { key: "woodcutting", skillHrid: "/skills/woodcutting", zh: "伐木", gathering: true },
+  { key: "cheesesmithing", skillHrid: "/skills/cheesesmithing", zh: "奶酪", gathering: false },
+  { key: "crafting", skillHrid: "/skills/crafting", zh: "制作", gathering: false },
+  { key: "tailoring", skillHrid: "/skills/tailoring", zh: "缝纫", gathering: false },
+  { key: "cooking", skillHrid: "/skills/cooking", zh: "烹饪", gathering: false },
+  { key: "brewing", skillHrid: "/skills/brewing", zh: "冲泡", gathering: false },
+  { key: "alchemy", skillHrid: "/skills/alchemy", zh: "炼金", gathering: false },
+  { key: "enhancing", skillHrid: "/skills/enhancing", zh: "强化", gathering: false, enhancing: true }
+]);
 
-  function normalizeVariants(overrides) {
-    if (!overrides || typeof overrides !== "object") return { ...DEFAULT_VARIANTS };
-    const out = { ...DEFAULT_VARIANTS };
-    for (const key of Object.keys(DEFAULT_VARIANTS)) {
-      if (overrides[key] !== undefined) out[key] = overrides[key];
+const COMBAT_ROOMS = Object.freeze([
+  { key: "shadow_archer", monsterHrid: "/monsters/shadow_archer", zh: "暗影弓手", weakness: "刺/斩近战" },
+  { key: "pyre_hunter", monsterHrid: "/monsters/pyre_hunter", zh: "炎焰猎手", weakness: "斩/砸近战" },
+  { key: "frost_sniper", monsterHrid: "/monsters/frost_sniper", zh: "冰霜狙击", weakness: "砸/刺近战" },
+  { key: "siren", monsterHrid: "/monsters/siren", zh: "海妖", weakness: "远程" },
+  { key: "salamander", monsterHrid: "/monsters/salamander", zh: "火蝾螈", weakness: "远程" },
+  { key: "dryad", monsterHrid: "/monsters/dryad", zh: "树妖", weakness: "远程" },
+  { key: "giant_scorpion", monsterHrid: "/monsters/giant_scorpion", zh: "巨蝎", weakness: "水/自然法" },
+  { key: "giant_mantis", monsterHrid: "/monsters/giant_mantis", zh: "巨螳螂", weakness: "自然/火法" },
+  { key: "cyclops", monsterHrid: "/monsters/cyclops", zh: "独眼巨人", weakness: "火/水法" },
+  { key: "mimic", monsterHrid: "/monsters/mimic", zh: "宝箱怪", weakness: "反伤/反击" }
+]);
+
+const SKILL_BY_HRID = Object.freeze(Object.fromEntries(SKILL_ROOMS.map((item) => [item.skillHrid, item])));
+const COMBAT_BY_HRID = Object.freeze(Object.fromEntries(COMBAT_ROOMS.map((item) => [item.monsterHrid, item])));
+const ROOM_META_BY_KEY = Object.freeze(
+  Object.fromEntries([
+    ...SKILL_ROOMS.map((item) => [item.key, { ...item, isCombat: false }]),
+    ...COMBAT_ROOMS.map((item) => [item.key, { ...item, isCombat: true }])
+  ])
+);
+
+const TORCH_PRESERVE_RATES = Object.freeze({
+  "/items/basic_torch": 0,
+  "/items/advanced_torch": 0.1,
+  "/items/expert_torch": 0.2
+});
+
+const SHROUD_CAPS = Object.freeze({
+  "/items/basic_shroud": 50,
+  "/items/advanced_shroud": 100,
+  "/items/expert_shroud": 999
+});
+
+const ROOM_DURATION_SECONDS = 120;
+const BASE_SKILLING_ACTION_SECONDS = 10;
+const BASE_ENHANCING_ACTION_SECONDS = 8;
+const ENHANCING_TARGET_LEVEL = 5;
+const TRAVEL_SECONDS = 1;
+const INITIAL_TRAVEL_SECONDS = 3;
+
+const DEFAULT_VARIANTS = Object.freeze({
+  shroudRevealsNeighbors: true,
+  shroudFailConsumes: true,
+  shroudFailReveals: false,
+  shroudConsumesTorch: false,
+  treasureConsumesTorch: true,
+  exitConsumesTorch: true,
+  revealNeighborsOn: "clear", // "clear" | "enter"
+  levelDistribution: "uniform", // "uniform" | "triangular"
+  skillingCombatRatio: 0.5,
+  roomTypeWeights: null,
+  treasurePlacement: "uniform", // "uniform" | "far_from_start" | "near_exit"
+  guaranteePathWithoutShroud: false,
+  treasureBoxesCoupled: true,
+  refundUnusedSupplies: false,
+  manualRetryCap: Infinity,
+  fullAutoTieBreak: "distance_then_id" // "distance_then_id" | "id" | "lowest_level"
+});
+
+function normalizeVariants(overrides) {
+  if (!overrides || typeof overrides !== "object") return { ...DEFAULT_VARIANTS };
+  const out = { ...DEFAULT_VARIANTS };
+  for (const key of Object.keys(DEFAULT_VARIANTS)) {
+    if (overrides[key] !== undefined) out[key] = overrides[key];
+  }
+  if (!["clear", "enter"].includes(out.revealNeighborsOn)) out.revealNeighborsOn = "clear";
+  if (!["uniform", "triangular"].includes(out.levelDistribution)) out.levelDistribution = "uniform";
+  if (!["uniform", "far_from_start", "near_exit"].includes(out.treasurePlacement)) out.treasurePlacement = "uniform";
+  if (!["distance_then_id", "id", "lowest_level"].includes(out.fullAutoTieBreak)) {
+    out.fullAutoTieBreak = "distance_then_id";
+  }
+  const ratio = Number(out.skillingCombatRatio);
+  out.skillingCombatRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0.5;
+  if (out.manualRetryCap !== Infinity) {
+    const cap = Math.floor(Number(out.manualRetryCap));
+    out.manualRetryCap = Number.isFinite(cap) && cap >= 1 ? cap : Infinity;
+  }
+  return out;
+}
+
+function getGridSize(floor) {
+  if (!floor || floor <= 0) return 4;
+  if (floor >= 5) return 8;
+  return 3 + Math.floor(floor);
+}
+
+function floorLevelRange(floor) {
+  const f = Math.max(1, Math.floor(Number(floor) || 1));
+  return { min: f * 20, max: f * 20 + 20 };
+}
+
+function treasureCountForFloor(floor) {
+  const f = Math.max(1, Math.floor(Number(floor) || 1));
+  return Math.min(f, 6);
+}
+
+function getTorchPreserveRate(torchItemHrid) {
+  return Object.hasOwn(TORCH_PRESERVE_RATES, torchItemHrid) ? TORCH_PRESERVE_RATES[torchItemHrid] : 0;
+}
+
+function shroudSuccessRate(item, level) {
+  if (!Object.hasOwn(SHROUD_CAPS, item) || !Number.isFinite(level) || level < 0) return null;
+  return Math.max(0, 1 - Math.max(0, level - SHROUD_CAPS[item]) * 0.02);
+}
+
+function applyShrouds(map, state) {
+  const labyrinth = state?.characterLabyrinth;
+  const rows = labyrinth?.roomData;
+  const matched = matchRoomDataGrid(rows, map.size);
+  const item = matched ? labyrinth.shroudItemHrid : null;
+  const rawCount = matched ? labyrinth.shroudCount : null;
+  map.forcePlanningEnabled = true;
+  map.shroudInfoKnown = Object.hasOwn(SHROUD_CAPS, item);
+  map.shroudCount = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
+  for (const cell of map.cells) {
+    const match = String(cell.label || "").match(/^(?:Lv\.?\s*)?(\d+)$/i);
+    cell.forceChance =
+      cell.revealed && cell.type === "challenge" && match ? shroudSuccessRate(item, Number(match[1])) : null;
+  }
+  return map;
+}
+
+function getShroudSuccessRate(shroudItemHrid, roomLevel, options = {}) {
+  if (options.strict) return shroudSuccessRate(shroudItemHrid, roomLevel);
+  if (!shroudItemHrid || !roomLevel) return 1;
+  const rate = shroudSuccessRate(shroudItemHrid, roomLevel);
+  return rate === null ? 1 : rate;
+}
+
+function resolveSize(labyrinth, size) {
+  if (Number.isInteger(size) && size > 0) return size;
+  if (Array.isArray(labyrinth?.roomData) && labyrinth.roomData.length > 0) return labyrinth.roomData.length;
+  return getGridSize(labyrinth?.currentFloor || 1);
+}
+
+function getRoomAt(roomData, x, y) {
+  return roomData && roomData[y] && roomData[y][x] ? roomData[y][x] : null;
+}
+
+function isRoomVisible(labyrinth, x, y) {
+  if (!labyrinth) return false;
+  const room = getRoomAt(labyrinth.roomData, x, y);
+  if (!room || typeof room !== "object") return false;
+  if (room.revealed === false) return false;
+  return Object.keys(room).length > 0;
+}
+
+function isRoomCleared(labyrinth, x, y) {
+  if (!labyrinth) return false;
+  const room = getRoomAt(labyrinth.roomData, x, y);
+  return room?.isCleared === true;
+}
+
+function getRoomTypeKey(room) {
+  if (!room) return null;
+  if (room.roomType === ROOM_TYPE.SKILLING && room.skillHrid) {
+    const parts = String(room.skillHrid).split("/");
+    return parts[parts.length - 1] || null;
+  }
+  if (room.roomType === ROOM_TYPE.COMBAT && room.monsterHrid) {
+    const parts = String(room.monsterHrid).split("/");
+    return parts[parts.length - 1] || null;
+  }
+  return null;
+}
+
+function wouldRoomBeSkipped(room, ctx = {}) {
+  if (!room) return false;
+  if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
+  const key = getRoomTypeKey(room);
+  if (!key) return false;
+
+  let threshold;
+  if (typeof ctx.getSkipThreshold === "function") threshold = ctx.getSkipThreshold(key, room);
+  else if (ctx.skipThresholds && Object.hasOwn(ctx.skipThresholds, key)) threshold = ctx.skipThresholds[key];
+  else if (ctx.profile?.rooms?.[key] && Object.hasOwn(ctx.profile.rooms[key], "skipThreshold")) {
+    threshold = ctx.profile.rooms[key].skipThreshold;
+  }
+
+  let effectiveLevel = 0;
+  if (typeof ctx.getEffectiveLevel === "function") effectiveLevel = Number(ctx.getEffectiveLevel(room, key)) || 0;
+  else if (ctx.effectiveLevels && Object.hasOwn(ctx.effectiveLevels, key)) {
+    effectiveLevel = Number(ctx.effectiveLevels[key]) || 0;
+  } else if (ctx.profile?.rooms?.[key]) {
+    effectiveLevel = Number(ctx.profile.rooms[key].effectiveLevel) || 0;
+  }
+
+  return (room.recommendedLevel || 0) - effectiveLevel >= threshold;
+}
+
+function getClearedRoomSet(labyrinth, size) {
+  const n = resolveSize(labyrinth, size);
+  const cleared = new Set();
+  const roomData = labyrinth?.roomData;
+  if (!roomData) return cleared;
+  for (let y = 0; y < n; y += 1) {
+    for (let x = 0; x < n; x += 1) {
+      const room = getRoomAt(roomData, x, y);
+      if (room?.isCleared) cleared.add(y * n + x);
     }
-    if (!["clear", "enter"].includes(out.revealNeighborsOn)) out.revealNeighborsOn = "clear";
-    if (!["uniform", "triangular"].includes(out.levelDistribution)) out.levelDistribution = "uniform";
-    if (!["uniform", "far_from_start", "near_exit"].includes(out.treasurePlacement)) out.treasurePlacement = "uniform";
-    if (!["distance_then_id", "id", "lowest_level"].includes(out.fullAutoTieBreak)) {
-      out.fullAutoTieBreak = "distance_then_id";
-    }
-    const ratio = Number(out.skillingCombatRatio);
-    out.skillingCombatRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0.5;
-    if (out.manualRetryCap !== Infinity) {
-      const cap = Math.floor(Number(out.manualRetryCap));
-      out.manualRetryCap = Number.isFinite(cap) && cap >= 1 ? cap : Infinity;
-    }
-    return out;
   }
+  return cleared;
+}
 
-  function getGridSize(floor) {
-    if (!floor || floor <= 0) return 4;
-    if (floor >= 5) return 8;
-    return 3 + Math.floor(floor);
-  }
-
-  function floorLevelRange(floor) {
-    const f = Math.max(1, Math.floor(Number(floor) || 1));
-    return { min: f * 20, max: f * 20 + 20 };
-  }
-
-  function treasureCountForFloor(floor) {
-    const f = Math.max(1, Math.floor(Number(floor) || 1));
-    return Math.min(f, 6);
-  }
-
-  function getTorchPreserveRate(torchItemHrid) {
-    return Object.hasOwn(TORCH_PRESERVE_RATES, torchItemHrid) ? TORCH_PRESERVE_RATES[torchItemHrid] : 0;
-  }
-
-  // 唯一权威斗篷成功率公式（吸收原 runtime/shrouds.js）
-  function shroudSuccessRate(item, level) {
-    if (!Object.hasOwn(SHROUD_CAPS, item) || !Number.isFinite(level) || level < 0) return null;
-    return Math.max(0, 1 - Math.max(0, level - SHROUD_CAPS[item]) * 0.02);
-  }
-
-  // 仅基于已可见房间等级标注为地图补充斗篷破局概率与余量，绝不读取隐藏房间
-  function applyShrouds(map, state) {
-    const labyrinth = state?.characterLabyrinth;
-    const rows = labyrinth?.roomData;
-    const matched = matchRoomDataGrid(rows, map.size);
-    const item = matched ? labyrinth.shroudItemHrid : null;
-    const rawCount = matched ? labyrinth.shroudCount : null;
-    map.forcePlanningEnabled = true;
-    map.shroudInfoKnown = Object.hasOwn(SHROUD_CAPS, item);
-    map.shroudCount = Number.isInteger(rawCount) && rawCount >= 0 ? rawCount : null;
-    for (const cell of map.cells) {
-      const match = String(cell.label || "").match(/^(?:Lv\.?\s*)?(\d+)$/i);
-      cell.forceChance =
-        cell.revealed && cell.type === "challenge" && match ? shroudSuccessRate(item, Number(match[1])) : null;
-    }
-    return map;
-  }
-
-  function getShroudSuccessRate(shroudItemHrid, roomLevel, options = {}) {
-    if (options.strict) return shroudSuccessRate(shroudItemHrid, roomLevel);
-    if (!shroudItemHrid || !roomLevel) return 1;
-    const rate = shroudSuccessRate(shroudItemHrid, roomLevel);
-    return rate === null ? 1 : rate;
-  }
-
-  function resolveSize(labyrinth, size) {
-    if (Number.isInteger(size) && size > 0) return size;
-    if (Array.isArray(labyrinth?.roomData) && labyrinth.roomData.length > 0) return labyrinth.roomData.length;
-    return getGridSize(labyrinth?.currentFloor || 1);
-  }
-
-  function getRoomAt(roomData, x, y) {
-    return roomData && roomData[y] && roomData[y][x] ? roomData[y][x] : null;
-  }
-
-  function isRoomVisible(labyrinth, x, y) {
-    if (!labyrinth) return false;
-    const room = getRoomAt(labyrinth.roomData, x, y);
-    if (!room || typeof room !== "object") return false;
-    if (room.revealed === false) return false;
-    return Object.keys(room).length > 0;
-  }
-
-  function isRoomCleared(labyrinth, x, y) {
-    if (!labyrinth) return false;
-    const room = getRoomAt(labyrinth.roomData, x, y);
-    return room?.isCleared === true;
-  }
-
-  function getRoomTypeKey(room) {
-    if (!room) return null;
-    if (room.roomType === ROOM_TYPE.SKILLING && room.skillHrid) {
-      const parts = String(room.skillHrid).split("/");
-      return parts[parts.length - 1] || null;
-    }
-    if (room.roomType === ROOM_TYPE.COMBAT && room.monsterHrid) {
-      const parts = String(room.monsterHrid).split("/");
-      return parts[parts.length - 1] || null;
-    }
-    return null;
-  }
-
-  function wouldRoomBeSkipped(room, ctx = {}) {
-    if (!room) return false;
-    if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
-    const key = getRoomTypeKey(room);
-    if (!key) return false;
-
-    let threshold;
-    if (typeof ctx.getSkipThreshold === "function") threshold = ctx.getSkipThreshold(key, room);
-    else if (ctx.skipThresholds && Object.hasOwn(ctx.skipThresholds, key)) threshold = ctx.skipThresholds[key];
-    else if (ctx.profile?.rooms?.[key] && Object.hasOwn(ctx.profile.rooms[key], "skipThreshold")) {
-      threshold = ctx.profile.rooms[key].skipThreshold;
-    }
-
-    let effectiveLevel = 0;
-    if (typeof ctx.getEffectiveLevel === "function") effectiveLevel = Number(ctx.getEffectiveLevel(room, key)) || 0;
-    else if (ctx.effectiveLevels && Object.hasOwn(ctx.effectiveLevels, key)) {
-      effectiveLevel = Number(ctx.effectiveLevels[key]) || 0;
-    } else if (ctx.profile?.rooms?.[key]) {
-      effectiveLevel = Number(ctx.profile.rooms[key].effectiveLevel) || 0;
-    }
-
-    return (room.recommendedLevel || 0) - effectiveLevel >= threshold;
-  }
-
-  function getClearedRoomSet(labyrinth, size) {
-    const n = resolveSize(labyrinth, size);
-    const cleared = new Set();
-    const roomData = labyrinth?.roomData;
-    if (!roomData) return cleared;
-    for (let y = 0; y < n; y += 1) {
-      for (let x = 0; x < n; x += 1) {
-        const room = getRoomAt(roomData, x, y);
-        if (room?.isCleared) cleared.add(y * n + x);
+function getConnectedClearedRoomSet(labyrinth, size) {
+  const n = resolveSize(labyrinth, size);
+  const cleared = getClearedRoomSet(labyrinth, n);
+  const connected = new Set();
+  if (!cleared.has(0)) return connected;
+  connected.add(0);
+  const queue = [0];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const next of gridNeighbors(queue[i], n)) {
+      if (!connected.has(next) && cleared.has(next)) {
+        connected.add(next);
+        queue.push(next);
       }
     }
-    return cleared;
+  }
+  return connected;
+}
+
+function isAdjacentToSet(x, y, idSet, size) {
+  if (x < 0 || x >= size || y < 0 || y >= size) return false;
+  return gridNeighbors(y * size + x, size).some((n) => idSet.has(n));
+}
+
+function isValidShroudTarget(x, y, labyrinth, options = {}) {
+  if (!labyrinth || !labyrinth.roomData) return false;
+  if (isRoomCleared(labyrinth, x, y)) return false;
+  if (!isRoomVisible(labyrinth, x, y)) return false;
+  const room = getRoomAt(labyrinth.roomData, x, y);
+  if (!room) return false;
+  if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
+  const rate = getShroudSuccessRate(labyrinth.shroudItemHrid, room.recommendedLevel, options);
+  return Number.isFinite(rate) && rate > 0;
+}
+
+function getBeaconPattern(beaconItemHrid, options = {}) {
+  if (Object.hasOwn(BEACON_PATTERNS, beaconItemHrid)) return BEACON_PATTERNS[beaconItemHrid];
+  return options.strict ? null : BEACON_PATTERNS["/items/basic_beacon"];
+}
+
+function getBeaconRevealRooms(labyrinth, cx, cy, options = {}) {
+  if (!labyrinth || !labyrinth.beaconItemHrid) return [];
+  const n = resolveSize(labyrinth, options.size);
+  const pattern = getBeaconPattern(labyrinth.beaconItemHrid, options);
+  if (!pattern) return [];
+  const out = [];
+  for (let i = 0; i < pattern.length; i += 1) {
+    const nx = cx + pattern[i][0];
+    const ny = cy + pattern[i][1];
+    if (nx >= 0 && nx < n && ny >= 0 && ny < n) {
+      if ((nx === n - 1 && ny === n - 1) || isRoomVisible(labyrinth, nx, ny)) continue;
+      out.push({ x: nx, y: ny });
+    }
+  }
+  return out;
+}
+
+const STREAM_IDS = Object.freeze({
+  mapgen: 1,
+  room: 2,
+  reward: 3,
+  shroud: 4,
+  torch: 5
+});
+
+function streamCode(stream) {
+  if (typeof stream === "number") return stream >>> 0;
+  if (Object.hasOwn(STREAM_IDS, stream)) return STREAM_IDS[stream];
+  let h = 2166136261;
+  const str = String(stream || "");
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mix32(h, v) {
+  let k = v >>> 0;
+  k = Math.imul(k, 0xcc9e2d51);
+  k = (k << 15) | (k >>> 17);
+  k = Math.imul(k, 0x1b873593);
+  h ^= k;
+  h = (h << 13) | (h >>> 19);
+  return (Math.imul(h, 5) + 0xe6546b64) >>> 0;
+}
+
+function hashStreamUint32(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
+  let h = (Number(seed) >>> 0) ^ 0x9e3779b9;
+  h = mix32(h, streamCode(stream));
+  h = mix32(h, Number(floor) | 0);
+  h = mix32(h, Number(x) | 0);
+  h = mix32(h, Number(y) | 0);
+  h = mix32(h, Number(attempt) | 0);
+  h = mix32(h, Number(draw) | 0);
+  h ^= 28;
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+function hashStream(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
+  return hashStreamUint32(seed, stream, floor, x, y, attempt, draw) / 4294967296;
+}
+
+function createCounterRng(seed, stream, floor = 0, x = 0, y = 0, attempt = 0) {
+  let draw = 0;
+  return {
+    next() {
+      return hashStream(seed, stream, floor, x, y, attempt, draw++);
+    },
+    int(min, max) {
+      return min + Math.floor(this.next() * (max - min + 1));
+    },
+    pick(list) {
+      return list[Math.floor(this.next() * list.length)];
+    },
+    weightedPick(list, weights) {
+      let total = 0;
+      for (let i = 0; i < list.length; i += 1) total += Math.max(0, Number(weights[i]) || 0);
+      if (total <= 0) return this.pick(list);
+      let r = this.next() * total;
+      for (let i = 0; i < list.length; i += 1) {
+        r -= Math.max(0, Number(weights[i]) || 0);
+        if (r < 0) return list[i];
+      }
+      return list[list.length - 1];
+    },
+    shuffle(list) {
+      const arr = [...list];
+      for (let i = arr.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(this.next() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    }
+  };
+}
+
+const PRICING_MODE = Object.freeze({
+  TOKEN_EQUIVALENT: "token_equivalent"
+});
+
+const DEFAULT_TORCH_BUCKETS = Object.freeze([0, 1, 6, 11, 21, 41]);
+
+function pathEntryToId(entry, size) {
+  if (Number.isInteger(entry)) return entry >= 0 && entry < size * size ? entry : -1;
+  if (entry && Number.isInteger(entry.x) && Number.isInteger(entry.y)) {
+    if (entry.x < 0 || entry.x >= size || entry.y < 0 || entry.y >= size) return -1;
+    return entry.y * size + entry.x;
+  }
+  return -1;
+}
+
+function isRoomPathable(x, y, labyrinth, path, size, options = {}) {
+  const roomData = labyrinth?.roomData;
+  if (!roomData) return false;
+  const n = resolveSize(labyrinth, size);
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= n || y < 0 || y >= n) return false;
+
+  const room = getRoomAt(roomData, x, y);
+  if (room) {
+    if (room.roomType === ROOM_TYPE.START) return false;
+    if (room.isCleared) return false;
+    if (isRoomVisible(labyrinth, x, y) && !options.manualPathIgnoreSkip && wouldRoomBeSkipped(room, options)) {
+      return false;
+    }
   }
 
-  function getConnectedClearedRoomSet(labyrinth, size) {
-    const n = resolveSize(labyrinth, size);
-    const cleared = getClearedRoomSet(labyrinth, n);
-    const connected = new Set();
-    if (!cleared.has(0)) return connected;
-    connected.add(0);
-    const queue = [0];
-    for (let i = 0; i < queue.length; i += 1) {
-      for (const next of gridNeighbors(queue[i], n)) {
-        if (!connected.has(next) && cleared.has(next)) {
-          connected.add(next);
-          queue.push(next);
+  const cleared = getClearedRoomSet(labyrinth, n);
+  const connected = getConnectedClearedRoomSet(labyrinth, n);
+  if (isAdjacentToSet(x, y, connected, n)) return true;
+
+  const expanded = new Set(connected);
+  for (const entry of path || []) {
+    const hid = pathEntryToId(entry, n);
+    if (hid < 0) continue;
+    expanded.add(hid);
+    const bfs = [hid];
+    for (let i = 0; i < bfs.length; i += 1) {
+      for (const next of gridNeighbors(bfs[i], n)) {
+        if (cleared.has(next) && !expanded.has(next)) {
+          expanded.add(next);
+          bfs.push(next);
         }
       }
     }
-    return connected;
+    if (isAdjacentToSet(x, y, expanded, n)) return true;
   }
+  return false;
+}
 
-  function isAdjacentToSet(x, y, idSet, size) {
-    if (x < 0 || x >= size || y < 0 || y >= size) return false;
-    return gridNeighbors(y * size + x, size).some((n) => idSet.has(n));
+function isValidBeaconTarget(x, y, labyrinth, size) {
+  const n = resolveSize(labyrinth, size);
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < n && y >= 0 && y < n;
+}
+
+function canPathProceedWithoutTorches(labyrinth, path) {
+  if (!labyrinth?.roomData || !Array.isArray(path) || path.length === 0) return false;
+  const first = path[0];
+  const n = resolveSize(labyrinth);
+  const room =
+    typeof first === "number"
+      ? getRoomAt(labyrinth.roomData, first % n, (first / n) | 0)
+      : getRoomAt(labyrinth.roomData, first?.x, first?.y);
+  return Boolean(room && room.entryCount > 0);
+}
+
+function canMakeAdditionalProgress(labyrinth, options = {}) {
+  if (!labyrinth) return false;
+  if ((labyrinth.torchCount || 0) <= 0) return false;
+  const n = resolveSize(labyrinth, options.size);
+  const roomData = labyrinth.roomData;
+  if (!roomData) return false;
+  if (isRoomCleared(labyrinth, n - 1, n - 1)) return true;
+  if ((labyrinth.shroudCount || 0) > 0) return true;
+  const connected = getConnectedClearedRoomSet(labyrinth, n);
+  const maxAttempts = Number.isFinite(Number(options.maxAttemptsPerRoom))
+    ? Number(options.maxAttemptsPerRoom)
+    : Number.isFinite(Number(options.profile?.maxAttemptsPerRoom))
+      ? Number(options.profile.maxAttemptsPerRoom)
+      : 1;
+  for (let y = 0; y < n; y += 1) {
+    for (let x = 0; x < n; x += 1) {
+      const room = getRoomAt(roomData, x, y);
+      if (!room || room.isCleared) continue;
+      const visible = isRoomVisible(labyrinth, x, y);
+      if (visible && room.roomType === ROOM_TYPE.START) continue;
+      if (!isAdjacentToSet(x, y, connected, n)) continue;
+      if (!visible) return true;
+      if (room.roomType === ROOM_TYPE.TREASURE || room.roomType === ROOM_TYPE.DESCEND) return true;
+      if (!wouldRoomBeSkipped(room, options) && !((room.failCount || 0) >= maxAttempts)) return true;
+    }
   }
+  return false;
+}
 
-  function isValidShroudTarget(x, y, labyrinth, options = {}) {
-    if (!labyrinth || !labyrinth.roomData) return false;
-    if (isRoomCleared(labyrinth, x, y)) return false;
-    if (!isRoomVisible(labyrinth, x, y)) return false;
-    const room = getRoomAt(labyrinth.roomData, x, y);
-    if (!room) return false;
-    if (room.roomType !== ROOM_TYPE.SKILLING && room.roomType !== ROOM_TYPE.COMBAT) return false;
-    const rate = getShroudSuccessRate(labyrinth.shroudItemHrid, room.recommendedLevel, options);
-    return Number.isFinite(rate) && rate > 0;
+function pavNonDecreasing(arr) {
+  const n = arr.length;
+  const blocks = [];
+  for (let i = 0; i < n; i += 1) {
+    let sum = Number(arr[i]) || 0;
+    let count = 1;
+    while (blocks.length > 0 && blocks[blocks.length - 1].mean > sum / count) {
+      const prev = blocks.pop();
+      sum += prev.sum;
+      count += prev.count;
+    }
+    blocks.push({ sum, count, mean: sum / count });
   }
-
-  function getBeaconPattern(beaconItemHrid, options = {}) {
-    if (Object.hasOwn(BEACON_PATTERNS, beaconItemHrid)) return BEACON_PATTERNS[beaconItemHrid];
-    return options.strict ? null : BEACON_PATTERNS["/items/basic_beacon"];
+  const out = new Float64Array(n);
+  let idx = 0;
+  for (const b of blocks) {
+    for (let k = 0; k < b.count; k += 1) out[idx++] = Math.max(0, b.mean);
   }
+  return out;
+}
 
-  function getBeaconRevealRooms(labyrinth, cx, cy, options = {}) {
-    if (!labyrinth || !labyrinth.beaconItemHrid) return [];
-    const n = resolveSize(labyrinth, options.size);
-    const pattern = getBeaconPattern(labyrinth.beaconItemHrid, options);
-    if (!pattern) return [];
-    const out = [];
-    for (let i = 0; i < pattern.length; i += 1) {
-      const nx = cx + pattern[i][0];
-      const ny = cy + pattern[i][1];
-      if (nx >= 0 && nx < n && ny >= 0 && ny < n) {
-        if ((nx === n - 1 && ny === n - 1) || isRoomVisible(labyrinth, nx, ny)) continue;
-        out.push({ x: nx, y: ny });
+function enforceMonotone3D(values, nS, nB, nT, iterations = 4) {
+  const arr = Float64Array.from(values);
+  const idx = (s, b, t) => (s * nB + b) * nT + t;
+
+  for (let iter = 0; iter < iterations; iter += 1) {
+    for (let b = 0; b < nB; b += 1) {
+      for (let t = 0; t < nT; t += 1) {
+        const line = new Float64Array(nS);
+        for (let s = 0; s < nS; s += 1) line[s] = arr[idx(s, b, t)];
+        const iso = pavNonDecreasing(line);
+        for (let s = 0; s < nS; s += 1) arr[idx(s, b, t)] = iso[s];
       }
     }
-    return out;
-  }
-
-  // 确定性计数器随机流：hash(seed, stream, floor, x, y, attempt, draw)
-  const STREAM_IDS = Object.freeze({
-    mapgen: 1,
-    room: 2,
-    reward: 3,
-    shroud: 4,
-    torch: 5
-  });
-
-  function streamCode(stream) {
-    if (typeof stream === "number") return stream >>> 0;
-    if (Object.hasOwn(STREAM_IDS, stream)) return STREAM_IDS[stream];
-    let h = 2166136261;
-    const str = String(stream || "");
-    for (let i = 0; i < str.length; i += 1) {
-      h ^= str.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return h >>> 0;
-  }
-
-  function mix32(h, v) {
-    let k = v >>> 0;
-    k = Math.imul(k, 0xcc9e2d51);
-    k = (k << 15) | (k >>> 17);
-    k = Math.imul(k, 0x1b873593);
-    h ^= k;
-    h = (h << 13) | (h >>> 19);
-    return (Math.imul(h, 5) + 0xe6546b64) >>> 0;
-  }
-
-  function hashStreamUint32(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
-    let h = (Number(seed) >>> 0) ^ 0x9e3779b9;
-    h = mix32(h, streamCode(stream));
-    h = mix32(h, Number(floor) | 0);
-    h = mix32(h, Number(x) | 0);
-    h = mix32(h, Number(y) | 0);
-    h = mix32(h, Number(attempt) | 0);
-    h = mix32(h, Number(draw) | 0);
-    h ^= 28;
-    h ^= h >>> 16;
-    h = Math.imul(h, 0x85ebca6b);
-    h ^= h >>> 13;
-    h = Math.imul(h, 0xc2b2ae35);
-    h ^= h >>> 16;
-    return h >>> 0;
-  }
-
-  function hashStream(seed, stream, floor = 0, x = 0, y = 0, attempt = 0, draw = 0) {
-    return hashStreamUint32(seed, stream, floor, x, y, attempt, draw) / 4294967296;
-  }
-
-  function createCounterRng(seed, stream, floor = 0, x = 0, y = 0, attempt = 0) {
-    let draw = 0;
-    return {
-      next() {
-        return hashStream(seed, stream, floor, x, y, attempt, draw++);
-      },
-      int(min, max) {
-        return min + Math.floor(this.next() * (max - min + 1));
-      },
-      pick(list) {
-        return list[Math.floor(this.next() * list.length)];
-      },
-      weightedPick(list, weights) {
-        let total = 0;
-        for (let i = 0; i < list.length; i += 1) total += Math.max(0, Number(weights[i]) || 0);
-        if (total <= 0) return this.pick(list);
-        let r = this.next() * total;
-        for (let i = 0; i < list.length; i += 1) {
-          r -= Math.max(0, Number(weights[i]) || 0);
-          if (r < 0) return list[i];
-        }
-        return list[list.length - 1];
-      },
-      shuffle(list) {
-        const arr = [...list];
-        for (let i = arr.length - 1; i > 0; i -= 1) {
-          const j = Math.floor(this.next() * (i + 1));
-          [arr[i], arr[j]] = [arr[j], arr[i]];
-        }
-        return arr;
-      }
-    };
-  }
-
-  // 纯 ESM 统一 RoutePlan 适配器、代币当量价值折算、四级执行顺序推导与防抖动替换策略
-
-
-  const PRICING_MODE = Object.freeze({
-    TOKEN_EQUIVALENT: "token_equivalent"
-  });
-
-  // 离线沙盒与跨层价值表 CLI 专属辅助模块（纯 ESM）：承接从运行时剥离的沙盒判定与 3D 单调价值表构建/导出
-
-
-  const DEFAULT_TORCH_BUCKETS = Object.freeze([0, 1, 6, 11, 21, 41]);
-
-  function pathEntryToId(entry, size) {
-    if (Number.isInteger(entry)) return entry >= 0 && entry < size * size ? entry : -1;
-    if (entry && Number.isInteger(entry.x) && Number.isInteger(entry.y)) {
-      if (entry.x < 0 || entry.x >= size || entry.y < 0 || entry.y >= size) return -1;
-      return entry.y * size + entry.x;
-    }
-    return -1;
-  }
-
-  // 沙盒规则：客户端 isRoomPathable（含已清孤岛 BFS 吸收）
-  function isRoomPathable(x, y, labyrinth, path, size, options = {}) {
-    const roomData = labyrinth?.roomData;
-    if (!roomData) return false;
-    const n = resolveSize(labyrinth, size);
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= n || y < 0 || y >= n) return false;
-
-    const room = getRoomAt(roomData, x, y);
-    if (room) {
-      if (room.roomType === ROOM_TYPE.START) return false;
-      if (room.isCleared) return false;
-      // 仅在可见格上应用跳过规则，避免沙盒泄漏隐藏真值
-      if (isRoomVisible(labyrinth, x, y) && !options.manualPathIgnoreSkip && wouldRoomBeSkipped(room, options)) {
-        return false;
+    for (let s = 0; s < nS; s += 1) {
+      for (let t = 0; t < nT; t += 1) {
+        const line = new Float64Array(nB);
+        for (let b = 0; b < nB; b += 1) line[b] = arr[idx(s, b, t)];
+        const iso = pavNonDecreasing(line);
+        for (let b = 0; b < nB; b += 1) arr[idx(s, b, t)] = iso[b];
       }
     }
-
-    const cleared = getClearedRoomSet(labyrinth, n);
-    const connected = getConnectedClearedRoomSet(labyrinth, n);
-    if (isAdjacentToSet(x, y, connected, n)) return true;
-
-    const expanded = new Set(connected);
-    for (const entry of path || []) {
-      const hid = pathEntryToId(entry, n);
-      if (hid < 0) continue;
-      expanded.add(hid);
-      const bfs = [hid];
-      for (let i = 0; i < bfs.length; i += 1) {
-        for (const next of gridNeighbors(bfs[i], n)) {
-          if (cleared.has(next) && !expanded.has(next)) {
-            expanded.add(next);
-            bfs.push(next);
-          }
-        }
-      }
-      if (isAdjacentToSet(x, y, expanded, n)) return true;
-    }
-    return false;
-  }
-
-  // 沙盒规则：客户端 isValidBeaconTarget
-  function isValidBeaconTarget(x, y, labyrinth, size) {
-    const n = resolveSize(labyrinth, size);
-    return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && x < n && y >= 0 && y < n;
-  }
-
-  // 沙盒规则：客户端 canPathProceedWithoutTorches
-  function canPathProceedWithoutTorches(labyrinth, path) {
-    if (!labyrinth?.roomData || !Array.isArray(path) || path.length === 0) return false;
-    const first = path[0];
-    const n = resolveSize(labyrinth);
-    const room =
-      typeof first === "number"
-        ? getRoomAt(labyrinth.roomData, first % n, (first / n) | 0)
-        : getRoomAt(labyrinth.roomData, first?.x, first?.y);
-    return Boolean(room && room.entryCount > 0);
-  }
-
-  // 沙盒规则：客户端 canMakeAdditionalProgress
-  function canMakeAdditionalProgress(labyrinth, options = {}) {
-    if (!labyrinth) return false;
-    if ((labyrinth.torchCount || 0) <= 0) return false;
-    const n = resolveSize(labyrinth, options.size);
-    const roomData = labyrinth.roomData;
-    if (!roomData) return false;
-    if (isRoomCleared(labyrinth, n - 1, n - 1)) return true;
-    if ((labyrinth.shroudCount || 0) > 0) return true;
-    const connected = getConnectedClearedRoomSet(labyrinth, n);
-    const maxAttempts = Number.isFinite(Number(options.maxAttemptsPerRoom))
-      ? Number(options.maxAttemptsPerRoom)
-      : Number.isFinite(Number(options.profile?.maxAttemptsPerRoom))
-        ? Number(options.profile.maxAttemptsPerRoom)
-        : 1;
-    for (let y = 0; y < n; y += 1) {
-      for (let x = 0; x < n; x += 1) {
-        const room = getRoomAt(roomData, x, y);
-        if (!room || room.isCleared) continue;
-        const visible = isRoomVisible(labyrinth, x, y);
-        if (visible && room.roomType === ROOM_TYPE.START) continue;
-        if (!isAdjacentToSet(x, y, connected, n)) continue;
-        if (!visible) return true;
-        if (room.roomType === ROOM_TYPE.TREASURE || room.roomType === ROOM_TYPE.DESCEND) return true;
-        if (!wouldRoomBeSkipped(room, options) && !((room.failCount || 0) >= maxAttempts)) return true;
-      }
-    }
-    return false;
-  }
-
-  // 一维 Pool-Adjacent-Violators (PAV) 单调非减回归
-  function pavNonDecreasing(arr) {
-    const n = arr.length;
-    const blocks = [];
-    for (let i = 0; i < n; i += 1) {
-      let sum = Number(arr[i]) || 0;
-      let count = 1;
-      while (blocks.length > 0 && blocks[blocks.length - 1].mean > sum / count) {
-        const prev = blocks.pop();
-        sum += prev.sum;
-        count += prev.count;
-      }
-      blocks.push({ sum, count, mean: sum / count });
-    }
-    const out = new Float64Array(n);
-    let idx = 0;
-    for (const b of blocks) {
-      for (let k = 0; k < b.count; k += 1) out[idx++] = Math.max(0, b.mean);
-    }
-    return out;
-  }
-
-  // 三维库存轴 (s, b, t) 交替 PAV 投影 + 累计最大值确保严格单调非减
-  function enforceMonotone3D(values, nS, nB, nT, iterations = 4) {
-    const arr = Float64Array.from(values);
-    const idx = (s, b, t) => (s * nB + b) * nT + t;
-
-    for (let iter = 0; iter < iterations; iter += 1) {
-      for (let b = 0; b < nB; b += 1) {
-        for (let t = 0; t < nT; t += 1) {
-          const line = new Float64Array(nS);
-          for (let s = 0; s < nS; s += 1) line[s] = arr[idx(s, b, t)];
-          const iso = pavNonDecreasing(line);
-          for (let s = 0; s < nS; s += 1) arr[idx(s, b, t)] = iso[s];
-        }
-      }
-      for (let s = 0; s < nS; s += 1) {
-        for (let t = 0; t < nT; t += 1) {
-          const line = new Float64Array(nB);
-          for (let b = 0; b < nB; b += 1) line[b] = arr[idx(s, b, t)];
-          const iso = pavNonDecreasing(line);
-          for (let b = 0; b < nB; b += 1) arr[idx(s, b, t)] = iso[b];
-        }
-      }
-      for (let s = 0; s < nS; s += 1) {
-        for (let b = 0; b < nB; b += 1) {
-          const line = new Float64Array(nT);
-          for (let t = 0; t < nT; t += 1) line[t] = arr[idx(s, b, t)];
-          const iso = pavNonDecreasing(line);
-          for (let t = 0; t < nT; t += 1) arr[idx(s, b, t)] = iso[t];
-        }
-      }
-    }
-
     for (let s = 0; s < nS; s += 1) {
       for (let b = 0; b < nB; b += 1) {
-        for (let t = 0; t < nT; t += 1) {
-          let v = Math.max(0, arr[idx(s, b, t)]);
-          if (s > 0) v = Math.max(v, arr[idx(s - 1, b, t)]);
-          if (b > 0) v = Math.max(v, arr[idx(s, b - 1, t)]);
-          if (t > 0) v = Math.max(v, arr[idx(s, b, t - 1)]);
-          arr[idx(s, b, t)] = v;
-        }
+        const line = new Float64Array(nT);
+        for (let t = 0; t < nT; t += 1) line[t] = arr[idx(s, b, t)];
+        const iso = pavNonDecreasing(line);
+        for (let t = 0; t < nT; t += 1) arr[idx(s, b, t)] = iso[t];
       }
     }
-    return arr;
   }
 
-  function lookupFloorValue(table, floor, s, b, t) {
-    if (!table || !table.floors || !table.floors[String(floor)]) return null;
-    const grid = table.floors[String(floor)];
-    const nS = table.maxShrouds + 1;
-    const nB = table.maxBeacons + 1;
-    const buckets = table.torchBuckets || DEFAULT_TORCH_BUCKETS;
-    const nT = buckets.length;
-    if (!grid || grid.length !== nS * nB * nT) return null;
-
-    const cs = Math.max(0, Math.min(table.maxShrouds, Math.round(Number(s) || 0)));
-    const cb = Math.max(0, Math.min(table.maxBeacons, Math.round(Number(b) || 0)));
-    const ct = Math.max(0, Number(t) || 0);
-
-    const getAt = (ti) => Number(grid[(cs * nB + cb) * nT + ti]) || 0;
-    if (ct <= buckets[0]) return getAt(0);
-    if (ct >= buckets[nT - 1]) return getAt(nT - 1);
-
-    for (let i = 1; i < nT; i += 1) {
-      if (ct <= buckets[i]) {
-        const lo = buckets[i - 1];
-        const hi = buckets[i];
-        const alpha = hi > lo ? (ct - lo) / (hi - lo) : 0;
-        return getAt(i - 1) * (1 - alpha) + getAt(i) * alpha;
+  for (let s = 0; s < nS; s += 1) {
+    for (let b = 0; b < nB; b += 1) {
+      for (let t = 0; t < nT; t += 1) {
+        let v = Math.max(0, arr[idx(s, b, t)]);
+        if (s > 0) v = Math.max(v, arr[idx(s - 1, b, t)]);
+        if (b > 0) v = Math.max(v, arr[idx(s, b - 1, t)]);
+        if (t > 0) v = Math.max(v, arr[idx(s, b, t - 1)]);
+        arr[idx(s, b, t)] = v;
       }
     }
-    return getAt(nT - 1);
   }
+  return arr;
+}
 
-  function exportValueTable(table) {
-    if (!table || typeof table !== "object") throw new Error("跨层价值表对象无效");
-    const floors = {};
-    for (const [f, arr] of Object.entries(table.floors || {})) {
-      floors[f] = Array.from(arr, (v) => Math.round((Number(v) || 0) * 1000) / 1000);
+function lookupFloorValue(table, floor, s, b, t) {
+  if (!table || !table.floors || !table.floors[String(floor)]) return null;
+  const grid = table.floors[String(floor)];
+  const nS = table.maxShrouds + 1;
+  const nB = table.maxBeacons + 1;
+  const buckets = table.torchBuckets || DEFAULT_TORCH_BUCKETS;
+  const nT = buckets.length;
+  if (!grid || grid.length !== nS * nB * nT) return null;
+
+  const cs = Math.max(0, Math.min(table.maxShrouds, Math.round(Number(s) || 0)));
+  const cb = Math.max(0, Math.min(table.maxBeacons, Math.round(Number(b) || 0)));
+  const ct = Math.max(0, Number(t) || 0);
+
+  const getAt = (ti) => Number(grid[(cs * nB + cb) * nT + ti]) || 0;
+  if (ct <= buckets[0]) return getAt(0);
+  if (ct >= buckets[nT - 1]) return getAt(nT - 1);
+
+  for (let i = 1; i < nT; i += 1) {
+    if (ct <= buckets[i]) {
+      const lo = buckets[i - 1];
+      const hi = buckets[i];
+      const alpha = hi > lo ? (ct - lo) / (hi - lo) : 0;
+      return getAt(i - 1) * (1 - alpha) + getAt(i) * alpha;
     }
-    return {
-      schemaVersion: 1,
-      generatedAt: table.generatedAt || new Date().toISOString(),
-      characterFingerprint: table.characterFingerprint || "default",
-      pricingMode: table.pricingMode || PRICING_MODE.TOKEN_EQUIVALENT,
-      maxShrouds: Number(table.maxShrouds) || 0,
-      maxBeacons: Number(table.maxBeacons) || 0,
-      torchBuckets: Array.from(table.torchBuckets || DEFAULT_TORCH_BUCKETS),
-      variants: table.variants || DEFAULT_VARIANTS,
-      floors
-    };
   }
+  return getAt(nT - 1);
+}
 
-  function importValueTable(raw) {
-    const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
-    if (!obj || obj.schemaVersion !== 1 || !obj.floors || typeof obj.floors !== "object") {
-      throw new Error("跨层价值表 JSON 格式无效");
-    }
-    const maxShrouds = Math.floor(Number(obj.maxShrouds));
-    const maxBeacons = Math.floor(Number(obj.maxBeacons));
-    const torchBuckets = Array.isArray(obj.torchBuckets) ? obj.torchBuckets.map(Number) : [...DEFAULT_TORCH_BUCKETS];
-    if (!Number.isInteger(maxShrouds) || maxShrouds < 0 || !Number.isInteger(maxBeacons) || maxBeacons < 0) {
-      throw new Error("跨层价值表维度无效");
-    }
-    const expectedLen = (maxShrouds + 1) * (maxBeacons + 1) * torchBuckets.length;
-    const floors = {};
-    for (const [f, arr] of Object.entries(obj.floors)) {
-      const isTyped = arr instanceof Float64Array;
-      if ((!Array.isArray(arr) && !isTyped) || arr.length !== expectedLen) {
-        throw new Error(`第 ${f} 层价值表长度不匹配`);
-      }
-      floors[String(f)] = isTyped ? arr : Float64Array.from(arr, (v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
-    }
-    return {
-      schemaVersion: 1,
-      generatedAt: obj.generatedAt || null,
-      characterFingerprint: String(obj.characterFingerprint || "default"),
-      pricingMode: PRICING_MODE.TOKEN_EQUIVALENT,
-      maxShrouds,
-      maxBeacons,
-      torchBuckets,
-      variants: normalizeVariants(obj.variants),
-      floors
-    };
+function exportValueTable(table) {
+  if (!table || typeof table !== "object") throw new Error("跨层价值表对象无效");
+  const floors = {};
+  for (const [f, arr] of Object.entries(table.floors || {})) {
+    floors[f] = Array.from(arr, (v) => Math.round((Number(v) || 0) * 1000) / 1000);
   }
+  return {
+    schemaVersion: 1,
+    generatedAt: table.generatedAt || new Date().toISOString(),
+    characterFingerprint: table.characterFingerprint || "default",
+    pricingMode: table.pricingMode || PRICING_MODE.TOKEN_EQUIVALENT,
+    maxShrouds: Number(table.maxShrouds) || 0,
+    maxBeacons: Number(table.maxBeacons) || 0,
+    torchBuckets: Array.from(table.torchBuckets || DEFAULT_TORCH_BUCKETS),
+    variants: table.variants || DEFAULT_VARIANTS,
+    floors
+  };
+}
 
-  exports.BASE_ENHANCING_ACTION_SECONDS = BASE_ENHANCING_ACTION_SECONDS;
-  exports.BASE_SKILLING_ACTION_SECONDS = BASE_SKILLING_ACTION_SECONDS;
-  exports.COMBAT_BY_HRID = COMBAT_BY_HRID;
-  exports.COMBAT_ROOMS = COMBAT_ROOMS;
-  exports.DEFAULT_TORCH_BUCKETS = DEFAULT_TORCH_BUCKETS;
-  exports.DEFAULT_VARIANTS = DEFAULT_VARIANTS;
-  exports.ENHANCING_TARGET_LEVEL = ENHANCING_TARGET_LEVEL;
-  exports.INITIAL_TRAVEL_SECONDS = INITIAL_TRAVEL_SECONDS;
-  exports.ROOM_DURATION_SECONDS = ROOM_DURATION_SECONDS;
-  exports.ROOM_META_BY_KEY = ROOM_META_BY_KEY;
-  exports.ROOM_TYPE = ROOM_TYPE;
-  exports.SHROUD_CAPS = SHROUD_CAPS;
-  exports.SKILL_BY_HRID = SKILL_BY_HRID;
-  exports.SKILL_ROOMS = SKILL_ROOMS;
-  exports.TORCH_PRESERVE_RATES = TORCH_PRESERVE_RATES;
-  exports.TRAVEL_SECONDS = TRAVEL_SECONDS;
-  exports.applyShrouds = applyShrouds;
-  exports.canMakeAdditionalProgress = canMakeAdditionalProgress;
-  exports.canPathProceedWithoutTorches = canPathProceedWithoutTorches;
-  exports.createCounterRng = createCounterRng;
-  exports.enforceMonotone3D = enforceMonotone3D;
-  exports.exportValueTable = exportValueTable;
-  exports.floorLevelRange = floorLevelRange;
-  exports.getBeaconPattern = getBeaconPattern;
-  exports.getBeaconRevealRooms = getBeaconRevealRooms;
-  exports.getClearedRoomSet = getClearedRoomSet;
-  exports.getConnectedClearedRoomSet = getConnectedClearedRoomSet;
-  exports.getGridSize = getGridSize;
-  exports.getRoomAt = getRoomAt;
-  exports.getRoomTypeKey = getRoomTypeKey;
-  exports.getShroudSuccessRate = getShroudSuccessRate;
-  exports.getTorchPreserveRate = getTorchPreserveRate;
-  exports.hashStream = hashStream;
-  exports.hashStreamUint32 = hashStreamUint32;
-  exports.importValueTable = importValueTable;
-  exports.isAdjacentToSet = isAdjacentToSet;
-  exports.isRoomCleared = isRoomCleared;
-  exports.isRoomPathable = isRoomPathable;
-  exports.isRoomVisible = isRoomVisible;
-  exports.isValidBeaconTarget = isValidBeaconTarget;
-  exports.isValidShroudTarget = isValidShroudTarget;
-  exports.lookupFloorValue = lookupFloorValue;
-  exports.normalizeVariants = normalizeVariants;
-  exports.pathEntryToId = pathEntryToId;
-  exports.pavNonDecreasing = pavNonDecreasing;
-  exports.resolveSize = resolveSize;
-  exports.shroudSuccessRate = shroudSuccessRate;
-  exports.treasureCountForFloor = treasureCountForFloor;
-  exports.wouldRoomBeSkipped = wouldRoomBeSkipped;
+function importValueTable(raw) {
+  const obj = typeof raw === "string" ? JSON.parse(raw) : raw;
+  if (!obj || obj.schemaVersion !== 1 || !obj.floors || typeof obj.floors !== "object") {
+    throw new Error("跨层价值表 JSON 格式无效");
+  }
+  const maxShrouds = Math.floor(Number(obj.maxShrouds));
+  const maxBeacons = Math.floor(Number(obj.maxBeacons));
+  const torchBuckets = Array.isArray(obj.torchBuckets) ? obj.torchBuckets.map(Number) : [...DEFAULT_TORCH_BUCKETS];
+  if (!Number.isInteger(maxShrouds) || maxShrouds < 0 || !Number.isInteger(maxBeacons) || maxBeacons < 0) {
+    throw new Error("跨层价值表维度无效");
+  }
+  const expectedLen = (maxShrouds + 1) * (maxBeacons + 1) * torchBuckets.length;
+  const floors = {};
+  for (const [f, arr] of Object.entries(obj.floors)) {
+    const isTyped = arr instanceof Float64Array;
+    if ((!Array.isArray(arr) && !isTyped) || arr.length !== expectedLen) {
+      throw new Error(`第 ${f} 层价值表长度不匹配`);
+    }
+    floors[String(f)] = isTyped ? arr : Float64Array.from(arr, (v) => (Number.isFinite(Number(v)) ? Number(v) : 0));
+  }
+  return {
+    schemaVersion: 1,
+    generatedAt: obj.generatedAt || null,
+    characterFingerprint: String(obj.characterFingerprint || "default"),
+    pricingMode: PRICING_MODE.TOKEN_EQUIVALENT,
+    maxShrouds,
+    maxBeacons,
+    torchBuckets,
+    variants: normalizeVariants(obj.variants),
+    floors
+  };
+}
 
-  Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+exports.BASE_ENHANCING_ACTION_SECONDS = BASE_ENHANCING_ACTION_SECONDS;
+exports.BASE_SKILLING_ACTION_SECONDS = BASE_SKILLING_ACTION_SECONDS;
+exports.COMBAT_BY_HRID = COMBAT_BY_HRID;
+exports.COMBAT_ROOMS = COMBAT_ROOMS;
+exports.DEFAULT_TORCH_BUCKETS = DEFAULT_TORCH_BUCKETS;
+exports.DEFAULT_VARIANTS = DEFAULT_VARIANTS;
+exports.ENHANCING_TARGET_LEVEL = ENHANCING_TARGET_LEVEL;
+exports.INITIAL_TRAVEL_SECONDS = INITIAL_TRAVEL_SECONDS;
+exports.ROOM_DURATION_SECONDS = ROOM_DURATION_SECONDS;
+exports.ROOM_META_BY_KEY = ROOM_META_BY_KEY;
+exports.ROOM_TYPE = ROOM_TYPE;
+exports.SHROUD_CAPS = SHROUD_CAPS;
+exports.SKILL_BY_HRID = SKILL_BY_HRID;
+exports.SKILL_ROOMS = SKILL_ROOMS;
+exports.TORCH_PRESERVE_RATES = TORCH_PRESERVE_RATES;
+exports.TRAVEL_SECONDS = TRAVEL_SECONDS;
+exports.applyShrouds = applyShrouds;
+exports.canMakeAdditionalProgress = canMakeAdditionalProgress;
+exports.canPathProceedWithoutTorches = canPathProceedWithoutTorches;
+exports.createCounterRng = createCounterRng;
+exports.enforceMonotone3D = enforceMonotone3D;
+exports.exportValueTable = exportValueTable;
+exports.floorLevelRange = floorLevelRange;
+exports.getBeaconPattern = getBeaconPattern;
+exports.getBeaconRevealRooms = getBeaconRevealRooms;
+exports.getClearedRoomSet = getClearedRoomSet;
+exports.getConnectedClearedRoomSet = getConnectedClearedRoomSet;
+exports.getGridSize = getGridSize;
+exports.getRoomAt = getRoomAt;
+exports.getRoomTypeKey = getRoomTypeKey;
+exports.getShroudSuccessRate = getShroudSuccessRate;
+exports.getTorchPreserveRate = getTorchPreserveRate;
+exports.hashStream = hashStream;
+exports.hashStreamUint32 = hashStreamUint32;
+exports.importValueTable = importValueTable;
+exports.isAdjacentToSet = isAdjacentToSet;
+exports.isRoomCleared = isRoomCleared;
+exports.isRoomPathable = isRoomPathable;
+exports.isRoomVisible = isRoomVisible;
+exports.isValidBeaconTarget = isValidBeaconTarget;
+exports.isValidShroudTarget = isValidShroudTarget;
+exports.lookupFloorValue = lookupFloorValue;
+exports.normalizeVariants = normalizeVariants;
+exports.pathEntryToId = pathEntryToId;
+exports.pavNonDecreasing = pavNonDecreasing;
+exports.resolveSize = resolveSize;
+exports.shroudSuccessRate = shroudSuccessRate;
+exports.treasureCountForFloor = treasureCountForFloor;
+exports.wouldRoomBeSkipped = wouldRoomBeSkipped;
 
-  return exports;
+Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+
+return exports;
 
 })({});
 

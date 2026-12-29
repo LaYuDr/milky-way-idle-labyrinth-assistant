@@ -85,7 +85,6 @@ const SNAPSHOT_STATE_KEYS = Object.freeze([
   "slottedTalismanIdMap",
   "characterTalismanIdMapByType",
   "noncombatStats",
-  "talismanModifierDetailDict",
   "talismanInfo"
 ]);
 
@@ -474,6 +473,7 @@ export function createCalculationRunSnapshot(
   clonedState.abilityDetailDict = state.abilityDetailDict;
   clonedState.itemDetailDict = state.itemDetailDict;
   clonedState.abilitySlotsLevelRequirementList = state.abilitySlotsLevelRequirementList;
+  clonedState.talismanModifierDetailDict = state.talismanModifierDetailDict;
 
   return {
     identity: String(identity || state?.character?.id || state?.characterId || ""),
@@ -498,7 +498,8 @@ export async function findRecommendedLevelDelta({
   fingerprintTracker = null,
   evaluateSkillingRoom,
   evaluateCombatRoom,
-  isCancelled = () => false
+  isCancelled = () => false,
+  yieldControl = async () => {}
 }) {
   const safeTargetChance = clamp01(finiteNumber(targetChance, 0));
   const targetPercent = safeTargetChance * 100;
@@ -508,6 +509,8 @@ export async function findRecommendedLevelDelta({
   const isCombatEntry = Boolean(entry?.isCombat);
   const minRoomLevel = isCombatEntry ? COMBAT_MIN_ROOM_LEVEL : 1;
   const trials = normalizeCombatSimTrials(recommendCombatTrials);
+  const clearStatsCache = isCombatEntry ? null : new Map();
+  let lastYieldAt = Date.now();
 
   let profile = cachedProfile;
   if (!profile && fingerprintTracker) {
@@ -553,29 +556,41 @@ export async function findRecommendedLevelDelta({
 
     const roomLevel = Math.max(minRoomLevel, Math.floor(safeEffective + levelDelta));
     const room = createAutomationRoomFromEntry(entry, roomLevel);
-    const result = isCombatEntry
-      ? await evaluateCombatRoom({
-          state,
-          initClientData,
-          room,
-          maxEnhancementByItem,
-          trials,
-          cacheKey: `auto:recommend:${entry.key}:${roomLevel}:target${Math.round(safeTargetChance * 1000)}`,
-          includePersonalBuffs: false,
-          parallel: true,
-          priority: 1,
-          profile,
-          labyrinthUpgradeLevels
-        })
-      : evaluateSkillingRoom({
-          state,
-          initClientData,
-          room,
-          maxEnhancementByItem,
-          includePersonalBuffs: false,
-          profile,
-          labyrinthUpgradeLevels
-        });
+    let result;
+    if (isCombatEntry) {
+      result = await evaluateCombatRoom({
+        state,
+        initClientData,
+        room,
+        maxEnhancementByItem,
+        trials,
+        cacheKey: `auto:recommend:${entry.key}:${roomLevel}:target${Math.round(safeTargetChance * 1000)}`,
+        includePersonalBuffs: false,
+        parallel: true,
+        priority: 1,
+        tag: "automation",
+        profile,
+        labyrinthUpgradeLevels
+      });
+    } else {
+      result = evaluateSkillingRoom({
+        state,
+        initClientData,
+        room,
+        maxEnhancementByItem,
+        includePersonalBuffs: false,
+        profile,
+        labyrinthUpgradeLevels,
+        summaryOnly: true,
+        clearStatsCache
+      });
+      const now = Date.now();
+      if (now - lastYieldAt >= 10) {
+        await yieldControl();
+        lastYieldAt = Date.now();
+        if (isCancelled()) throw new Error("计算已停止或输入已变化");
+      }
+    }
 
     const sample = result
       ? {
@@ -699,6 +714,23 @@ export async function findRecommendedLevelDelta({
     }
   }
 
+  if (bestMatch && !isCombatEntry) {
+    if (isCancelled()) throw new Error("计算已停止或输入已变化");
+    const fullResult = evaluateSkillingRoom({
+      state,
+      initClientData,
+      room: createAutomationRoomFromEntry(entry, bestMatch.roomLevel),
+      maxEnhancementByItem,
+      includePersonalBuffs: false,
+      profile,
+      labyrinthUpgradeLevels,
+      clearStatsCache
+    });
+    if (fullResult) {
+      bestMatch = { ...bestMatch, result: fullResult };
+    }
+  }
+
   return bestMatch;
 }
 
@@ -779,6 +811,8 @@ export async function findExperienceRecommendation({
         reuseSimulation: true,
         parallel: true,
         priority: 1,
+        allowExtremeBaseHit: true,
+        tag: "automation",
         profile: combatProfile,
         labyrinthUpgradeLevels
       });
@@ -815,6 +849,8 @@ export function createAutomationSolver({
   getExperienceRevision = () => 0,
   getCombatParallelism = () => 1,
   getActiveWorkerCount = () => 1,
+  combatWorkerPool = null,
+  onCancelTasks = null,
   storage = null,
   fingerprintTracker = null,
   evaluateSkillingRoom,
@@ -832,17 +868,24 @@ export function createAutomationSolver({
   let stopRequested = false;
   let activeSnapshot = null;
 
+  function cancelTaggedWorkers() {
+    combatWorkerPool?.cancelByTag?.("automation");
+    onCancelTasks?.("automation");
+  }
+
   function formatStatusText(reason, completed, total, errors) {
     if (reason) return `${reason} · ${completed}/${total}`;
     if (errors) return `完成 ${completed}/${total} · ${errors} 项失败`;
     return `计算完成 · ${completed}/${total}`;
   }
 
-  async function runEntriesInParallel(entries, isCancelled, task, onProgress) {
+  async function runEntriesInParallel(entries, isCancelled, task, onProgress, maxLanes = null) {
     let next = 0;
     let finished = 0;
     let failure = null;
-    const lanes = Math.max(1, Math.min(entries.length, Math.floor(getCombatParallelism() || 1)));
+    const defaultLanes = Math.max(1, Math.floor(getCombatParallelism() || 1));
+    const requestedLanes = maxLanes != null ? Math.max(1, Math.floor(maxLanes)) : defaultLanes;
+    const lanes = Math.max(1, Math.min(entries.length, requestedLanes));
 
     const worker = async () => {
       while (!failure && !isCancelled()) {
@@ -878,6 +921,7 @@ export function createAutomationSolver({
     mode,
     basis = "",
     entries,
+    maxLanes = null,
     watchExperienceRevision = false,
     onPrepare = null,
     solveEntry,
@@ -975,7 +1019,8 @@ export function createAutomationSolver({
             basis,
             message: `计算中 ${done}/${total}${active > 1 ? ` · ${active}路` : ""}`
           });
-        }
+        },
+        maxLanes
       );
 
       finalMessage = formatStatusText(cancellationReason(), processedCount, entries.length, errorCount);
@@ -1002,6 +1047,7 @@ export function createAutomationSolver({
         message: finalMessage
       };
     } finally {
+      if (isCancelled()) cancelTaggedWorkers();
       activeSnapshot = null;
       running = false;
       runningMode = "";
@@ -1060,6 +1106,7 @@ export function createAutomationSolver({
               includePersonalBuffs: false,
               parallel: true,
               allowExtremeBaseHit: true,
+              tag: "automation",
               labyrinthUpgradeLevels
             })
           : evaluateSkillingRoom({
@@ -1120,10 +1167,27 @@ export function createAutomationSolver({
     const targetChance = basis === "seconds" ? 0 : clamp01(finiteNumber(targetWinRate, 70) / 100);
     const safeTargetSeconds = basis === "seconds" ? Math.max(0, finiteNumber(targetSeconds, 0)) : 0;
 
+    // 按经验推荐时外层×内层共享并行预算，避免 10×16 并发相乘撑爆 Worker 队列
+    const totalBudget = Math.max(1, Math.floor(getCombatParallelism() || 1));
+    let maxLanes = null;
+    let experienceCombatConcurrency = totalBudget;
+    if (basis === "experience") {
+      const activeCombatCount = resolvedEntries.filter(
+        (entry) => entry?.isCombat && experienceTargets?.[entry.key] !== undefined
+      ).length;
+      const outerCombatLanes = activeCombatCount <= 1 ? 1 : Math.min(2, activeCombatCount, Math.max(1, totalBudget));
+      maxLanes =
+        activeCombatCount <= 1
+          ? Math.min(resolvedEntries.length, Math.max(2, totalBudget))
+          : Math.min(resolvedEntries.length, outerCombatLanes);
+      experienceCombatConcurrency = Math.max(1, Math.floor(Math.max(1, totalBudget) / Math.max(1, outerCombatLanes)));
+    }
+
     return runAutomationTask({
       mode: "recommend",
       basis,
       entries: resolvedEntries,
+      maxLanes,
       watchExperienceRevision: basis === "experience",
       onPrepare,
       onRowResult,
@@ -1149,7 +1213,7 @@ export function createAutomationSolver({
         let experienceAnalysis = null;
         let match = null;
         if (basis === "experience") {
-          const concurrency = entry.isCombat ? Math.max(1, Math.floor(getCombatParallelism() || 1)) : 1;
+          const concurrency = entry.isCombat ? experienceCombatConcurrency : 1;
           experienceAnalysis = await findExperienceRecommendation({
             state,
             initClientData,
@@ -1191,7 +1255,8 @@ export function createAutomationSolver({
             fingerprintTracker,
             evaluateSkillingRoom,
             evaluateCombatRoom,
-            isCancelled
+            isCancelled,
+            yieldControl
           });
         }
 
@@ -1232,6 +1297,7 @@ export function createAutomationSolver({
     runRecommend,
     cancel: () => {
       stopRequested = true;
+      cancelTaggedWorkers();
     },
     isRunning: () => running,
     getRunningMode: () => runningMode,

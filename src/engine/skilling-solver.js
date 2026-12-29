@@ -65,9 +65,18 @@ function ensureEnhBuffers(size) {
 }
 
 function rememberStats(cache, key, result) {
+  cache.delete(key);
   cache.set(key, result);
   if (cache.size > 2048) cache.delete(cache.keys().next().value);
   return { ...result };
+}
+
+function readCachedStats(cache, key) {
+  const hit = cache.get(key);
+  if (hit === undefined) return null;
+  cache.delete(key);
+  cache.set(key, hit);
+  return { ...hit };
 }
 
 export function skillingSuccessChance(value) {
@@ -115,9 +124,12 @@ export function computeActionSpeedDeltaForOneMoreAttempt(baseActionSeconds, curr
   const speed = finiteNumber(currentActionSpeedBonus, 0);
   const currentAttempts = Math.max(0, Math.floor(finiteNumber(attempts, 0)));
   if (!(baseSeconds > 0)) return null;
-  const requiredSpeed = (baseSeconds * (currentAttempts + 1)) / ROOM_DURATION_SECONDS - 1;
+  const maxIntervalMs = Math.floor((ROOM_DURATION_SECONDS * 1000) / (currentAttempts + 1));
+  if (!(maxIntervalMs > 0)) return null;
+  const requiredSpeed = (baseSeconds * 1000) / (maxIntervalMs + 1) - 1;
   if (!Number.isFinite(requiredSpeed)) return null;
-  return Math.max(0, requiredSpeed - speed);
+  const delta = Math.max(0, requiredSpeed - speed);
+  return Math.ceil(delta * 10000 - 1e-9) / 10000;
 }
 
 function formatExpectedRewardCount(value) {
@@ -343,23 +355,38 @@ export function computeSkillingRoomClearChance(params, cache = defaultSharedStat
   const progress = getEffectiveSkillingProgressPerSuccess(params.progressPerSuccess);
   const units = Math.ceil(params.targetProgress / progress - 1e-9);
   if (!(progress > 0) || !Number.isFinite(units)) return calculateNonEnhancingClearStats(params);
-  const key = JSON.stringify([params.attempts, clamp01(params.successChance), clamp01(params.doubleChance), units]);
-  if (cache.has(key)) return { ...cache.get(key) };
-  if (sharedCache !== cache && sharedCache.has(key)) return rememberStats(cache, key, sharedCache.get(key));
+  const attempts = Number.isFinite(params.attempts) ? Math.floor(params.attempts) : -1;
+  const pQ = Math.round(clamp01(params.successChance) * 1e9);
+  const dQ = Math.round(clamp01(params.doubleChance) * 1e9);
+  const key = `${attempts}|${pQ}|${dQ}|${units}`;
+  const localHit = readCachedStats(cache, key);
+  if (localHit) return localHit;
+  if (sharedCache !== cache) {
+    const sharedHit = sharedCache.get(key);
+    if (sharedHit !== undefined) {
+      sharedCache.delete(key);
+      sharedCache.set(key, sharedHit);
+      return rememberStats(cache, key, sharedHit);
+    }
+  }
   const result = calculateNonEnhancingClearStats(params);
-  if (sharedCache !== cache) rememberStats(sharedCache, key, result);
+  if (sharedCache !== cache) {
+    sharedCache.delete(key);
+    sharedCache.set(key, result);
+    if (sharedCache.size > 2048) sharedCache.delete(sharedCache.keys().next().value);
+  }
   return rememberStats(cache, key, result);
 }
 
 export function computeEnhancingRoomClearChance(params, cache = defaultEnhancingStats) {
-  const key = JSON.stringify([
-    params.attempts,
-    params.successChance,
-    params.doubleChance,
-    params.targetLevel,
-    params.startLevel
-  ]);
-  if (cache.has(key)) return { ...cache.get(key) };
+  const attempts = Number.isFinite(params.attempts) ? Math.floor(params.attempts) : -1;
+  const pQ = Math.round(clamp01(params.successChance) * 1e9);
+  const dQ = Math.round(clamp01(params.doubleChance) * 1e9);
+  const target = Math.max(0, Math.floor(finiteNumber(params.targetLevel, 0)));
+  const start = Math.max(0, Math.floor(finiteNumber(params.startLevel, 0)));
+  const key = `${attempts}|${pQ}|${dQ}|${target}|${start}`;
+  const hit = readCachedStats(cache, key);
+  if (hit) return hit;
   const result = solveEnhancingClearStats(
     params.attempts,
     params.successChance,
@@ -870,16 +897,21 @@ export function evaluateSkillingRoom(state, initClientData, room, maxEnhancement
 
   const clearChance = clearStats.clearChance;
   const expectedSecondsOnSuccessfulRun = Number.isFinite(clearStats.expectedAttemptsOnClear)
-    ? clearStats.expectedAttemptsOnClear * actionSeconds
+    ? Math.min(clearStats.expectedAttemptsOnClear * actionSeconds, ROOM_DURATION_SECONDS)
     : null;
   const expectedSecondsPerClear =
     clearChance > 0 && Number.isFinite(expectedSecondsOnSuccessfulRun)
-      ? (clearChance * expectedSecondsOnSuccessfulRun + (1 - clearChance) * ROOM_DURATION_SECONDS) / clearChance
+      ? (clearChance * expectedSecondsOnSuccessfulRun +
+          (1 - clearChance) * ROOM_DURATION_SECONDS +
+          ROOM_ENTRY_SECONDS) /
+        clearChance
       : Infinity;
   const experiencePerHour = summary().experiencePerHour;
 
   if (preview && typeof preview === "object") {
-    preview.upgradePreviewVersion = 1;
+    preview.upgradePreviewVersion = 2;
+    preview.entrySeconds = ROOM_ENTRY_SECONDS;
+    preview.roomLevel = roomLevel;
     if (profile?.fullProfileKey) preview.profileKey = profile.fullProfileKey;
     preview.nextSkillingSuccessCost = getLabyrinthStatUpgradeTokenCost(
       getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, LABYRINTH_UPGRADE_KEY_SKILLING_SUCCESS)

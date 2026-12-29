@@ -74,10 +74,15 @@ export function readLiveCombatHpSnapshot(state) {
     if (!unit) continue;
     const hrid = String(unit.combatMonsterHrid || unit.monsterHrid || unit.hrid || "");
     if (hrid && !monsterHrids.includes(hrid)) monsterHrids.push(hrid);
-    const cur = Number(unit.currentHitpoints ?? unit.combatDetails?.currentHitpoints);
-    const max = Number(unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints);
-    if (Number.isFinite(cur)) monsterCur += Math.max(0, cur);
-    if (Number.isFinite(max)) monsterMax += Math.max(0, max);
+    const rawCur = unit.currentHitpoints ?? unit.combatDetails?.currentHitpoints;
+    const rawMax = unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints;
+    if (rawCur === null || rawCur === undefined || rawCur === "") return null;
+    if (rawMax === null || rawMax === undefined || rawMax === "") return null;
+    const cur = Number(rawCur);
+    const max = Number(rawMax);
+    if (!Number.isFinite(cur) || !Number.isFinite(max) || max <= 0) return null;
+    monsterCur += Math.max(0, cur);
+    monsterMax += max;
   }
   if (!(monsterMax > 0)) return null;
 
@@ -252,6 +257,11 @@ export function createCombatTracker() {
     passives: { fury: 0, curse: 0, weaken: 0, abilityHaste: 0 },
     passivesKey: ""
   };
+  let lastPlayerDtoRef = null;
+  let lastPassivesInitRef = null;
+  let lastPlayerEquipmentRef = null;
+  let lastPlayerTalismansRef = null;
+  let lastPlayerHrid = "";
 
   function resetBattle(nextBattleId = "", options = {}) {
     tracker.battleId = String(nextBattleId || "");
@@ -277,6 +287,17 @@ export function createCombatTracker() {
 
   function updatePassives(playerDto, initClientData) {
     if (!playerDto || !initClientData) return;
+    const talismansRef = playerDto.slottedTalismans ?? playerDto.talismans?.slots ?? null;
+    const hrid = playerDto.hrid || "";
+    if (
+      playerDto === lastPlayerDtoRef &&
+      initClientData === lastPassivesInitRef &&
+      playerDto.equipment === lastPlayerEquipmentRef &&
+      talismansRef === lastPlayerTalismansRef &&
+      hrid === lastPlayerHrid
+    ) {
+      return;
+    }
     const eqKey = Object.entries(playerDto.equipment || {})
       .map(([k, v]) => `${k}:${v?.hrid || v?.itemHrid || ""}+${v?.enhancementLevel || 0}`)
       .sort()
@@ -290,7 +311,12 @@ export function createCombatTracker() {
       })
       .sort()
       .join(",");
-    const key = `${playerDto.hrid || ""}|${eqKey}|${talismanKey}`;
+    const key = `${hrid}|${eqKey}|${talismanKey}`;
+    lastPlayerDtoRef = playerDto;
+    lastPassivesInitRef = initClientData;
+    lastPlayerEquipmentRef = playerDto.equipment;
+    lastPlayerTalismansRef = talismansRef;
+    lastPlayerHrid = hrid;
     if (key === tracker.passivesKey) return;
     tracker.passivesKey = key;
     tracker.passives = extractPlayerPassives(playerDto, initClientData);
@@ -360,6 +386,7 @@ export function createCombatTracker() {
 
     const pushBuffs = (dest, rawList) => {
       for (const rawBuff of rawList || []) {
+        if (rawBuff?.isPerDamageDealt && !(oppHpDrop > 0)) continue;
         const s = scaleBuffForAbility(
           rawBuff,
           level,
@@ -369,12 +396,13 @@ export function createCombatTracker() {
           monsterDetail,
           roomLevel
         );
+        const dmgScale = rawBuff?.isPerDamageDealt ? oppHpDrop : 1;
         if (s.uniqueHrid && s.typeHrid && s.durationMs > 0) {
           dest.buffs.set(s.uniqueHrid, {
             uniqueHrid: s.uniqueHrid,
             typeHrid: s.typeHrid,
-            ratioBoost: s.ratioBoost,
-            flatBoost: s.flatBoost,
+            ratioBoost: s.ratioBoost * dmgScale,
+            flatBoost: s.flatBoost * dmgScale,
             expireMs: nowMs + s.durationMs
           });
         }
@@ -564,8 +592,8 @@ export function createCombatTracker() {
 
     if (msg.type === "battle_consumable_ability_updated") {
       if (packetBattleId) {
-        tracker.lastWsBattleId = packetBattleId;
         if (tracker.battleId && packetBattleId !== tracker.battleId) return { newBattle: false };
+        tracker.lastWsBattleId = packetBattleId;
         if (!tracker.battleId) tracker.battleId = packetBattleId;
       }
       tracker.lastPacketLocalMs = now;

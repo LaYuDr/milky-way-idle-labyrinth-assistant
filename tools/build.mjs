@@ -33,17 +33,26 @@ async function bundleIife({ input, name = undefined, plugins = [], root = ROOT, 
       format: "iife",
       name,
       compact: false,
-      generatedCode: "es2015",
-      banner
+      indent: false,
+      generatedCode: "es2015"
     });
     const chunk = output[0];
     const usedFiles = Object.keys(chunk.modules)
       .filter((id) => !id.startsWith("\0") && path.isAbsolute(id))
       .map((id) => normalizeRel(root, id));
-    return { code: chunk.code, usedFiles };
+    const body = stripDevLineComments(chunk.code);
+    return { code: banner ? `${banner}${body}` : body, usedFiles };
   } finally {
     await bundle.close();
   }
+}
+
+function stripDevLineComments(code) {
+  return code
+    .split("\n")
+    .filter((line) => !/^[ \t]*\/\/(?! ==| @| MWI_LABYRINTH_RUNTIME)/.test(line))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n");
 }
 
 function escapeTemplateLiteral(text) {

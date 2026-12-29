@@ -94,7 +94,7 @@ function saveSkilling(f, seconds = 25) {
     {
       skillingPreview: {
         type: "skilling",
-        upgradePreviewVersion: 1,
+        upgradePreviewVersion: 2,
         workPower: 123,
         speedTierClearChance: 0.9
       }
@@ -242,7 +242,7 @@ test("旧版生活预览、战斗内核签名、不完整升级收益及属性�
       skillingPreview: {
         type: "skilling",
         skillId: "milking",
-        upgradePreviewVersion: 1,
+        upgradePreviewVersion: 2,
         profileKey: "milking|v1"
       }
     }

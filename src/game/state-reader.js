@@ -5,7 +5,7 @@
 
 import { decompressFromUTF16, decompressFromBase64 } from "../core/lz-decompress.js";
 
-const INIT_CLIENT_DATA_TTL_MS = 5000;
+const INIT_CLIENT_DATA_TTL_MS = 60000;
 const NEGATIVE_FIBER_TTL_MS = 1000;
 
 export function isLikelyGameState(state) {
@@ -38,20 +38,19 @@ export function findGamePageInstanceFromFiber(rootFiber, maxSteps = 25000) {
 
 export function parseInitClientDataRaw(raw) {
   if (!raw || typeof raw !== "string") return null;
-  const parsers = [
-    () => JSON.parse(raw),
-    () => {
-      const text = decompressFromUTF16(raw);
-      return text ? JSON.parse(text) : null;
-    },
-    () => {
-      const text = decompressFromBase64(raw);
-      return text ? JSON.parse(text) : null;
-    }
-  ];
-  for (const parse of parsers) {
+  if (raw.charCodeAt(0) === 123) {
     try {
-      const parsed = parse();
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      /* 尝试下一种解码方式 */
+    }
+  }
+  const decompressors = [decompressFromUTF16, decompressFromBase64];
+  for (let i = 0; i < decompressors.length; i += 1) {
+    try {
+      const text = decompressors[i](raw);
+      const parsed = text ? JSON.parse(text) : null;
       if (parsed && typeof parsed === "object") return parsed;
     } catch {
       /* 尝试下一种解码方式 */
@@ -117,6 +116,8 @@ export function createStateReader({
 } = {}) {
   let cachedGamePage = null;
   let cachedGamePageFiberKey = "";
+  let cachedFallbackInstance = null;
+  let cachedFallbackRoot = null;
   let lastNegativeAt = 0;
 
   let cachedInitRaw = "";
@@ -133,23 +134,47 @@ export function createStateReader({
 
   function getGamePageInstance() {
     if (!doc) return null;
-    let gamePage = cachedGamePage && cachedGamePage.isConnected ? cachedGamePage : null;
-    if (!gamePage) {
-      gamePage = doc.querySelector?.('[class^="GamePage"]') || null;
-      cachedGamePage = gamePage;
-      cachedGamePageFiberKey = "";
-    }
-    if (gamePage) {
+    if (cachedGamePage && cachedGamePage.isConnected) {
       let reactKey = cachedGamePageFiberKey;
-      if (!reactKey || !(reactKey in gamePage)) {
-        reactKey = Object.keys(gamePage).find((key) => key.startsWith("__reactFiber$")) || "";
+      if (!reactKey || !(reactKey in cachedGamePage)) {
+        reactKey = Object.keys(cachedGamePage).find((key) => key.startsWith("__reactFiber$")) || "";
         cachedGamePageFiberKey = reactKey;
       }
       if (reactKey) {
-        const directInstance = gamePage[reactKey]?.return?.stateNode || null;
+        const directInstance = cachedGamePage[reactKey]?.return?.stateNode || null;
         if (isLikelyGameState(directInstance?.state)) {
           lastNegativeAt = 0;
           return directInstance;
+        }
+      }
+    } else {
+      cachedGamePage = null;
+      cachedGamePageFiberKey = "";
+    }
+
+    if (
+      cachedFallbackInstance &&
+      isLikelyGameState(cachedFallbackInstance.state) &&
+      (!cachedFallbackRoot || cachedFallbackRoot.isConnected !== false)
+    ) {
+      lastNegativeAt = 0;
+      return cachedFallbackInstance;
+    }
+    cachedFallbackInstance = null;
+    cachedFallbackRoot = null;
+
+    if (!cachedGamePage) {
+      const gamePage = doc.querySelector?.('[class^="GamePage"]') || null;
+      if (gamePage) {
+        cachedGamePage = gamePage;
+        const reactKey = Object.keys(gamePage).find((key) => key.startsWith("__reactFiber$")) || "";
+        cachedGamePageFiberKey = reactKey;
+        if (reactKey) {
+          const directInstance = gamePage[reactKey]?.return?.stateNode || null;
+          if (isLikelyGameState(directInstance?.state)) {
+            lastNegativeAt = 0;
+            return directInstance;
+          }
         }
       }
     }
@@ -160,20 +185,42 @@ export function createStateReader({
     }
 
     const rootElement = doc.getElementById?.("root");
+    let rootNode = rootElement || null;
     let rootContainer = rootElement?._reactRootContainer || null;
     if (!rootContainer && typeof doc.querySelectorAll === "function") {
       const divs = doc.querySelectorAll("div");
       for (let i = 0; i < divs.length; i += 1) {
         if (Object.prototype.hasOwnProperty.call(divs[i], "_reactRootContainer")) {
+          rootNode = divs[i];
           rootContainer = divs[i]._reactRootContainer;
           break;
         }
       }
     }
     const found = findGamePageInstanceFromFiber(rootContainer?.current || null);
-    if (!found) lastNegativeAt = now;
-    else lastNegativeAt = 0;
+    if (!found) {
+      lastNegativeAt = now;
+    } else {
+      lastNegativeAt = 0;
+      cachedFallbackInstance = found;
+      cachedFallbackRoot = rootNode;
+    }
     return found;
+  }
+
+  function peekGameState() {
+    if (cachedGamePage && cachedGamePage.isConnected && cachedGamePageFiberKey) {
+      const directInstance = cachedGamePage[cachedGamePageFiberKey]?.return?.stateNode || null;
+      if (isLikelyGameState(directInstance?.state)) return directInstance.state;
+    }
+    if (
+      cachedFallbackInstance &&
+      isLikelyGameState(cachedFallbackInstance.state) &&
+      (!cachedFallbackRoot || cachedFallbackRoot.isConnected !== false)
+    ) {
+      return cachedFallbackInstance.state;
+    }
+    return null;
   }
 
   function getGameState() {
@@ -237,6 +284,8 @@ export function createStateReader({
   function invalidate() {
     cachedGamePage = null;
     cachedGamePageFiberKey = "";
+    cachedFallbackInstance = null;
+    cachedFallbackRoot = null;
     lastNegativeAt = 0;
     cachedInitCheckedAt = 0;
   }
@@ -252,6 +301,7 @@ export function createStateReader({
   return Object.freeze({
     getGamePageInstance,
     getGameState,
+    peekGameState,
     getInitClientData,
     getCombatGameDataSubset,
     getCachedInitClientDataRaw,

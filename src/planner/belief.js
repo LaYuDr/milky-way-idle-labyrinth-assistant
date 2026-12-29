@@ -499,10 +499,13 @@ export function createBeliefState(obs, options = {}) {
   const calibrated =
     !skipCalibration && options.skipContext
       ? calibrateSkipContextFromVisibleRooms(obs, options.skipContext)
-      : { skipContext: options.skipContext || null, adjustments: [] };
+      : {
+          skipContext: options.skipContext || null,
+          adjustments: Array.isArray(options.calibrations) ? options.calibrations : []
+        };
   const effectiveSkipContext = calibrated.skipContext;
   const mixture =
-    options.mixture && calibrated.adjustments.length === 0
+    options.mixture && (skipCalibration || calibrated.adjustments.length === 0)
       ? options.mixture
       : buildFloorMixture({ ...options, floor, variants, skipContext: effectiveSkipContext });
 

@@ -10,6 +10,7 @@ import {
   LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES,
   LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES,
   LABYRINTH_COMBAT_ROOM_TYPE,
+  LABYRINTH_SKILLING_ROOM_TYPE,
   ROOM_ENTRY_SECONDS,
   normalizeCombatSimTrials,
   t
@@ -18,6 +19,7 @@ import { deepCloneJson, finiteNumber, positiveNumber } from "../core/utils.js";
 import {
   buildCombatInputSnapshot,
   buildMaxEnhancementByItem,
+  createCharacterSnapshot,
   getCombatUpgradeOptions,
   resolveUpgradeLevelsWithStorage
 } from "../game/character-snapshot.js";
@@ -44,8 +46,9 @@ import { formatEtaText } from "./skilling-solver.js";
 export const FULL_PRECISION_STORAGE_KEY = "mwi-labyrinth:calculator:curve-full-precision:v1";
 
 const DEFAULT_BATCH_SIZE = 3;
-const BG_BATCH_COOLDOWN_MS = 40;
+const BG_BATCH_COOLDOWN_MS = 150;
 const BG_FOREGROUND_WAIT_MS = 150;
+const NOTIFY_THROTTLE_MS = 250;
 
 function defaultFailureReason(totalFailures, failedByTimeout, failedByDeath) {
   const failures = Math.max(0, Math.floor(finiteNumber(totalFailures, 0)));
@@ -66,12 +69,48 @@ function cloneOutcome(value) {
   return deepCloneJson(value);
 }
 
-function countCompletedLevels(view, maxLevel) {
+function countCompletedLevels(view, maxLevel, minimum = DEFAULT_BASE_TRIALS) {
   let count = 0;
   for (let lv = 1; lv <= maxLevel; lv += 1) {
-    if (readTrialsAt(view, lv) > 0) count += 1;
+    if (readTrialsAt(view, lv) >= minimum) count += 1;
   }
   return count;
+}
+
+function seededProfile(profile, seed) {
+  const defaultSeed = DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
+  if (!profile || seed === undefined || seed === null || seed === defaultSeed) return profile;
+  return { ...profile, curveKey: `${profile.curveKey}:seed=${seed}` };
+}
+
+function curveCovers(entry, hi, baseN, targetN, fullPrecision, lo = 1) {
+  if (!entry?.view) return false;
+  for (let lv = lo; lv <= hi; lv += 1) {
+    if (readTrialsAt(entry.view, lv) < baseN) return false;
+  }
+  if (targetN > baseN) {
+    const missing = selectRefinementLevels(entry.view, hi, targetN, {
+      minLevel: lo,
+      forceFull: Boolean(fullPrecision)
+    });
+    if (missing.length > 0) return false;
+  }
+  return true;
+}
+
+function rewriteHoverRoomKey(outcome, roomKey) {
+  if (!outcome?.baseResult || !roomKey) return outcome;
+  const base = outcome.baseResult;
+  if (base.combatMeta && typeof base.combatMeta === "object") {
+    base.combatMeta.roomKey = roomKey;
+  }
+  if (base.combatInputSnapshot && typeof base.combatInputSnapshot === "object") {
+    base.combatInputSnapshot.roomKey = roomKey;
+  }
+  if (base.combatPreview?.combatInputSnapshot && typeof base.combatPreview.combatInputSnapshot === "object") {
+    base.combatPreview.combatInputSnapshot.roomKey = roomKey;
+  }
+  return outcome;
 }
 
 function isExtremeBaseStats(stats) {
@@ -92,6 +131,8 @@ export function createCurveEngine({
   getIdentity = null,
   getTargetTrials = null,
   isSurfaceActive = null,
+  isPausedByLiveCombat = null,
+  cooldownMs = BG_BATCH_COOLDOWN_MS,
   formatFailureReason = defaultFailureReason,
   formatEta = formatEtaText
 } = {}) {
@@ -107,13 +148,28 @@ export function createCurveEngine({
   let backgroundRunning = false;
   let backgroundPaused = false;
   let userPausedBackground = false;
+  let liveCombatPaused = false;
+  let lastScheduledState = null;
+  let lastScheduledOptions = null;
   let activeBackgroundSignature = "";
+  let lastNotifyAt = 0;
+  let pendingNotifyTimer = null;
   let backgroundProgress = {
     readyMonsters: 0,
     totalMonsters: 10,
     refinedMonsters: 0,
     currentMonster: "",
-    stage: "idle"
+    stage: "idle",
+    scope: "floor"
+  };
+
+  const defaultCooldownMs = Math.max(0, Math.floor(finiteNumber(cooldownMs, BG_BATCH_COOLDOWN_MS)));
+  const checkLiveCombatPaused = () => liveCombatPaused || Boolean(isPausedByLiveCombat?.());
+  const scheduleTimer = (fn, ms) =>
+    typeof win?.setTimeout === "function" ? win.setTimeout(fn, ms) : setTimeout(fn, ms);
+  const cancelTimer = (id) => {
+    if (typeof win?.clearTimeout === "function") win.clearTimeout(id);
+    else clearTimeout(id);
   };
 
   const resolveIdentity = (state = null) => {
@@ -150,11 +206,13 @@ export function createCurveEngine({
       running: backgroundRunning,
       paused: backgroundPaused,
       userPaused: userPausedBackground,
+      liveCombatPaused: checkLiveCombatPaused(),
       ...backgroundProgress
     };
   }
 
-  function notifyCurveListeners() {
+  function emitCurveListeners() {
+    lastNotifyAt = Date.now();
     const snapshot = getPrecomputeStatus();
     for (const listener of curveListeners) {
       try {
@@ -162,6 +220,34 @@ export function createCurveEngine({
       } catch {
         /* 监听异常不可中断引擎 */
       }
+    }
+  }
+
+  function notifyCurveListeners(force = false) {
+    if (destroyed || curveListeners.size === 0) return;
+    if (force) {
+      if (pendingNotifyTimer !== null) {
+        cancelTimer(pendingNotifyTimer);
+        pendingNotifyTimer = null;
+      }
+      emitCurveListeners();
+      return;
+    }
+    const elapsed = Date.now() - lastNotifyAt;
+    if (elapsed >= NOTIFY_THROTTLE_MS) {
+      if (pendingNotifyTimer !== null) {
+        cancelTimer(pendingNotifyTimer);
+        pendingNotifyTimer = null;
+      }
+      emitCurveListeners();
+      return;
+    }
+    if (pendingNotifyTimer === null) {
+      pendingNotifyTimer = scheduleTimer(() => {
+        pendingNotifyTimer = null;
+        if (!destroyed && curveListeners.size > 0) emitCurveListeners();
+      }, NOTIFY_THROTTLE_MS - elapsed);
+      if (typeof pendingNotifyTimer?.unref === "function") pendingNotifyTimer.unref();
     }
   }
 
@@ -191,7 +277,7 @@ export function createCurveEngine({
         if (!entry.fullPrecision) entry.refinedComplete = false;
       }
     }
-    notifyCurveListeners();
+    notifyCurveListeners(true);
     return value;
   }
 
@@ -264,7 +350,6 @@ export function createCurveEngine({
 
   function persistCurveEntry(entry, { throttleMs = 0 } = {}) {
     if (!entry?.key) return;
-    entry.completedLevels = countCompletedLevels(entry.view, entry.maxLevel);
     if (!curveStore || !entry.characterId) return;
     const now = Date.now();
     if (throttleMs > 0 && entry._lastPersistAt && now - entry._lastPersistAt < throttleMs) return;
@@ -465,13 +550,15 @@ export function createCurveEngine({
       chunkSize = DEFAULT_CHUNK_TRIALS,
       progressTracker = null,
       skipExistingProgress = false,
-      isRunStale = null
+      isRunStale = null,
+      tag = ""
     } = {}
   ) {
     if (!profile || !workerPool) return null;
     const lv = Math.max(1, Math.floor(finiteNumber(roomLevel, 1)));
     const goal = Math.max(1, Math.min(3000, Math.floor(finiteNumber(targetTrials, DEFAULT_BASE_TRIALS))));
-    const entry = await hydrateCombatCurve(profile, lv);
+    const effectiveProfile = seededProfile(profile, seed);
+    const entry = await hydrateCombatCurve(effectiveProfile, lv);
     if (isRunStale?.() || destroyed) return null;
 
     const existing = readLevel(entry.view, lv);
@@ -508,13 +595,19 @@ export function createCurveEngine({
           seed,
           chunkSize,
           parallel: true,
-          priority
+          priority,
+          ...(tag ? { tag } : {}),
+          ...(isRunStale ? { isCancelled: isRunStale } : {})
         },
         progressTracker
       );
       if (!deltaStats || destroyed) return readLevel(entry.view, lv);
+      if (deltaStats.trials !== goal - startIndex) return readLevel(entry.view, lv);
       if (readTrialsAt(entry.view, lv) !== startIndex) return readLevel(entry.view, lv);
       const merged = mergeIntoLevel(entry.view, lv, deltaStats);
+      if (startIndex < DEFAULT_BASE_TRIALS && merged && merged.trials >= DEFAULT_BASE_TRIALS) {
+        entry.completedLevels += 1;
+      }
       persistCurveEntry(entry);
       return merged;
     } finally {
@@ -559,7 +652,9 @@ export function createCurveEngine({
               trials: baseParams.trials,
               seed: baseParams.seed,
               parallel: baseParams.parallel !== false,
-              priority: options.priority ?? 0
+              priority: options.priority ?? 0,
+              ...(options.tag ? { tag: options.tag } : {}),
+              ...(options.isRunStale ? { isCancelled: options.isRunStale } : {})
             },
             upgradeTracker
           );
@@ -631,7 +726,8 @@ export function createCurveEngine({
         priority: options.priority ?? 0,
         seed: options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         progressTracker,
-        isRunStale: options.isRunStale
+        isRunStale: options.isRunStale,
+        tag: options.tag || ""
       });
       if (!baseStats || options.isRunStale?.()) return null;
       baseReported = true;
@@ -644,7 +740,8 @@ export function createCurveEngine({
         seed: options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
         progressTracker,
         skipExistingProgress: baseReported,
-        isRunStale: options.isRunStale
+        isRunStale: options.isRunStale,
+        tag: options.tag || ""
       });
     }
     if (!stats || options.isRunStale?.()) return null;
@@ -700,32 +797,46 @@ export function createCurveEngine({
     if (!profile) return null;
 
     const roomLevel = Math.max(1, Math.floor(positiveNumber(room.recommendedLevel, 1)));
-    const trials = normalizeCombatSimTrials(options.trials ?? HOVER_UPGRADE_COMBAT_SIM_TRIALS ?? 1000);
-    const cacheKey = `${profile.curveKey}:${roomLevel}:${trials}`;
+    const seed = options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
+    const requestedTrials = normalizeCombatSimTrials(
+      Math.max(
+        finiteNumber(options.trials, HOVER_UPGRADE_COMBAT_SIM_TRIALS ?? 1000),
+        finiteNumber(options.minTrials, 0)
+      )
+    );
+    const baseStats = await ensureCombatLevelStats(profile, roomLevel, {
+      targetTrials: requestedTrials,
+      priority: 0,
+      seed
+    }).catch(() => null);
+    const trials = normalizeCombatSimTrials(Math.max(requestedTrials, finiteNumber(baseStats?.trials, 0)));
+    const cacheKey = `${seededProfile(profile, seed).curveKey}:${roomLevel}:${trials}`;
+    const roomKey = options.roomKey || "";
 
     const hit = upgradeImpactCache.get(cacheKey);
     if (hit) {
       upgradeImpactCache.delete(cacheKey);
       upgradeImpactCache.set(cacheKey, hit);
-      return cloneOutcome(hit);
+      return rewriteHoverRoomKey(cloneOutcome(hit), roomKey);
     }
     if (upgradeInFlight.has(cacheKey)) {
-      return cloneOutcome(await upgradeInFlight.get(cacheKey));
+      return rewriteHoverRoomKey(cloneOutcome(await upgradeInFlight.get(cacheKey)), roomKey);
     }
 
     const pending = (async () => {
       const upgradeImpact = {};
       const failedUpgrades = [];
-      const seed = options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
-      const basePromise = ensureCombatLevelStats(profile, roomLevel, {
-        targetTrials: trials,
-        priority: 0,
-        seed
-      }).catch(() => null);
+      const effectiveBaseStats =
+        baseStats && baseStats.trials >= trials
+          ? baseStats
+          : await ensureCombatLevelStats(profile, roomLevel, {
+              targetTrials: trials,
+              priority: 0,
+              seed
+            }).catch(() => baseStats);
 
-      await Promise.all([
-        basePromise,
-        ...combatUpgrades.map(async ({ key, buff, level, cost }) => {
+      await Promise.all(
+        combatUpgrades.map(async ({ key, buff, level, cost }) => {
           if (cost === null) {
             upgradeImpact[key] = { level, cost: null, clearChance: null, experiencePerHour: null };
             return;
@@ -760,16 +871,16 @@ export function createCurveEngine({
             upgradeImpact[key] = { level, cost, clearChance: null, experiencePerHour: null };
           }
         })
-      ]);
+      );
 
-      const baseStats = await basePromise;
-      const baseResult = baseStats
-        ? buildCombatResultFromCurveStats(baseStats, profile, room, options.roomKey || "", { source: "curve" })
+      const baseResult = effectiveBaseStats
+        ? buildCombatResultFromCurveStats(effectiveBaseStats, profile, room, roomKey, { source: "curve" })
         : null;
       const outcome = {
         upgradeImpact,
         failedUpgrades,
         profileHash: profile.profileHash,
+        trials,
         baseResult
       };
       if (!failedUpgrades.length) {
@@ -785,7 +896,7 @@ export function createCurveEngine({
     });
 
     upgradeInFlight.set(cacheKey, pending);
-    return cloneOutcome(await pending);
+    return rewriteHoverRoomKey(cloneOutcome(await pending), roomKey);
   }
 
   // 在持锁状态下对一组等级执行 1 步前缀对齐分块，返回仍未达标需继续排队的等级列表。
@@ -827,6 +938,9 @@ export function createCurveEngine({
         const job = runnable[i];
         if (row?.stats && job && readTrialsAt(entry.view, row.level) === job.startIndex) {
           mergeIntoLevel(entry.view, row.level, row.stats);
+          if (job.startIndex === 0 && row.stats.trials > 0) {
+            entry.completedLevels += 1;
+          }
           mergedAny = true;
         }
       }
@@ -859,6 +973,7 @@ export function createCurveEngine({
       priority = 2,
       batchSize = DEFAULT_BATCH_SIZE,
       seed = DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED,
+      cooldownMs: overrideCooldownMs,
       cancelled = () => false,
       onBatchProgress = null
     } = {}
@@ -868,12 +983,13 @@ export function createCurveEngine({
     const lo = Math.max(1, Math.min(hi, Math.floor(finiteNumber(minLevel, 1))));
     const baseN = Math.max(50, Math.min(3000, Math.floor(finiteNumber(baseTrials, DEFAULT_BASE_TRIALS))));
     const targetN = Math.max(baseN, Math.min(3000, Math.floor(finiteNumber(targetTrials, 2500))));
+    const batchCooldownMs = Math.max(0, Math.floor(finiteNumber(overrideCooldownMs, defaultCooldownMs)));
     const entry = await hydrateCombatCurve(profile, hi);
     if (cancelled() || destroyed) return entry;
 
     const maxLanes =
       priority >= 2
-        ? Math.max(1, Math.min(4, Math.floor(workerPool.getParallelism() / 2)))
+        ? Math.max(1, Math.min(2, Math.floor(workerPool.getParallelism() / 2)))
         : workerPool.getParallelism();
 
     const runLevelQueue = async (initialBatches, goalTrials, chunkStep, stageName) => {
@@ -889,7 +1005,7 @@ export function createCurveEngine({
       await Promise.all(
         Array.from({ length: lanes }, async () => {
           while (!cancelled() && !destroyed) {
-            if (priority >= 2 && workerPool.hasForegroundWork?.()) {
+            if (priority >= 2 && (workerPool.hasForegroundWork?.() || checkLiveCombatPaused())) {
               await sleepMs(BG_FOREGROUND_WAIT_MS);
               continue;
             }
@@ -924,15 +1040,15 @@ export function createCurveEngine({
               }
               onBatchProgress?.({
                 stage: stageName,
-                completedLevels: countCompletedLevels(entry.view, hi),
+                completedLevels: entry.completedLevels,
                 maxLevel: hi
               });
             } finally {
               active -= 1;
               wake();
             }
-            if (priority >= 2 && !cancelled() && !destroyed) {
-              await sleepMs(BG_BATCH_COOLDOWN_MS);
+            if (priority >= 2 && batchCooldownMs > 0 && !cancelled() && !destroyed) {
+              await sleepMs(batchCooldownMs);
             }
           }
         })
@@ -961,19 +1077,22 @@ export function createCurveEngine({
     if (cancelled() || destroyed) return entry;
 
     if (targetN > baseN) {
-      const refineLevels = selectRefinementLevels(entry.view, hi, targetN, {
-        minLevel: lo,
-        forceFull: Boolean(fullPrecision)
-      });
-      const stage2Batches = chunkArray(refineLevels, Math.min(batchSize, 4));
-      await runLevelQueue(stage2Batches, targetN, DEFAULT_CHUNK_TRIALS, "stage2");
+      for (let pass = 0; pass < 6 && !cancelled() && !destroyed; pass += 1) {
+        const refineLevels = selectRefinementLevels(entry.view, hi, targetN, {
+          minLevel: lo,
+          forceFull: Boolean(fullPrecision)
+        });
+        if (!refineLevels.length) break;
+        const stage2Batches = chunkArray(refineLevels, Math.min(batchSize, 4));
+        await runLevelQueue(stage2Batches, targetN, DEFAULT_CHUNK_TRIALS, "stage2");
+      }
     }
 
     if (!cancelled() && !destroyed) {
       entry.baseTrials = Math.max(entry.baseTrials, baseN);
       entry.targetTrials = Math.max(entry.targetTrials, targetN);
       entry.fullPrecision = Boolean(fullPrecision);
-      entry.refinedComplete = true;
+      entry.refinedComplete = curveCovers(entry, hi, baseN, targetN, fullPrecision, lo);
       persistCurveEntry(entry);
     }
     return entry;
@@ -987,7 +1106,7 @@ export function createCurveEngine({
     activeBackgroundSignature = "";
     workerPool?.cancelQueuedByPriority?.(2);
     backgroundProgress = { ...backgroundProgress, stage: "paused", currentMonster: "" };
-    notifyCurveListeners();
+    notifyCurveListeners(true);
   }
 
   function stopBackgroundPrecompute() {
@@ -996,23 +1115,68 @@ export function createCurveEngine({
     backgroundRunning = false;
     backgroundPaused = false;
     activeBackgroundSignature = "";
+    lastScheduledState = null;
+    lastScheduledOptions = null;
     workerPool?.cancelQueuedByPriority?.(2);
     backgroundProgress = { ...backgroundProgress, stage: "idle", currentMonster: "" };
-    notifyCurveListeners();
+    notifyCurveListeners(true);
   }
 
-  function triggerBackgroundPrecompute(state) {
+  function setLiveCombatPaused(paused) {
+    const next = Boolean(paused);
+    if (next === liveCombatPaused) return liveCombatPaused;
+    liveCombatPaused = next;
+    if (next) {
+      workerPool?.cancelQueuedByPriority?.(2);
+      if (backgroundRunning) {
+        backgroundPaused = true;
+        backgroundProgress = { ...backgroundProgress, stage: "paused" };
+        notifyCurveListeners(true);
+      }
+    } else if (backgroundRunning) {
+      backgroundPaused = false;
+      notifyCurveListeners(true);
+    } else if (!userPausedBackground && lastScheduledState) {
+      scheduleBackgroundPrecompute(lastScheduledState, lastScheduledOptions || {});
+    }
+    return liveCombatPaused;
+  }
+
+  function triggerBackgroundPrecompute(state, options = {}) {
     userPausedBackground = false;
     const targetState = state || stateReader?.getGameState?.();
     if (!targetState?.characterLabyrinth) return;
-    scheduleBackgroundPrecompute(targetState, { force: true });
+    scheduleBackgroundPrecompute(targetState, { scope: "full", ...options, force: true });
   }
 
-  // 迷宫页门控的跨怪流水线后台预计算（P0 并发优化：10 怪统一工作池，无单怪 tail barrier）
+  function isWindowReady(entry, targetLevels, targetTrials, fullPrecision, windowMin, windowMax, isFullScope) {
+    if (!entry || !entry.hydrated || entry.maxLevel < windowMax) return false;
+    if (isFullScope) {
+      return (
+        entry.completedLevels >= windowMax &&
+        entry.refinedComplete &&
+        entry.targetTrials >= targetTrials &&
+        (!fullPrecision || entry.fullPrecision)
+      );
+    }
+    for (let i = 0; i < targetLevels.length; i += 1) {
+      if (readTrialsAt(entry.view, targetLevels[i]) < DEFAULT_BASE_TRIALS) return false;
+    }
+    if (targetTrials <= DEFAULT_BASE_TRIALS) return true;
+    const pendingRefine = selectRefinementLevels(entry.view, windowMax, targetTrials, {
+      minLevel: windowMin,
+      forceFull: Boolean(fullPrecision)
+    });
+    return pendingRefine.length === 0;
+  }
+
+  // 迷宫页门控的跨怪流水线后台预计算（默认仅预热当前楼层出现的怪物与当前层等级窗口，scope="full" 才扫 10 怪 × 1..300 级）
   function scheduleBackgroundPrecompute(state, options = {}) {
     if (destroyed || !state?.characterLabyrinth || !workerPool) return;
     const initClientData = options.initClientData || stateReader?.getInitClientData?.();
     if (!initClientData) return;
+    const scope =
+      options.scope === "full" || options.scope === "floor" ? options.scope : options.force ? "full" : "floor";
     if (options.force) userPausedBackground = false;
     if (userPausedBackground && !options.force) return;
     if (!options.force && !checkSurfaceActive()) {
@@ -1023,13 +1187,78 @@ export function createCurveEngine({
         activeBackgroundSignature = "";
         workerPool.cancelQueuedByPriority?.(2);
         backgroundProgress = { ...backgroundProgress, stage: "paused" };
-        notifyCurveListeners();
+        notifyCurveListeners(true);
       }
       return;
     }
 
     const identity = String(options.identity ?? resolveIdentity(state));
     if (!identity) return;
+
+    lastScheduledState = state;
+    lastScheduledOptions = { ...options, scope };
+    if (checkLiveCombatPaused()) {
+      if (backgroundRunning) {
+        backgroundPaused = true;
+        backgroundProgress = { ...backgroundProgress, stage: "paused" };
+        notifyCurveListeners(true);
+      }
+      return;
+    }
+
+    const floorMonsters = new Set();
+    const floorSkills = new Set();
+    const floorLevelsByMonster = new Map();
+    let floorMinRoomLevel = Infinity;
+    let floorMaxRoomLevel = 0;
+    const roomRows = Array.isArray(state.characterLabyrinth?.roomData) ? state.characterLabyrinth.roomData : [];
+    for (const row of roomRows) {
+      if (!Array.isArray(row)) continue;
+      for (const room of row) {
+        if (!room) continue;
+        const lv = Math.max(1, Math.floor(finiteNumber(room.recommendedLevel, 0)));
+        if (room.roomType === LABYRINTH_COMBAT_ROOM_TYPE && room.monsterHrid) {
+          floorMonsters.add(room.monsterHrid);
+          if (lv > 0) {
+            if (lv < floorMinRoomLevel) floorMinRoomLevel = lv;
+            if (lv > floorMaxRoomLevel) floorMaxRoomLevel = lv;
+            if (!floorLevelsByMonster.has(room.monsterHrid)) floorLevelsByMonster.set(room.monsterHrid, []);
+            floorLevelsByMonster.get(room.monsterHrid).push(lv);
+          }
+        } else if (room.roomType === LABYRINTH_SKILLING_ROOM_TYPE && room.skillHrid) {
+          floorSkills.add(room.skillHrid);
+          if (lv > 0) {
+            if (lv < floorMinRoomLevel) floorMinRoomLevel = lv;
+            if (lv > floorMaxRoomLevel) floorMaxRoomLevel = lv;
+          }
+        }
+      }
+    }
+
+    const isFullScope = scope === "full";
+    const floor = Math.max(1, Math.floor(finiteNumber(state.characterLabyrinth?.currentFloor, 1)));
+    const floorBase = Number.isFinite(floorMinRoomLevel) ? floorMinRoomLevel : floor * 20;
+    const defaultMaxLevel = Math.max(
+      DEFAULT_MAX_LEVEL,
+      floor * 20 + 40,
+      floorMaxRoomLevel > 0 ? floorMaxRoomLevel + 45 : 0
+    );
+    const windowMin = isFullScope ? 1 : Math.max(1, floorBase - 15);
+    const windowMax = isFullScope
+      ? defaultMaxLevel
+      : Math.min(defaultMaxLevel, Math.max(floorBase + 45, (floorMaxRoomLevel || floorBase) + 25));
+
+    const targetEntries = isFullScope
+      ? LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES.slice().sort((a, b) => {
+          const aHot = floorMonsters.has(a.monsterHrid) ? 0 : 1;
+          const bHot = floorMonsters.has(b.monsterHrid) ? 0 : 1;
+          return aHot - bHot;
+        })
+      : LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES.filter((a) => floorMonsters.has(a.monsterHrid));
+
+    if (!targetEntries.length && !floorSkills.size) {
+      return;
+    }
 
     const maxEnhancementByItem = options.maxEnhancementByItem || buildMaxEnhancementByItem(state);
     const labyrinthUpgradeLevels = resolveUpgradeLevelsWithStorage(
@@ -1042,70 +1271,79 @@ export function createCurveEngine({
       DEFAULT_BASE_TRIALS,
       normalizeCombatSimTrials(getTargetTrials ? getTargetTrials() : DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS)
     );
-
-    const floorMonsters = new Set();
-    const floorLevelsByMonster = new Map();
-    const roomRows = Array.isArray(state.characterLabyrinth?.roomData) ? state.characterLabyrinth.roomData : [];
-    for (const row of roomRows) {
-      if (!Array.isArray(row)) continue;
-      for (const room of row) {
-        if (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE && room.monsterHrid) {
-          floorMonsters.add(room.monsterHrid);
-          const lv = Math.max(1, Math.floor(finiteNumber(room.recommendedLevel, 1)));
-          if (!floorLevelsByMonster.has(room.monsterHrid)) floorLevelsByMonster.set(room.monsterHrid, []);
-          floorLevelsByMonster.get(room.monsterHrid).push(lv);
-        }
-      }
-    }
-
-    const floor = Math.max(1, Math.floor(finiteNumber(state.characterLabyrinth?.currentFloor, 1)));
-    const defaultMaxLevel = Math.max(DEFAULT_MAX_LEVEL, floor * 20 + 40);
-    const hotMin = Math.max(1, floor * 20 - 10);
-    const hotMax = Math.min(defaultMaxLevel, floor * 20 + 30);
-
-    const entries = LABYRINTH_AUTOMATION_COMBAT_ROOM_TYPES.slice().sort((a, b) => {
-      const aHot = floorMonsters.has(a.monsterHrid) ? 0 : 1;
-      const bHot = floorMonsters.has(b.monsterHrid) ? 0 : 1;
-      return aHot - bHot;
-    });
+    const bgCooldownMs = Math.max(0, Math.floor(finiteNumber(options.cooldownMs, defaultCooldownMs)));
 
     const providedCombatProfiles = options.combatProfiles;
     const providedSkillProfiles = options.skillProfiles;
-    const profiles = [];
-    for (const item of entries) {
-      const profile =
-        providedCombatProfiles?.get?.(item.monsterHrid) ||
-        fingerprintTracker?.extractCombatProfile?.(state, initClientData, item.monsterHrid, maxEnhancementByItem, {
+
+    // 仅构建 1 次共享 CharacterSnapshot 透传给全部怪物/技能指纹提取，消除 10-20 次重复快照分配
+    const needsAnyProfileExtraction =
+      targetEntries.some((item) => !providedCombatProfiles?.get?.(item.monsterHrid)) ||
+      (Boolean(skillingSolver?.getSkillingCurve) &&
+        (isFullScope
+          ? LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES.some((item) => !providedSkillProfiles?.get?.(item.skillHrid))
+          : [...floorSkills].some((hrid) => !providedSkillProfiles?.get?.(hrid))));
+    const sharedSnapshot = needsAnyProfileExtraction
+      ? options.snapshot ||
+        createCharacterSnapshot(state, initClientData, {
+          storage,
+          maxEnhancementByItem,
           labyrinthUpgradeLevels,
           identity
-        });
-      if (profile) profiles.push(profile);
-    }
-    if (!profiles.length) return;
+        })
+      : options.snapshot || null;
+    const gameDataHash = options.gameDataHash || fingerprintTracker?.getSyncGameDataHash?.(initClientData) || "";
+    const sharedProfileOpts = {
+      labyrinthUpgradeLevels,
+      identity,
+      ...(sharedSnapshot ? { snapshot: sharedSnapshot } : {}),
+      ...(gameDataHash ? { gameDataHash } : {})
+    };
 
-    // 同步预热 10 个生活技能 1..defaultMaxLevel 精确曲线（总计约 3ms）
+    // 同步预热生活技能精确曲线（floor 模式仅预热本层出现技能，full 模式预热全部 10 技能）
     if (skillingSolver?.getSkillingCurve) {
-      for (const item of LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES) {
+      const skillEntries = isFullScope
+        ? LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES
+        : LABYRINTH_AUTOMATION_SKILL_ROOM_TYPES.filter((item) => floorSkills.has(item.skillHrid));
+      for (const item of skillEntries) {
         const skProfile =
           providedSkillProfiles?.get?.(item.skillHrid) ||
-          fingerprintTracker?.extractSkillingProfile?.(state, initClientData, item.skillHrid, maxEnhancementByItem, {
-            labyrinthUpgradeLevels
-          });
+          fingerprintTracker?.extractSkillingProfile?.(
+            state,
+            initClientData,
+            item.skillHrid,
+            maxEnhancementByItem,
+            sharedProfileOpts
+          );
         if (skProfile) skillingSolver.getSkillingCurve(skProfile, defaultMaxLevel);
       }
     }
 
+    if (!targetEntries.length) return;
+
+    const profiles = [];
+    for (const item of targetEntries) {
+      const profile =
+        providedCombatProfiles?.get?.(item.monsterHrid) ||
+        fingerprintTracker?.extractCombatProfile?.(
+          state,
+          initClientData,
+          item.monsterHrid,
+          maxEnhancementByItem,
+          sharedProfileOpts
+        );
+      if (profile) profiles.push(profile);
+    }
+    if (!profiles.length) return;
+
+    const windowLevelList = [];
+    if (!isFullScope) {
+      for (let lv = windowMin; lv <= windowMax; lv += 1) windowLevelList.push(lv);
+    }
+
     const allReady = profiles.every((p) => {
       const e = getCombatCurveSync(p);
-      return (
-        e &&
-        e.hydrated &&
-        e.maxLevel >= defaultMaxLevel &&
-        e.completedLevels >= defaultMaxLevel &&
-        e.refinedComplete &&
-        e.targetTrials >= targetTrials &&
-        (!fullPrecision || e.fullPrecision)
-      );
+      return isWindowReady(e, windowLevelList, targetTrials, fullPrecision, windowMin, windowMax, isFullScope);
     });
     if (allReady) {
       backgroundRunning = false;
@@ -1116,14 +1354,15 @@ export function createCurveEngine({
         totalMonsters: profiles.length,
         refinedMonsters: profiles.length,
         currentMonster: "",
-        stage: "ready"
+        stage: "ready",
+        scope
       };
-      notifyCurveListeners();
+      notifyCurveListeners(true);
       return;
     }
 
     const stableKeys = profiles.map((p) => p.curveKey).sort();
-    const runSignature = `${stableKeys.join(",")}|${targetTrials}|${fullPrecision}|${defaultMaxLevel}`;
+    const runSignature = `${scope}|${windowMin}-${windowMax}|${stableKeys.join(",")}|${targetTrials}|${fullPrecision}|${defaultMaxLevel}`;
     if (backgroundRunning && activeBackgroundSignature === runSignature) return;
 
     workerPool.cancelQueuedByPriority?.(2);
@@ -1132,6 +1371,8 @@ export function createCurveEngine({
     backgroundRunning = true;
     backgroundPaused = false;
     const seed = options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
+    const hotMin = Math.max(windowMin, floorBase - 5);
+    const hotMax = Math.min(windowMax, (floorMaxRoomLevel || floorBase) + 15);
     const isCancelled = () =>
       destroyed ||
       runId !== backgroundRunId ||
@@ -1145,30 +1386,15 @@ export function createCurveEngine({
           totalMonsters: profiles.length,
           refinedMonsters: 0,
           currentMonster: "",
-          stage: "hydrating"
+          stage: "hydrating",
+          scope
         };
-        notifyCurveListeners();
+        notifyCurveListeners(true);
 
         const hydratedEntries = await Promise.all(profiles.map((p) => hydrateCombatCurve(p, defaultMaxLevel)));
         if (isCancelled()) return;
 
-        const recount = () => {
-          let ready = 0;
-          let refined = 0;
-          for (const e of hydratedEntries) {
-            e.completedLevels = countCompletedLevels(e.view, defaultMaxLevel);
-            if (e.completedLevels >= defaultMaxLevel) ready += 1;
-            if (e.refinedComplete && e.targetTrials >= targetTrials && (!fullPrecision || e.fullPrecision)) {
-              refined += 1;
-            }
-          }
-          backgroundProgress.readyMonsters = ready;
-          backgroundProgress.refinedMonsters = refined;
-        };
-        recount();
-        notifyCurveListeners();
-
-        // 构建跨全部怪物的统一三级流水线队列（热区 -> 全区 baseTrials -> 动态解锁精化 Stage 2）
+        // 构建跨目标怪物的统一三级流水线队列，并以 O(1) 增量计数替代 10×300 全表重扫
         const hotQueue = [];
         const stage1Queue = [];
         const stage2Queue = [];
@@ -1178,12 +1404,45 @@ export function createCurveEngine({
           while (waiters.length) waiters.shift()();
         };
 
+        const checkMonsterStage1Ready = (ms) => {
+          if (isFullScope) return ms.entry.completedLevels >= defaultMaxLevel;
+          return ms.stage1Pending === 0;
+        };
+
+        const checkMonsterRefinedReady = (ms) => {
+          if (isFullScope) {
+            return Boolean(
+              ms.entry.refinedComplete &&
+              ms.entry.targetTrials >= targetTrials &&
+              (!fullPrecision || ms.entry.fullPrecision)
+            );
+          }
+          return ms.windowDone;
+        };
+
+        const syncMonsterCounters = (ms) => {
+          const isReady = checkMonsterStage1Ready(ms);
+          if (isReady !== ms.wasReady) {
+            ms.wasReady = isReady;
+            backgroundProgress.readyMonsters += isReady ? 1 : -1;
+          }
+          const isRefined = checkMonsterRefinedReady(ms);
+          if (isRefined !== ms.wasRefined) {
+            ms.wasRefined = isRefined;
+            backgroundProgress.refinedMonsters += isRefined ? 1 : -1;
+          }
+        };
+
         const markMonsterComplete = (ms) => {
+          ms.windowDone = true;
           ms.entry.baseTrials = Math.max(ms.entry.baseTrials, DEFAULT_BASE_TRIALS);
-          ms.entry.targetTrials = Math.max(ms.entry.targetTrials, targetTrials);
-          ms.entry.fullPrecision = Boolean(fullPrecision);
-          ms.entry.refinedComplete = true;
+          if (isFullScope) {
+            ms.entry.targetTrials = Math.max(ms.entry.targetTrials, targetTrials);
+            ms.entry.fullPrecision = Boolean(fullPrecision);
+            ms.entry.refinedComplete = true;
+          }
           persistCurveEntry(ms.entry);
+          syncMonsterCounters(ms);
         };
 
         const unlockStage2ForMonster = (ms) => {
@@ -1192,17 +1451,16 @@ export function createCurveEngine({
           persistCurveEntry(ms.entry);
           const needsRefine =
             targetTrials > DEFAULT_BASE_TRIALS &&
-            (!ms.entry.refinedComplete ||
+            (!isFullScope ||
+              !ms.entry.refinedComplete ||
               ms.entry.targetTrials < targetTrials ||
               (fullPrecision && !ms.entry.fullPrecision));
           if (!needsRefine) {
-            if (ms.entry.completedLevels >= defaultMaxLevel && targetTrials <= DEFAULT_BASE_TRIALS) {
-              markMonsterComplete(ms);
-            }
+            if (checkMonsterStage1Ready(ms)) markMonsterComplete(ms);
             return;
           }
-          const refineLevels = selectRefinementLevels(ms.entry.view, defaultMaxLevel, targetTrials, {
-            minLevel: 1,
+          const refineLevels = selectRefinementLevels(ms.entry.view, windowMax, targetTrials, {
+            minLevel: windowMin,
             forceFull: Boolean(fullPrecision)
           });
           if (!refineLevels.length) {
@@ -1221,31 +1479,38 @@ export function createCurveEngine({
           const entry = hydratedEntries[i];
           const hotSeen = new Set();
           const hotLevels = [];
-          for (let lv = hotMin; lv <= hotMax; lv += 1) {
-            hotSeen.add(lv);
-            if (readTrialsAt(entry.view, lv) < DEFAULT_BASE_TRIALS) hotLevels.push(lv);
-          }
           for (const lv of floorLevelsByMonster.get(profile.monsterHrid) || []) {
             if (lv >= 1 && lv <= defaultMaxLevel && !hotSeen.has(lv)) {
               hotSeen.add(lv);
               if (readTrialsAt(entry.view, lv) < DEFAULT_BASE_TRIALS) hotLevels.push(lv);
             }
           }
+          for (let lv = hotMin; lv <= hotMax; lv += 1) {
+            if (!hotSeen.has(lv)) {
+              hotSeen.add(lv);
+              if (readTrialsAt(entry.view, lv) < DEFAULT_BASE_TRIALS) hotLevels.push(lv);
+            }
+          }
           const restLevels = [];
-          for (let lv = 1; lv <= defaultMaxLevel; lv += 1) {
+          for (let lv = windowMin; lv <= windowMax; lv += 1) {
             if (!hotSeen.has(lv) && readTrialsAt(entry.view, lv) < DEFAULT_BASE_TRIALS) restLevels.push(lv);
           }
           const hotBatches = chunkArray(hotLevels, DEFAULT_BATCH_SIZE);
           const restBatches = chunkArray(restLevels, DEFAULT_BATCH_SIZE);
-          return {
+          const ms = {
             profile,
             entry,
             hotBatches,
             restBatches,
             stage1Pending: hotBatches.length + restBatches.length,
             stage2Pending: 0,
-            stage2Unlocked: false
+            stage2Unlocked: false,
+            windowDone: false,
+            wasReady: false,
+            wasRefined: false
           };
+          syncMonsterCounters(ms);
+          return ms;
         });
 
         for (const ms of monsterStates) {
@@ -1257,14 +1522,15 @@ export function createCurveEngine({
         for (const ms of monsterStates) {
           if (ms.stage1Pending === 0) unlockStage2ForMonster(ms);
         }
+        notifyCurveListeners(true);
 
-        const lanes = Math.max(1, Math.min(4, Math.floor(workerPool.getParallelism() / 2)));
+        const lanes = Math.max(1, Math.min(2, Math.floor(workerPool.getParallelism() / 2)));
         let activeInFlight = 0;
 
         await Promise.all(
           Array.from({ length: lanes }, async () => {
             while (!isCancelled()) {
-              if (workerPool.hasForegroundWork?.()) {
+              if (workerPool.hasForegroundWork?.() || checkLiveCombatPaused()) {
                 await sleepMs(BG_FOREGROUND_WAIT_MS);
                 continue;
               }
@@ -1287,7 +1553,7 @@ export function createCurveEngine({
 
               backgroundProgress.currentMonster = ms.profile.monsterHrid;
               backgroundProgress.stage = isStage2 ? "stage2" : "stage1";
-              notifyCurveListeners();
+              notifyCurveListeners(false);
 
               try {
                 const { mergedAny, remainingLevels } = await executeBatchLevels(
@@ -1301,7 +1567,7 @@ export function createCurveEngine({
                   isCancelled
                 );
                 if (mergedAny) {
-                  persistCurveEntry(ms.entry, { throttleMs: 1000 });
+                  persistCurveEntry(ms.entry, { throttleMs: 2500 });
                 }
                 if (isStage2) {
                   if (remainingLevels.length && !isCancelled()) {
@@ -1322,22 +1588,30 @@ export function createCurveEngine({
                     }
                   }
                 }
-                recount();
-                notifyCurveListeners();
+                syncMonsterCounters(ms);
+                notifyCurveListeners(false);
+              } catch (err) {
+                if (checkLiveCombatPaused() && !isCancelled()) {
+                  if (stage === "stage1-hot") hotQueue.unshift(item);
+                  else if (isStage2) stage2Queue.unshift(item);
+                  else stage1Queue.unshift(item);
+                } else {
+                  throw err;
+                }
               } finally {
                 activeInFlight -= 1;
                 wakeWaiters();
               }
 
-              if (!isCancelled()) {
-                await sleepMs(BG_BATCH_COOLDOWN_MS);
+              if (!isCancelled() && bgCooldownMs > 0) {
+                await sleepMs(bgCooldownMs);
               }
             }
           })
         );
 
         if (!isCancelled()) {
-          recount();
+          for (const ms of monsterStates) syncMonsterCounters(ms);
           backgroundProgress.currentMonster = "";
           backgroundProgress.stage = "ready";
           void curveStore?.flush?.();
@@ -1352,7 +1626,7 @@ export function createCurveEngine({
             backgroundProgress.stage = "paused";
           }
           workerPool.scheduleIdleRelease?.(60000);
-          notifyCurveListeners();
+          notifyCurveListeners(true);
         }
       }
     })();
@@ -1373,6 +1647,10 @@ export function createCurveEngine({
   function dispose() {
     if (destroyed) return;
     destroyed = true;
+    if (pendingNotifyTimer !== null) {
+      cancelTimer(pendingNotifyTimer);
+      pendingNotifyTimer = null;
+    }
     stopBackgroundPrecompute();
     win?.removeEventListener?.("pagehide", onPageHide);
     doc?.removeEventListener?.("visibilitychange", onVisibilityChange);
@@ -1390,6 +1668,7 @@ export function createCurveEngine({
     getPrecomputeStatus,
     getFullPrecisionSetting,
     setFullPrecisionSetting,
+    setLiveCombatPaused,
     hydrateCombatCurve,
     getCombatCurveSync,
     lookupCombatLevelSync,

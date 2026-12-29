@@ -201,6 +201,32 @@ export function createAnnotationView({
 
   const summaryBox = doc.createElement("div");
   summaryBox.className = "mwi-lab-marks-summary";
+  const summaryRow1 = doc.createElement("div");
+  summaryRow1.className = "mwi-lab-marks-summary-row";
+  const summaryPrimaryWrap = doc.createElement("span");
+  const summaryPrimaryVal = doc.createElement("b");
+  summaryPrimaryVal.className = "mwi-lab-marks-c-primary";
+  const summaryFogVal = doc.createElement("span");
+  summaryPrimaryWrap.append("主线 ", summaryPrimaryVal, summaryFogVal);
+  const summaryAltWrap = doc.createElement("span");
+  const summaryAltVal = doc.createElement("b");
+  summaryAltVal.className = "mwi-lab-marks-c-alt";
+  summaryAltWrap.append("备选 ", summaryAltVal);
+  summaryRow1.append(summaryPrimaryWrap, summaryAltWrap);
+
+  const summaryRow2 = doc.createElement("div");
+  summaryRow2.className = "mwi-lab-marks-summary-row";
+  const summaryShroudWrap = doc.createElement("span");
+  const summaryShroudVal = doc.createElement("b");
+  summaryShroudVal.className = "mwi-lab-marks-c-shroud";
+  summaryShroudWrap.append("斗篷 ", summaryShroudVal);
+  const summaryBeaconWrap = doc.createElement("span");
+  const summaryBeaconVal = doc.createElement("b");
+  summaryBeaconVal.className = "mwi-lab-marks-c-beacon";
+  const summaryBeaconExtra = doc.createElement("span");
+  summaryBeaconWrap.append("灯 ", summaryBeaconVal, summaryBeaconExtra);
+  summaryRow2.append(summaryShroudWrap, summaryBeaconWrap);
+  summaryBox.append(summaryRow1, summaryRow2);
 
   const hint = doc.createElement("p");
   hint.className = "mwi-lab-marks-hint";
@@ -282,7 +308,8 @@ export function createAnnotationView({
   hoverPath.setAttribute("stroke-linejoin", "round");
   hoverPath.setAttribute("opacity", "0.6");
   hoverSvg.append(hoverPath);
-  const hoverBeaconNodes = [];
+  const hoverBeaconPool = [];
+  let activeHoverBeaconCount = 0;
 
   let currentMap = null;
   let currentFloorKey = null;
@@ -297,6 +324,11 @@ export function createAnnotationView({
   let showBeaconRange = true;
   let dragState = null;
   let hoverId = null;
+  let hoverRafId = null;
+  let pendingHoverX = 0;
+  let pendingHoverY = 0;
+  let resizeRafId = null;
+  let lastPanelSig = "";
 
   // P1 几何与脏格缓存
   let cachedRects = null;
@@ -307,6 +339,28 @@ export function createAnnotationView({
   let lastPrimarySig = "";
   let lastAltSig = "";
   const cellLayers = new Map();
+  const EMPTY_SET = new Set();
+
+  function cancelHoverRaf() {
+    if (hoverRafId !== null) {
+      win?.cancelAnimationFrame?.(hoverRafId);
+      hoverRafId = null;
+    }
+  }
+
+  function hideHoverBeacons() {
+    for (let i = 0; i < activeHoverBeaconCount; i += 1) {
+      if (hoverBeaconPool[i].parentElement) hoverBeaconPool[i].remove();
+    }
+    activeHoverBeaconCount = 0;
+  }
+
+  function hasAnyBeaconSticker() {
+    for (const kind of Object.values(data.stickers)) {
+      if (kind === "beacon") return true;
+    }
+    return false;
+  }
 
   function invalidateRectsCache() {
     cachedRects = null;
@@ -406,10 +460,11 @@ export function createAnnotationView({
   }
 
   function clearHover() {
+    cancelHoverRaf();
     hoverId = null;
     if (hoverBox.parentElement) hoverBox.remove();
     if (hoverSvg.parentElement) hoverSvg.remove();
-    while (hoverBeaconNodes.length) hoverBeaconNodes.pop().remove();
+    hideHoverBeacons();
   }
 
   function clearCellLayer(entry) {
@@ -479,11 +534,11 @@ export function createAnnotationView({
   }
 
   function renderHover() {
-    while (hoverBeaconNodes.length) hoverBeaconNodes.pop().remove();
     if (hoverSvg.parentElement) hoverSvg.remove();
 
     const grid = currentMap?.grid;
     if (!grid || !marking || dragState || hoverId === null || !currentMap.nodes[hoverId]) {
+      hideHoverBeacons();
       if (hoverBox.parentElement) hoverBox.remove();
       return;
     }
@@ -495,42 +550,54 @@ export function createAnnotationView({
 
     if (activeTool === "beacon" && showBeaconRange) {
       const previewCells = beaconPreviewCells({ stickers: { [hoverId]: "beacon" } }, currentMap);
+      let idx = 0;
       for (const targetId of previewCells) {
         const targetNode = currentMap.nodes[targetId];
         if (!targetNode) continue;
-        const glow = doc.createElement("span");
-        glow.className = "mwi-lab-mark-hover-beacon";
-        glow.dataset.mwiLabMark = "true";
-        glow.dataset.mwiLabMarkHover = "true";
-        glow.setAttribute("aria-hidden", "true");
-        targetNode.append(glow);
-        hoverBeaconNodes.push(glow);
+        let glow = hoverBeaconPool[idx];
+        if (!glow) {
+          glow = doc.createElement("span");
+          glow.className = "mwi-lab-mark-hover-beacon";
+          glow.dataset.mwiLabMark = "true";
+          glow.dataset.mwiLabMarkHover = "true";
+          glow.setAttribute("aria-hidden", "true");
+          hoverBeaconPool.push(glow);
+        }
+        if (glow.parentElement !== targetNode) targetNode.append(glow);
+        idx += 1;
       }
-    } else if (activeTool === "path") {
-      const currentRoute = data.routes[routeSlot];
-      if (currentRoute.length >= 1) {
-        const preview = stepPath(data, routeSlot, hoverId, true, currentMap.size);
-        const nextRoute = preview.data.routes[routeSlot];
-        if (preview.changed && nextRoute.length > currentRoute.length) {
-          const added = nextRoute.slice(currentRoute.length - 1);
-          const { centers, size: gridDim } = ensureCenterGeometry();
-          const offset = routeSlot === "alt" ? 3 : 0;
-          const pts = added.map((id) => {
-            const [x, y] = centers[id];
-            return [x + offset, y + offset];
-          });
-          hoverSvg.setAttribute("viewBox", `0 0 ${gridDim.width} ${gridDim.height}`);
-          hoverPath.setAttribute("stroke", routeSlot === "alt" ? "#c084fc" : "#91d8e4");
-          hoverPath.setAttribute("d", buildSmoothPath(pts));
-          if (hoverSvg.parentElement !== grid) grid.append(hoverSvg);
+      for (let i = idx; i < activeHoverBeaconCount; i += 1) {
+        if (hoverBeaconPool[i].parentElement) hoverBeaconPool[i].remove();
+      }
+      activeHoverBeaconCount = idx;
+    } else {
+      hideHoverBeacons();
+      if (activeTool === "path") {
+        const currentRoute = data.routes[routeSlot];
+        if (currentRoute.length >= 1) {
+          const preview = stepPath(data, routeSlot, hoverId, true, currentMap.size);
+          const nextRoute = preview.data.routes[routeSlot];
+          if (preview.changed && nextRoute.length > currentRoute.length) {
+            const added = nextRoute.slice(currentRoute.length - 1);
+            const { centers, size: gridDim } = ensureCenterGeometry();
+            const offset = routeSlot === "alt" ? 3 : 0;
+            const pts = added.map((id) => {
+              const [x, y] = centers[id];
+              return [x + offset, y + offset];
+            });
+            hoverSvg.setAttribute("viewBox", `0 0 ${gridDim.width} ${gridDim.height}`);
+            hoverPath.setAttribute("stroke", routeSlot === "alt" ? "#c084fc" : "#91d8e4");
+            hoverPath.setAttribute("d", buildSmoothPath(pts));
+            if (hoverSvg.parentElement !== grid) grid.append(hoverSvg);
+          }
         }
       }
     }
   }
 
-  function updateHover(clientX, clientY) {
+  function updateHover(clientX, clientY, hitOptions = { skipOriginCheck: true }) {
     if (!marking || dragState || !currentMap) return;
-    const nextHover = hitCellId(clientX, clientY);
+    const nextHover = hitCellId(clientX, clientY, hitOptions);
     if (nextHover === hoverId) return;
     hoverId = nextHover;
     renderHover();
@@ -603,7 +670,19 @@ export function createAnnotationView({
   function onShieldPointerMove(event) {
     if (!marking || !currentMap) return;
     if (!dragState) {
-      updateHover(event.clientX, event.clientY);
+      pendingHoverX = event.clientX;
+      pendingHoverY = event.clientY;
+      if (typeof win?.requestAnimationFrame === "function") {
+        if (hoverRafId === null) {
+          hoverRafId = win.requestAnimationFrame(() => {
+            hoverRafId = null;
+            if (!marking || dragState || !currentMap) return;
+            updateHover(pendingHoverX, pendingHoverY, { skipOriginCheck: true });
+          });
+        }
+      } else {
+        updateHover(pendingHoverX, pendingHoverY, { skipOriginCheck: true });
+      }
       return;
     }
     event.preventDefault();
@@ -813,8 +892,17 @@ export function createAnnotationView({
 
   const onViewportScrollOrResize = (event) => {
     if (event?.type === "resize") {
-      invalidateGeometryCache();
-      if (currentMap && visible) syncSvgPaths(true);
+      if (typeof win?.requestAnimationFrame === "function") {
+        if (resizeRafId !== null) return;
+        resizeRafId = win.requestAnimationFrame(() => {
+          resizeRafId = null;
+          invalidateGeometryCache();
+          if (currentMap && visible) syncSvgPaths(true);
+        });
+      } else {
+        invalidateGeometryCache();
+        if (currentMap && visible) syncSvgPaths(true);
+      }
       return;
     }
     if (!boundGrid) return;
@@ -838,6 +926,7 @@ export function createAnnotationView({
   editButton.addEventListener("click", () => setMarking(!marking));
   rangeCheck.addEventListener("change", () => {
     showBeaconRange = rangeCheck.checked;
+    lastPanelSig = "";
     renderGrid();
   });
   undoButton.addEventListener("click", undo);
@@ -846,72 +935,171 @@ export function createAnnotationView({
   doc.addEventListener("pointerdown", onDocumentPointerDown);
   win?.addEventListener?.("keydown", onWindowKeyDown);
   win?.addEventListener?.("resize", onViewportScrollOrResize);
-  win?.addEventListener?.("scroll", onViewportScrollOrResize, true);
+  win?.addEventListener?.("scroll", onViewportScrollOrResize, { capture: true, passive: true });
 
-  function renderPanel() {
+  function buildSummaryWithBeacons(precomputedBeaconCells) {
+    if (precomputedBeaconCells) {
+      const primary = data.routes.primary;
+      const alt = data.routes.alt;
+      let shrouds = 0;
+      let beacons = 0;
+      let stickerCount = 0;
+      for (const kind of Object.values(data.stickers)) {
+        stickerCount += 1;
+        if (kind === "shroud") shrouds += 1;
+        else if (kind === "beacon") beacons += 1;
+      }
+      const cells = Array.isArray(currentMap?.cells) ? currentMap.cells : [];
+      let fogInPrimary = 0;
+      for (const id of primary) {
+        const cell = cells[id];
+        if (cell && !cell.revealed && !cell.visited && cell.type !== "exit") fogInPrimary += 1;
+      }
+      return {
+        primarySteps: primary.length,
+        altSteps: alt.length,
+        fogInPrimary,
+        shrouds,
+        beacons,
+        stickerCount,
+        beaconRevealCount: precomputedBeaconCells.size,
+        shroudRemaining: Number.isInteger(currentMap?.shroudCount) ? currentMap.shroudCount : null,
+        beaconRemaining: Number.isInteger(currentMap?.beaconAdvice?.remaining)
+          ? currentMap.beaconAdvice.remaining
+          : null
+      };
+    }
+    return summarize(data, currentMap);
+  }
+
+  function renderPanel(precomputedBeaconCells = null) {
     const disabled = !currentMap;
-    const summary = summarize(data, currentMap);
     const hasAny = !isEmpty(data);
+    const editDisabled = disabled || Boolean(currentMap?.beaconMode || currentMap?.shroudMode);
 
-    container.dataset.editing = String(marking);
-    body.hidden = !marking;
+    if (!marking) {
+      const stickerCount = Object.keys(data.stickers).length;
+      const primarySteps = data.routes.primary.length;
+      const altSteps = data.routes.alt.length;
+      const panelSig = `collapsed|${disabled ? 1 : 0}|${editDisabled ? 1 : 0}|${visible ? 1 : 0}|${
+        hasAny ? 1 : 0
+      }|${stickerCount}|${primarySteps}|${altSteps}`;
+      if (panelSig === lastPanelSig) return;
+      lastPanelSig = panelSig;
 
-    editButton.disabled = disabled || Boolean(currentMap?.beaconMode || currentMap?.shroudMode);
-    editButton.textContent = marking ? "完成标记" : "开始标记";
-    editButton.setAttribute("aria-pressed", String(marking));
+      if (container.dataset.editing !== "false") container.dataset.editing = "false";
+      if (!body.hidden) body.hidden = true;
 
-    eyeButton.disabled = disabled || !hasAny;
-    eyeButton.setAttribute("aria-pressed", String(visible));
+      if (editButton.disabled !== editDisabled) editButton.disabled = editDisabled;
+      if (editButton.textContent !== "开始标记") editButton.textContent = "开始标记";
+      if (editButton.getAttribute("aria-pressed") !== "false") editButton.setAttribute("aria-pressed", "false");
+
+      const eyeDisabled = disabled || !hasAny;
+      if (eyeButton.disabled !== eyeDisabled) eyeButton.disabled = eyeDisabled;
+      const visStr = String(visible);
+      if (eyeButton.getAttribute("aria-pressed") !== visStr) eyeButton.setAttribute("aria-pressed", visStr);
+      const eyeLabel = visible ? "隐藏地图标记" : "显示地图标记";
+      setElementTooltip(eyeButton, eyeLabel);
+      if (eyeButton.getAttribute("aria-label") !== eyeLabel) eyeButton.setAttribute("aria-label", eyeLabel);
+      if (eyeButton.dataset.visible !== visStr) eyeButton.dataset.visible = visStr;
+
+      if (!hasAny) {
+        if (countPill.textContent !== "未标记") countPill.textContent = "未标记";
+        if (countPill.dataset.empty !== "true") countPill.dataset.empty = "true";
+      } else {
+        const parts = [];
+        if (stickerCount) parts.push(`${stickerCount}贴纸`);
+        if (primarySteps) parts.push(`${primarySteps}步`);
+        if (!primarySteps && altSteps) parts.push(`备选${altSteps}步`);
+        const pillText = parts.join(" · ");
+        if (countPill.textContent !== pillText) countPill.textContent = pillText;
+        if (countPill.dataset.empty !== "false") countPill.dataset.empty = "false";
+      }
+      return;
+    }
+
+    const summary = buildSummaryWithBeacons(precomputedBeaconCells);
+    const panelSig = `open|${disabled ? 1 : 0}|${editDisabled ? 1 : 0}|${visible ? 1 : 0}|${hasAny ? 1 : 0}|${activeTool}|${routeSlot}|${
+      showBeaconRange ? 1 : 0
+    }|${history.length}|${summary.stickerCount}|${summary.primarySteps}|${summary.altSteps}|${summary.fogInPrimary}|${summary.shrouds}|${
+      summary.beacons
+    }|${summary.beaconRevealCount}|${summary.shroudRemaining ?? ""}|${summary.beaconRemaining ?? ""}`;
+    if (panelSig === lastPanelSig) return;
+    lastPanelSig = panelSig;
+
+    if (container.dataset.editing !== "true") container.dataset.editing = "true";
+    if (body.hidden) body.hidden = false;
+
+    if (editButton.disabled !== editDisabled) editButton.disabled = editDisabled;
+    if (editButton.textContent !== "完成标记") editButton.textContent = "完成标记";
+    if (editButton.getAttribute("aria-pressed") !== "true") editButton.setAttribute("aria-pressed", "true");
+
+    const eyeDisabled = disabled || !hasAny;
+    if (eyeButton.disabled !== eyeDisabled) eyeButton.disabled = eyeDisabled;
+    const visStr = String(visible);
+    if (eyeButton.getAttribute("aria-pressed") !== visStr) eyeButton.setAttribute("aria-pressed", visStr);
     const eyeLabel = visible ? "隐藏地图标记" : "显示地图标记";
     setElementTooltip(eyeButton, eyeLabel);
-    eyeButton.setAttribute("aria-label", eyeLabel);
-    eyeButton.dataset.visible = String(visible);
+    if (eyeButton.getAttribute("aria-label") !== eyeLabel) eyeButton.setAttribute("aria-label", eyeLabel);
+    if (eyeButton.dataset.visible !== visStr) eyeButton.dataset.visible = visStr;
 
     if (!hasAny) {
-      countPill.textContent = "未标记";
-      countPill.dataset.empty = "true";
+      if (countPill.textContent !== "未标记") countPill.textContent = "未标记";
+      if (countPill.dataset.empty !== "true") countPill.dataset.empty = "true";
     } else {
       const parts = [];
       if (summary.stickerCount) parts.push(`${summary.stickerCount}贴纸`);
       if (summary.primarySteps) parts.push(`${summary.primarySteps}步`);
       if (!summary.primarySteps && summary.altSteps) parts.push(`备选${summary.altSteps}步`);
-      countPill.textContent = parts.join(" · ");
-      countPill.dataset.empty = "false";
+      const pillText = parts.join(" · ");
+      if (countPill.textContent !== pillText) countPill.textContent = pillText;
+      if (countPill.dataset.empty !== "false") countPill.dataset.empty = "false";
     }
 
     for (const [id, btn] of toolButtons.entries()) {
-      const active = activeTool === id;
-      btn.dataset.active = String(active);
-      btn.setAttribute("aria-pressed", String(active));
+      const activeStr = String(activeTool === id);
+      if (btn.dataset.active !== activeStr) btn.dataset.active = activeStr;
+      if (btn.getAttribute("aria-pressed") !== activeStr) btn.setAttribute("aria-pressed", activeStr);
     }
-    shield.dataset.tool = activeTool;
+    if (shield.dataset.tool !== activeTool) shield.dataset.tool = activeTool;
 
-    routeRow.hidden = activeTool !== "path";
+    const nextRouteHidden = activeTool !== "path";
+    if (routeRow.hidden !== nextRouteHidden) routeRow.hidden = nextRouteHidden;
     for (const [slotId, btn] of slotButtons.entries()) {
-      const active = routeSlot === slotId;
-      btn.dataset.active = String(active);
-      btn.setAttribute("aria-pressed", String(active));
+      const activeStr = String(routeSlot === slotId);
+      if (btn.dataset.active !== activeStr) btn.dataset.active = activeStr;
+      if (btn.getAttribute("aria-pressed") !== activeStr) btn.setAttribute("aria-pressed", activeStr);
     }
 
-    rangeCheck.checked = showBeaconRange;
-    undoButton.disabled = !history.length;
-    clearButton.disabled = !hasAny;
+    if (rangeCheck.checked !== showBeaconRange) rangeCheck.checked = showBeaconRange;
+    const undoDisabled = !history.length;
+    if (undoButton.disabled !== undoDisabled) undoButton.disabled = undoDisabled;
+    const clearDisabled = !hasAny;
+    if (clearButton.disabled !== clearDisabled) clearButton.disabled = clearDisabled;
 
     const shroudSuffix = summary.shroudRemaining !== null ? `/余${summary.shroudRemaining}` : "";
     const beaconSuffix = summary.beaconRemaining !== null ? `/余${summary.beaconRemaining}` : "";
     const shroudOver = summary.shroudRemaining !== null && summary.shrouds > summary.shroudRemaining;
     const beaconOver = summary.beaconRemaining !== null && summary.beacons > summary.beaconRemaining;
-    const beaconExtra = summary.beaconRevealCount > 0 ? ` (+${summary.beaconRevealCount}格)` : "";
 
-    summaryBox.innerHTML =
-      `<div class="mwi-lab-marks-summary-row">` +
-      `<span>主线 <b class="mwi-lab-marks-c-primary">${summary.primarySteps}格</b>${summary.fogInPrimary ? `(暗${summary.fogInPrimary})` : ""}</span>` +
-      `<span>备选 <b class="mwi-lab-marks-c-alt">${summary.altSteps}格</b></span>` +
-      `</div>` +
-      `<div class="mwi-lab-marks-summary-row">` +
-      `<span>斗篷 <b class="${shroudOver ? "mwi-lab-marks-c-warn" : "mwi-lab-marks-c-shroud"}">${summary.shrouds}${shroudSuffix}</b></span>` +
-      `<span>灯 <b class="${beaconOver ? "mwi-lab-marks-c-warn" : "mwi-lab-marks-c-beacon"}">${summary.beacons}${beaconSuffix}</b>${beaconExtra}</span>` +
-      `</div>`;
+    const nextPrimaryText = `${summary.primarySteps}格`;
+    if (summaryPrimaryVal.textContent !== nextPrimaryText) summaryPrimaryVal.textContent = nextPrimaryText;
+    const nextFogText = summary.fogInPrimary ? `(暗${summary.fogInPrimary})` : "";
+    if (summaryFogVal.textContent !== nextFogText) summaryFogVal.textContent = nextFogText;
+    const nextAltText = `${summary.altSteps}格`;
+    if (summaryAltVal.textContent !== nextAltText) summaryAltVal.textContent = nextAltText;
+
+    const nextShroudCls = shroudOver ? "mwi-lab-marks-c-warn" : "mwi-lab-marks-c-shroud";
+    if (summaryShroudVal.className !== nextShroudCls) summaryShroudVal.className = nextShroudCls;
+    const nextShroudText = `${summary.shrouds}${shroudSuffix}`;
+    if (summaryShroudVal.textContent !== nextShroudText) summaryShroudVal.textContent = nextShroudText;
+
+    const nextBeaconCls = beaconOver ? "mwi-lab-marks-c-warn" : "mwi-lab-marks-c-beacon";
+    if (summaryBeaconVal.className !== nextBeaconCls) summaryBeaconVal.className = nextBeaconCls;
+    const nextBeaconText = `${summary.beacons}${beaconSuffix}`;
+    if (summaryBeaconVal.textContent !== nextBeaconText) summaryBeaconVal.textContent = nextBeaconText;
+    const nextBeaconExtra = summary.beaconRevealCount > 0 ? ` (+${summary.beaconRevealCount}格)` : "";
+    if (summaryBeaconExtra.textContent !== nextBeaconExtra) summaryBeaconExtra.textContent = nextBeaconExtra;
   }
 
   function syncSvgPaths(forceRedraw = false) {
@@ -1086,7 +1274,7 @@ export function createAnnotationView({
     entry.key = state.key;
   }
 
-  function renderGrid() {
+  function renderGrid(precomputedBeaconCells = null) {
     const grid = currentMap?.grid;
     if (!grid) return;
     grid.dataset.mwiLabGrid = "true";
@@ -1100,7 +1288,9 @@ export function createAnnotationView({
       lastPrimarySig = "";
       lastAltSig = "";
     } else {
-      const beaconCells = showBeaconRange ? beaconPreviewCells(data, currentMap) : new Set();
+      const beaconCells = !showBeaconRange
+        ? EMPTY_SET
+        : precomputedBeaconCells || (hasAnyBeaconSticker() ? beaconPreviewCells(data, currentMap) : EMPTY_SET);
       const primaryIndex = new Map(data.routes.primary.map((id, idx) => [id, idx]));
       const altIndex = new Map(data.routes.alt.map((id, idx) => [id, idx]));
       const primaryStartsAtZero = data.routes.primary[0] === 0;
@@ -1149,8 +1339,12 @@ export function createAnnotationView({
   }
 
   function renderAll() {
-    renderPanel();
-    renderGrid();
+    const sharedBeacons =
+      currentMap && (marking || (visible && showBeaconRange)) && hasAnyBeaconSticker()
+        ? beaconPreviewCells(data, currentMap)
+        : EMPTY_SET;
+    renderPanel(sharedBeacons);
+    renderGrid(sharedBeacons);
   }
 
   function update(map) {
@@ -1199,6 +1393,11 @@ export function createAnnotationView({
 
   function destroy() {
     hide();
+    if (resizeRafId !== null) {
+      win?.cancelAnimationFrame?.(resizeRafId);
+      resizeRafId = null;
+    }
+    cancelHoverRaf();
     doc.removeEventListener("pointerdown", onDocumentPointerDown);
     win?.removeEventListener?.("keydown", onWindowKeyDown);
     win?.removeEventListener?.("resize", onViewportScrollOrResize);

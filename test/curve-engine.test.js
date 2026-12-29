@@ -979,7 +979,7 @@ test("fingerprint + resultsStore：迷宫战斗属性升级后自动失效受影
       skillingPreview: {
         type: "skilling",
         skillId: "milking",
-        upgradePreviewVersion: 1,
+        upgradePreviewVersion: 2,
         profileKey: milkKey0
       }
     }

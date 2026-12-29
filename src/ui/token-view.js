@@ -51,7 +51,9 @@ export function createTokenView({
 } = {}) {
   if (!doc || typeof doc.createElement !== "function") {
     return Object.freeze({
-      refresh() {},
+      refresh() {
+        return false;
+      },
       hide() {},
       destroy() {}
     });
@@ -59,6 +61,7 @@ export function createTokenView({
   let data = null;
   let owner = "";
   let shopTab = null;
+  let boundShopTab = null;
   let undo = null;
   let undoTimer = null;
   let flashTimer = null;
@@ -67,6 +70,15 @@ export function createTokenView({
   let destroyed = false;
   let cardById = new Map();
   const chipById = new Map();
+  const cardRecords = new WeakMap();
+  const catalogIds = new WeakMap();
+  const handledClickEvents = new WeakSet();
+  let nextCatalogRefId = 1;
+  let lastRenderSig = "";
+  let lastRenderedShopTab = null;
+  let lastCardCount = -1;
+  let lastFirstCard = null;
+  let lastLastCard = null;
 
   const bar = doc.createElement("section");
   bar.id = BAR_ID;
@@ -84,6 +96,35 @@ export function createTokenView({
   const undoBtn = $('[data-token-action="undo"]');
   const clearBtn = $('[data-token-action="clear"]');
   const listEl = $(".mwi-labyrinth-calc-token-list");
+
+  function invalidateRenderCache() {
+    lastRenderSig = "";
+    lastRenderedShopTab = null;
+    lastCardCount = -1;
+    lastFirstCard = null;
+    lastLastCard = null;
+  }
+
+  function getCatalogRefId(catalog) {
+    if (!Array.isArray(catalog)) return 0;
+    let id = catalogIds.get(catalog);
+    if (!id) {
+      id = nextCatalogRefId++;
+      catalogIds.set(catalog, id);
+    }
+    return id;
+  }
+
+  function computeRenderSig(cards) {
+    if (!data) return "";
+    const plan = getActivePlan();
+    const entries = Array.isArray(plan.entries) ? plan.entries : [];
+    const entriesSig = entries.length ? entries.map((e) => `${e.id}:${e.target}`).join(",") : "";
+    const catalogSig = data.catalogDigest ?? `${getCatalogRefId(data.catalog)}:${data.catalog?.length || 0}`;
+    return `${owner}|${data.loaded ? 1 : 0}|${data.balance ?? ""}|${plan.budget ?? ""}|${entriesSig}|${catalogSig}|${
+      data.saveError ? String(data.saveError) : ""
+    }|${inputError}|${undo ? undo.length : 0}|${cards ? cards.length : -1}`;
+  }
 
   function getActivePlan() {
     return data?.plan || data?.profile?.plan || { entries: [], budget: null };
@@ -107,6 +148,7 @@ export function createTokenView({
   }
 
   function cleanCard(card) {
+    cardRecords.delete(card);
     card.removeAttribute(PLANNED_ATTR);
     card.removeAttribute(FLASH_ATTR);
     card.querySelector(`:scope > .${CTRL_CLASS}`)?.remove();
@@ -114,19 +156,112 @@ export function createTokenView({
 
   function cleanCards(rootNode) {
     if (!rootNode) return;
-    for (const ctrl of rootNode.querySelectorAll(`.${CTRL_CLASS}`)) ctrl.remove();
+    for (const ctrl of rootNode.querySelectorAll(`.${CTRL_CLASS}`)) {
+      if (ctrl.parentElement) cardRecords.delete(ctrl.parentElement);
+      ctrl.remove();
+    }
     for (const node of rootNode.querySelectorAll(`[${PLANNED_ATTR}], [${FLASH_ATTR}]`)) {
+      cardRecords.delete(node);
       node.removeAttribute(PLANNED_ATTR);
       node.removeAttribute(FLASH_ATTR);
     }
   }
 
+  const POINTER_BLOCK_EVENTS = ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"];
+
+  const onShopPointerBlock = (event) => {
+    if (event.target?.closest?.(`.${CTRL_CLASS}`)) {
+      event.stopPropagation();
+    }
+  };
+
+  const onShopClick = (event) => {
+    const ctrl = event.target?.closest?.(`.${CTRL_CLASS}`);
+    if (!ctrl) return;
+    event.stopPropagation();
+    if (handledClickEvents.has(event)) return;
+    handledClickEvents.add(event);
+    const button = event.target?.closest?.("[data-token-action]");
+    if (!button || button.disabled) return;
+    const action = button.dataset.tokenAction;
+    if (action === "inc") stepItem(ctrl.dataset.id, 1, button);
+    else if (action === "dec") stepItem(ctrl.dataset.id, -1, button);
+  };
+
+  const onShopKeydown = (event) => {
+    const ctrl = event.target?.closest?.(`.${CTRL_CLASS}`);
+    if (!ctrl) return;
+    event.stopPropagation();
+    const target = event.target;
+    if (!target || !("tokenQty" in (target.dataset || {}))) return;
+    if (event.key === "Escape") {
+      target.value = target.dataset.committed || "";
+      target.blur?.();
+    } else if (event.key === "Enter") {
+      target.blur?.();
+    }
+  };
+
+  const onShopFocus = (event) => {
+    const target = event.target;
+    if (!target || !("tokenQty" in (target.dataset || {}))) return;
+    if (!target.closest?.(`.${CTRL_CLASS}`)) return;
+    target.select?.();
+  };
+
+  const onShopChange = (event) => {
+    const target = event.target;
+    if (!target || !("tokenQty" in (target.dataset || {}))) return;
+    const ctrl = target.closest?.(`.${CTRL_CLASS}`);
+    if (!ctrl) return;
+    event.stopPropagation();
+    const raw = String(target.value ?? "").trim();
+    if (!raw || !/^\d+$/.test(raw)) {
+      target.value = target.dataset.committed || "";
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isSafeInteger(value)) {
+      target.value = target.dataset.committed || "";
+      return;
+    }
+    updateQuantity(ctrl.dataset.id, value);
+  };
+
+  function bindShopTabEvents(tab) {
+    if (!tab || boundShopTab === tab) return;
+    unbindShopTabEvents();
+    boundShopTab = tab;
+    for (const type of POINTER_BLOCK_EVENTS) {
+      tab.addEventListener?.(type, onShopPointerBlock, true);
+    }
+    tab.addEventListener?.("click", onShopClick, true);
+    tab.addEventListener?.("keydown", onShopKeydown, true);
+    tab.addEventListener?.("focus", onShopFocus, true);
+    tab.addEventListener?.("change", onShopChange, true);
+  }
+
+  function unbindShopTabEvents() {
+    const tab = boundShopTab;
+    if (!tab) return;
+    boundShopTab = null;
+    for (const type of POINTER_BLOCK_EVENTS) {
+      tab.removeEventListener?.(type, onShopPointerBlock, true);
+    }
+    tab.removeEventListener?.("click", onShopClick, true);
+    tab.removeEventListener?.("keydown", onShopKeydown, true);
+    tab.removeEventListener?.("focus", onShopFocus, true);
+    tab.removeEventListener?.("change", onShopChange, true);
+  }
+
   function detach() {
     clearFlash();
+    unbindShopTabEvents();
     cleanCards(shopTab);
     bar.remove();
     shopTab = null;
     cardById = new Map();
+    invalidateRenderCache();
   }
 
   function computeResult(planOverride = null) {
@@ -238,54 +373,74 @@ export function createTokenView({
 
     ctrl.append(dec, num, inc);
 
-    // 阻止点击卡片上的加减小按钮冒泡到游戏原生商品卡，绝不触发购买
-    for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"]) {
-      ctrl.addEventListener(type, (event) => event.stopPropagation());
+    // 真实浏览器中所有事件由 shopTab 捕获阶段单套委托处理（每卡零监听器）；
+    // 仅对不支持捕获阶段的轻量单元测试模拟 DOM 挂单一共享 click 回退
+    if (typeof win?.EventTarget !== "function" || !(shopTab instanceof win.EventTarget)) {
+      ctrl.addEventListener("click", onShopClick);
     }
-    ctrl.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const button = event.target?.closest?.("[data-token-action]");
-      if (!button || button.disabled) return;
-      const action = button.dataset.tokenAction;
-      if (action === "inc") stepItem(ctrl.dataset.id, 1, button);
-      else if (action === "dec") stepItem(ctrl.dataset.id, -1, button);
-    });
-    ctrl.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      if (event.target === num && event.key === "Escape") {
-        num.value = num.dataset.committed || "";
-        num.blur();
-      } else if (event.target === num && event.key === "Enter") {
-        num.blur();
-      }
-    });
-    num.addEventListener("focus", () => num.select());
-    num.addEventListener("change", () => {
-      const raw = num.value.trim();
-      if (!raw || !/^\d+$/.test(raw)) {
-        num.value = num.dataset.committed || "";
-        return;
-      }
-      const value = Number(raw);
-      if (!Number.isSafeInteger(value)) {
-        num.value = num.dataset.committed || "";
-        return;
-      }
-      updateQuantity(ctrl.dataset.id, value);
-    });
 
     card.append(ctrl);
-    return ctrl;
+    const record = {
+      id,
+      displayName: "",
+      ctrl,
+      dec,
+      num,
+      inc,
+      lastQty: null,
+      lastMax: null,
+      lastDisabled: null,
+      lastIncDisabled: null,
+      lastPlanned: null,
+      lastWidth: "",
+      lastKind: ""
+    };
+    cardRecords.set(card, record);
+    return record;
   }
 
-  function syncCards() {
+  function resolveCardRecord(card, id) {
+    const cached = cardRecords.get(card);
+    if (cached && cached.ctrl.parentElement === card) return cached;
+    const existingCtrl = card.querySelector(`:scope > .${CTRL_CLASS}`);
+    if (existingCtrl) {
+      const dec = existingCtrl.querySelector('[data-token-action="dec"]');
+      const num = existingCtrl.querySelector("[data-token-qty]");
+      const inc = existingCtrl.querySelector('[data-token-action="inc"]');
+      if (dec && num && inc) {
+        const record = {
+          id: existingCtrl.dataset.id || id,
+          displayName: "",
+          ctrl: existingCtrl,
+          dec,
+          num,
+          inc,
+          lastQty: null,
+          lastMax: null,
+          lastDisabled: null,
+          lastIncDisabled: null,
+          lastPlanned: null,
+          lastWidth: "",
+          lastKind: ""
+        };
+        cardRecords.set(card, record);
+        return record;
+      }
+      existingCtrl.remove();
+    }
+    return buildCardControl(card, id);
+  }
+
+  function syncCards(cardsOverride = null) {
     if (!shopTab || !data) return;
     const nextCardById = new Map();
     const catalog = Array.isArray(data.catalog) ? data.catalog : [];
     const byId = new Map(catalog.map((item) => [item.id, item]));
     const entriesById = new Map(getActivePlan().entries.map((entry) => [entry.id, entry]));
+    const cards =
+      cardsOverride || shopTab.querySelectorAll('[class*="LabyrinthPanel_upgrade"], [class*="LabyrinthPanel_item"]');
 
-    for (const card of shopTab.querySelectorAll('[class*="LabyrinthPanel_upgrade"], [class*="LabyrinthPanel_item"]')) {
+    for (const card of cards) {
       const id = identifyShopCard(card, catalog, byId);
       const item = id ? byId.get(id) : null;
       if (!item) {
@@ -302,11 +457,10 @@ export function createTokenView({
         continue;
       }
 
-      let ctrl = card.querySelector(`:scope > .${CTRL_CLASS}`);
-      if (!ctrl) ctrl = buildCardControl(card, id);
-      ctrl.dataset.id = id;
-
-      const name = getCardDisplayName(card, item);
+      const rec = resolveCardRecord(card, id);
+      const { ctrl, dec, num, inc } = rec;
+      const idChanged = rec.id !== id;
+      const name = idChanged || !rec.displayName ? getCardDisplayName(card, item) : rec.displayName;
       const entry = entriesById.get(id);
       const count =
         entry && item.current !== null
@@ -317,33 +471,64 @@ export function createTokenView({
       const limit =
         item.current === null ? 0 : item.kind === "upgrade" ? Math.max(0, item.max - item.current) : item.max;
       const planned = count > 0;
-      const editable = Boolean(data.loaded && item.current !== null);
+      const disabled = !(data.loaded && item.current !== null);
+      const incDisabled = disabled || count >= limit;
+      const widthPx = `${Math.min(46, Math.max(22, String(count).length * 8 + 6))}px`;
 
-      ctrl.dataset.planned = String(planned);
-      if (planned) card.setAttribute(PLANNED_ATTR, "true");
-      else card.removeAttribute(PLANNED_ATTR);
+      if (idChanged) {
+        ctrl.dataset.id = id;
+        dec.dataset.id = id;
+        num.dataset.tokenQty = id;
+        inc.dataset.id = id;
+        rec.id = id;
+      }
 
-      const dec = ctrl.querySelector('[data-token-action="dec"]');
-      const num = ctrl.querySelector("[data-token-qty]");
-      const inc = ctrl.querySelector('[data-token-action="inc"]');
+      if (idChanged || rec.displayName !== name || rec.lastKind !== item.kind) {
+        dec.setAttribute("aria-label", `减少${name}`);
+        num.setAttribute("aria-label", `${name}${item.kind === "upgrade" ? "计划升级数" : "计划兑换次数"}`);
+        inc.setAttribute("aria-label", `增加${name}`);
+        rec.displayName = name;
+        rec.lastKind = item.kind;
+      }
 
-      dec.dataset.id = id;
-      dec.hidden = !planned;
-      dec.disabled = !editable;
-      dec.setAttribute("aria-label", `减少${name}`);
+      if (rec.lastPlanned !== planned) {
+        ctrl.dataset.planned = String(planned);
+        if (planned) card.setAttribute(PLANNED_ATTR, "true");
+        else card.removeAttribute(PLANNED_ATTR);
+        dec.hidden = !planned;
+        num.hidden = !planned;
+        rec.lastPlanned = planned;
+      }
 
-      num.dataset.tokenQty = id;
-      num.dataset.committed = String(count);
-      num.hidden = !planned;
-      num.disabled = !editable;
-      num.max = String(limit);
-      num.setAttribute("aria-label", `${name}${item.kind === "upgrade" ? "计划升级数" : "计划兑换次数"}`);
-      if (doc.activeElement !== num) num.value = String(count);
-      num.style.width = `${Math.min(46, Math.max(22, String(count).length * 8 + 6))}px`;
+      if (rec.lastDisabled !== disabled) {
+        dec.disabled = disabled;
+        num.disabled = disabled;
+        rec.lastDisabled = disabled;
+      }
 
-      inc.dataset.id = id;
-      inc.disabled = !editable || count >= limit;
-      inc.setAttribute("aria-label", `增加${name}`);
+      if (rec.lastIncDisabled !== incDisabled) {
+        inc.disabled = incDisabled;
+        rec.lastIncDisabled = incDisabled;
+      }
+
+      if (rec.lastMax !== limit) {
+        num.max = String(limit);
+        rec.lastMax = limit;
+      }
+
+      if (rec.lastQty !== count) {
+        const countStr = String(count);
+        num.dataset.committed = countStr;
+        if (doc.activeElement !== num) num.value = countStr;
+        rec.lastQty = count;
+      } else if (doc.activeElement !== num && num.value !== String(count)) {
+        num.value = String(count);
+      }
+
+      if (rec.lastWidth !== widthPx) {
+        num.style.width = widthPx;
+        rec.lastWidth = widthPx;
+      }
     }
 
     cardById = nextCardById;
@@ -440,7 +625,7 @@ export function createTokenView({
     }
   }
 
-  function render() {
+  function render(cardsOverride = null) {
     if (!data || !shopTab || destroyed) return;
     ensureThemeStyle(doc);
     if (bar.parentElement !== shopTab || shopTab.lastElementChild !== bar) {
@@ -448,13 +633,16 @@ export function createTokenView({
     }
 
     const plan = getActivePlan();
-    budgetInput.placeholder = formatNumber(data.balance);
-    budgetInput.disabled = !data.loaded;
+    const nextPlaceholder = formatNumber(data.balance);
+    if (budgetInput.placeholder !== nextPlaceholder) budgetInput.placeholder = nextPlaceholder;
+    const nextBudgetDisabled = !data.loaded;
+    if (budgetInput.disabled !== nextBudgetDisabled) budgetInput.disabled = nextBudgetDisabled;
     if (doc.activeElement !== budgetInput) {
-      budgetInput.value = plan.budget ?? "";
+      const nextVal = plan.budget ?? "";
+      if (String(budgetInput.value) !== String(nextVal)) budgetInput.value = nextVal;
     }
 
-    syncCards();
+    syncCards(cardsOverride);
     const result = computeResult();
     renderSummary(result);
     renderListIncremental(result);
@@ -529,6 +717,7 @@ export function createTokenView({
       if (commit(plan, true)) {
         undoTimer = win.setTimeout(() => {
           clearUndo();
+          invalidateRenderCache();
           render();
         }, 8000);
         undoBtn.focus({ preventScroll: true });
@@ -549,7 +738,7 @@ export function createTokenView({
   bar.addEventListener("click", onBarClick);
 
   function refresh(nextSnapshot = null) {
-    if (destroyed || !doc) return;
+    if (destroyed || !doc) return false;
     if (nextSnapshot && typeof nextSnapshot === "object") {
       const nextOwner = String(nextSnapshot.owner || "");
       if (owner !== nextOwner) {
@@ -557,6 +746,7 @@ export function createTokenView({
         inputError = "";
         clearUndo();
         clearFlash();
+        invalidateRenderCache();
       }
       data = nextOwner ? nextSnapshot : null;
     }
@@ -564,7 +754,7 @@ export function createTokenView({
     const nextShop = findVisibleShopTab(doc);
     if (!nextShop) {
       if (shopTab) detach();
-      return;
+      return false;
     }
 
     if (!owner) {
@@ -573,7 +763,7 @@ export function createTokenView({
       }
       if (!owner) {
         if (shopTab) detach();
-        return;
+        return true;
       }
     }
 
@@ -581,6 +771,7 @@ export function createTokenView({
     if (tabChanged) {
       detach();
       shopTab = nextShop;
+      bindShopTabEvents(shopTab);
       ensureThemeStyle(doc);
       shopTab.append(bar);
       if (!nextSnapshot) {
@@ -590,7 +781,29 @@ export function createTokenView({
       shopTab.append(bar);
     }
 
-    if (data) render();
+    if (data) {
+      const cards = shopTab.querySelectorAll('[class*="LabyrinthPanel_upgrade"], [class*="LabyrinthPanel_item"]');
+      const firstCard = cards.length ? cards[0] : null;
+      const lastCard = cards.length ? cards[cards.length - 1] : null;
+      const nextSig = computeRenderSig(cards);
+      if (
+        !tabChanged &&
+        shopTab === lastRenderedShopTab &&
+        nextSig === lastRenderSig &&
+        cards.length === lastCardCount &&
+        firstCard === lastFirstCard &&
+        lastCard === lastLastCard
+      ) {
+        return true;
+      }
+      render(cards);
+      lastRenderSig = nextSig;
+      lastRenderedShopTab = shopTab;
+      lastCardCount = cards.length;
+      lastFirstCard = firstCard;
+      lastLastCard = lastCard;
+    }
+    return true;
   }
 
   function hide() {

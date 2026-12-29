@@ -4,10 +4,12 @@
 // - 统一忽略自有 DOM 节点，支持 pauseWhile() 防自激递归，隐藏标签页自动休眠。
 
 const OWNED_SELECTOR =
-  '[id^="mwi-labyrinth-"], .mwi-lab-route, .mwi-lab-entered-tick, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, [data-mwi-lab-mark], [class^="mwi-labyrinth-calc-"]';
+  '[id^="mwi-labyrinth-"], .mwi-lab-route, .mwi-lab-entered-tick, .mwi-lab-beacon-range, .mwi-lab-beacon-pin, .mwi-lab-float, [data-mwi-lab-mark], [class*="mwi-labyrinth-calc-"], [data-mwi-planner-sidebar-link]';
+
+const IGNORED_SUBTREE_SELECTOR = '[class*="LabyrinthPanel_roomTab"]';
 
 const RELEVANT_CONTAINER_SELECTOR =
-  '[class*="LabyrinthPanel_labyrinthPanel"], [class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"], [class*="LabyrinthPanel_supplyWithButton"], [class*="LabyrinthPanel_shop"], [class*="Header_actionName"]';
+  '[class*="LabyrinthPanel_labyrinthPanel"], [class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"], [class*="LabyrinthPanel_supplyWithButton"], [class*="LabyrinthPanel_labyrinthShopTab"], [class*="LabyrinthPanel_shop"], [class*="Header_actionName"]';
 
 export function createDomScheduler({
   doc = globalThis.document,
@@ -25,6 +27,7 @@ export function createDomScheduler({
   let observedMode = "";
   let frameHandle = null;
   let tickTimer = null;
+  let wakeTimer = null;
   let tickDelay = idleIntervalMs;
   let isActiveMode = false;
   let pauseDepth = 0;
@@ -58,9 +61,10 @@ export function createDomScheduler({
     for (let i = 0; i < records.length; i += 1) {
       const rec = records[i];
       const target = rec.target?.nodeType === 1 ? rec.target : rec.target?.parentElement;
-      if (!target || isOwnedNode(target)) continue;
+      if (!target || isOwnedNode(target) || target.closest?.(IGNORED_SUBTREE_SELECTOR)) continue;
 
       if (rec.type === "childList") {
+        const targetInContainer = Boolean(target.closest?.(RELEVANT_CONTAINER_SELECTOR));
         let hasExternalNode = false;
         let hitsContainer = false;
         const added = rec.addedNodes;
@@ -69,24 +73,30 @@ export function createDomScheduler({
           const n = added[j];
           if (n.nodeType !== 1 || !n.matches?.(OWNED_SELECTOR)) {
             hasExternalNode = true;
+            if (targetInContainer) break;
             if (
               n.nodeType === 1 &&
-              (n.matches?.(RELEVANT_CONTAINER_SELECTOR) || n.querySelector?.(RELEVANT_CONTAINER_SELECTOR))
+              (n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
+                (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR)))
             ) {
               hitsContainer = true;
+              break;
             }
           }
         }
-        if (!hasExternalNode) {
+        if ((!hasExternalNode || (!targetInContainer && !hitsContainer)) && removed.length > 0) {
           for (let j = 0; j < removed.length; j += 1) {
             const n = removed[j];
             if (n.nodeType !== 1 || !n.matches?.(OWNED_SELECTOR)) {
               hasExternalNode = true;
+              if (targetInContainer) break;
               if (
                 n.nodeType === 1 &&
-                (n.matches?.(RELEVANT_CONTAINER_SELECTOR) || n.querySelector?.(RELEVANT_CONTAINER_SELECTOR))
+                (n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
+                  (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR)))
               ) {
                 hitsContainer = true;
+                break;
               }
             }
           }
@@ -96,19 +106,72 @@ export function createDomScheduler({
           sawHeader = true;
           relevant = true;
         }
-        if (isActiveMode || hitsContainer || target.closest?.(RELEVANT_CONTAINER_SELECTOR)) {
+        if (hitsContainer || targetInContainer) {
           relevant = true;
           sawChild = true;
         }
       } else if (isActiveMode) {
-        if (target.closest?.(RELEVANT_CONTAINER_SELECTOR) || target.querySelector?.(RELEVANT_CONTAINER_SELECTOR)) {
+        if (target.closest?.(RELEVANT_CONTAINER_SELECTOR)) {
           relevant = true;
           if (rec.type === "attributes") sawAttr = true;
           else if (rec.type === "characterData") sawChar = true;
         }
       }
+
+      if (relevant && (!isActiveMode || (sawChild && sawHeader))) break;
     }
     return { relevant, sawChild, sawAttr, sawChar, sawHeader };
+  }
+
+  function cancelPendingFrame() {
+    if (frameHandle !== null) {
+      if (typeof win?.cancelAnimationFrame === "function") win.cancelAnimationFrame(frameHandle);
+      else win.clearTimeout(frameHandle);
+      frameHandle = null;
+    }
+  }
+
+  function stopTick() {
+    if (tickTimer !== null) {
+      win.clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    if (wakeTimer !== null) {
+      const clearTo = typeof win?.clearTimeout === "function" ? win.clearTimeout.bind(win) : globalThis.clearTimeout;
+      clearTo(wakeTimer);
+      wakeTimer = null;
+    }
+  }
+
+  function runTickListeners() {
+    if (destroyed || doc?.hidden) return;
+    pauseWhile(() => {
+      for (const fn of tickListeners) {
+        try {
+          fn();
+        } catch {
+          /* 隔离异常 */
+        }
+      }
+    });
+  }
+
+  function wake(delayMs = 100) {
+    if (destroyed || doc?.hidden || wakeTimer !== null) return;
+    if (typeof win?.setTimeout !== "function") return;
+    wakeTimer = win.setTimeout(
+      () => {
+        wakeTimer = null;
+        runTickListeners();
+      },
+      Math.max(0, delayMs)
+    );
+  }
+
+  function disconnectObserver() {
+    observer?.disconnect();
+    observedTarget = null;
+    observedMode = "";
   }
 
   function flushDomCallbacks() {
@@ -128,7 +191,7 @@ export function createDomScheduler({
   }
 
   function scheduleDomFlush(flags) {
-    if (destroyed) return;
+    if (destroyed || doc?.hidden) return;
     if (flags) {
       pendingFlags.childList ||= Boolean(flags.sawChild);
       pendingFlags.attributes ||= Boolean(flags.sawAttr);
@@ -141,7 +204,7 @@ export function createDomScheduler({
   }
 
   function attachObserver() {
-    if (!observer || destroyed || pauseDepth > 0 || !doc) return;
+    if (!observer || destroyed || pauseDepth > 0 || !doc || doc.hidden) return;
     const target = doc.body || doc.documentElement;
     const mode = isActiveMode ? "active" : "idle";
     if (!target || (observedTarget === target && observedMode === mode && target.isConnected)) return;
@@ -152,38 +215,33 @@ export function createDomScheduler({
   }
 
   function pauseWhile(fn) {
+    const useTakeRecords = typeof observer?.takeRecords === "function";
     pauseDepth += 1;
-    if (pauseDepth === 1 && observer) {
-      observer.disconnect();
-      observedTarget = null;
-      observedMode = "";
+    if (pauseDepth === 1 && observer && !useTakeRecords) {
+      disconnectObserver();
     }
     try {
       return fn();
     } finally {
       pauseDepth -= 1;
-      if (pauseDepth === 0 && !destroyed) {
-        attachObserver();
+      if (pauseDepth === 0) {
+        if (useTakeRecords) {
+          observer.takeRecords();
+        }
+        if (!destroyed) {
+          attachObserver();
+        }
       }
     }
   }
 
   function rescheduleTick() {
-    if (destroyed) return;
+    if (destroyed || doc?.hidden) return;
     const nextDelay = isActiveMode ? activeIntervalMs : idleIntervalMs;
     if (tickTimer !== null && tickDelay === nextDelay) return;
-    if (tickTimer !== null) win.clearInterval(tickTimer);
+    stopTick();
     tickDelay = nextDelay;
-    tickTimer = win.setInterval(() => {
-      if (destroyed || doc?.hidden) return;
-      for (const fn of tickListeners) {
-        try {
-          fn();
-        } catch {
-          /* 隔离异常 */
-        }
-      }
-    }, tickDelay);
+    tickTimer = win.setInterval(runTickListeners, tickDelay);
   }
 
   function setActive(active) {
@@ -211,14 +269,34 @@ export function createDomScheduler({
         "visibilitychange",
         () => {
           if (destroyed) return;
+          const visible = !doc.hidden;
+          if (!visible) {
+            disconnectObserver();
+            stopTick();
+            cancelPendingFrame();
+          }
           for (const fn of visibilityListeners) {
             try {
-              fn(!doc.hidden);
+              fn(visible);
             } catch {
               /* 忽略 */
             }
           }
-          if (!doc.hidden) scheduleDomFlush({ sawChild: true });
+          if (visible) {
+            attachObserver();
+            rescheduleTick();
+            scheduleDomFlush({ sawChild: true });
+            wake(100);
+          }
+        },
+        abortController ? { signal: abortController.signal } : undefined
+      );
+    }
+    if (typeof win?.addEventListener === "function") {
+      win.addEventListener(
+        "focus",
+        () => {
+          if (!destroyed && !doc?.hidden) wake(100);
         },
         abortController ? { signal: abortController.signal } : undefined
       );
@@ -256,19 +334,10 @@ export function createDomScheduler({
   function destroy() {
     if (destroyed) return;
     destroyed = true;
-    if (frameHandle !== null) {
-      if (typeof win?.cancelAnimationFrame === "function") win.cancelAnimationFrame(frameHandle);
-      else win.clearTimeout(frameHandle);
-      frameHandle = null;
-    }
-    if (tickTimer !== null) {
-      win.clearInterval(tickTimer);
-      tickTimer = null;
-    }
-    observer?.disconnect();
+    cancelPendingFrame();
+    stopTick();
+    disconnectObserver();
     observer = null;
-    observedTarget = null;
-    observedMode = "";
     abortController?.abort();
     domListeners.clear();
     tickListeners.clear();
@@ -279,6 +348,7 @@ export function createDomScheduler({
     start,
     setActive,
     pauseWhile,
+    wake,
     scheduleNow: () => scheduleDomFlush({ sawChild: true }),
     onDomChange,
     onTick,

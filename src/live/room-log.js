@@ -39,7 +39,7 @@ import { getCurrentPathRoomKey, getRoomAtKey } from "./progress-tracker.js";
 
 const COMBAT_SKILL_HRIDS = Object.freeze(Object.values(COMBAT_SKILL_HRID_BY_KEY));
 const MAX_ACTIONS_PER_SESSION = 200;
-const SAVE_DEBOUNCE_MS = 1500;
+const SAVE_DEBOUNCE_MS = 4000;
 
 export function formatRoomLogPercent(percentValue) {
   const value = Math.max(0, finiteNumber(percentValue, 0));
@@ -319,7 +319,7 @@ function trimRoomLogSessions(sessions) {
   return sessions.filter((entry) => entry && typeof entry === "object").slice(0, ROOM_LOG_MAX_SESSIONS);
 }
 
-function getRoomLogRunKey(state) {
+export function getRoomLogRunKey(state) {
   const labyrinth = state?.characterLabyrinth;
   if (!labyrinth) return "";
   const startedAt = String(labyrinth.startedAt || "");
@@ -352,6 +352,10 @@ export function createRoomLogTracker({
   let sessions = [];
   let activeSession = null;
   let dataRevision = 0;
+  let activeDataRevision = 0;
+  let historyRevision = 0;
+  let cachedSessionsJson = null;
+  let sessionsJsonDirty = true;
   let saveTimer = null;
   let saveDirty = false;
   let pendingOwner = undefined;
@@ -363,9 +367,20 @@ export function createRoomLogTracker({
 
   const unsubscribers = [];
 
-  function bumpRevision() {
+  function bumpRevision({ active = true, history = false } = {}) {
     dataRevision += 1;
-    onChange?.({ activeSession, sessions, dataRevision });
+    if (active) activeDataRevision += 1;
+    if (history) {
+      historyRevision += 1;
+      sessionsJsonDirty = true;
+    }
+    onChange?.({
+      activeSession,
+      sessions,
+      dataRevision,
+      activeRevision: activeDataRevision,
+      historyRevision
+    });
   }
 
   function clearExperienceCache() {
@@ -383,19 +398,20 @@ export function createRoomLogTracker({
     const owner = pendingOwner;
     pendingOwner = undefined;
     if (!storage) return;
-    const payload = {
-      sessions: trimRoomLogSessions(sessions),
-      active: sanitizeRoomLogSession(activeSession)
-    };
+    if (sessionsJsonDirty || cachedSessionsJson === null) {
+      cachedSessionsJson = JSON.stringify(trimRoomLogSessions(sessions));
+      sessionsJsonDirty = false;
+    }
+    const activeJson = JSON.stringify(sanitizeRoomLogSession(activeSession));
     try {
-      storage.setItem(STORAGE_KEYS.ROOM_LOG, JSON.stringify(payload), owner);
+      storage.setItem(STORAGE_KEYS.ROOM_LOG, `{"sessions":${cachedSessionsJson},"active":${activeJson}}`, owner);
     } catch {
       /* 忽略存储受限异常 */
     }
   }
 
-  function schedulePersist() {
-    bumpRevision();
+  function schedulePersist(revFlags = { active: true, history: false }) {
+    bumpRevision(revFlags);
     const owner = getIdentity();
     if (saveDirty && pendingOwner !== undefined && pendingOwner !== owner) {
       flushStorage();
@@ -409,8 +425,8 @@ export function createRoomLogTracker({
     }, SAVE_DEBOUNCE_MS);
   }
 
-  function persistNow() {
-    bumpRevision();
+  function persistNow(revFlags = { active: true, history: true }) {
+    bumpRevision(revFlags);
     saveDirty = true;
     pendingOwner = getIdentity();
     flushStorage();
@@ -559,10 +575,10 @@ export function createRoomLogTracker({
     }
     activeSession = null;
     clearExperienceCache();
-    persistNow();
+    persistNow({ active: true, history: true });
   }
 
-  function ensureSkillingSession(state, roomContext, snapshot) {
+  function ensureSkillingSession(state, roomContext, snapshot, { deferPersist = false } = {}) {
     const mode = snapshot.isEnhancing ? "enhancing" : "skilling";
     const sessionKey = buildSessionKey(state, roomContext, mode);
     if (!sessionKey) return null;
@@ -610,17 +626,17 @@ export function createRoomLogTracker({
     };
     refreshSkillingExperience(activeSession, state, roomContext, { forceRecompute: true });
     if (snapshot.actionCounter > 0) markIncomplete(activeSession, "start_midway");
-    schedulePersist();
+    if (!deferPersist) schedulePersist({ active: true, history: false });
     return activeSession;
   }
 
-  function ensureCombatSession(state, roomContext) {
+  function ensureCombatSession(state, roomContext, { deferPersist = false } = {}) {
     const sessionKey = buildSessionKey(state, roomContext, "combat");
-    if (!sessionKey) return null;
+    if (!sessionKey) return { session: null, created: false };
     if (activeSession && activeSession.sessionKey !== sessionKey) {
       finalizeActiveSession({ forceIncompleteReason: "room_switch" });
     }
-    if (activeSession) return activeSession;
+    if (activeSession) return { session: activeSession, created: false };
 
     const now = Date.now();
     clearExperienceCache();
@@ -659,8 +675,8 @@ export function createRoomLogTracker({
       completed: false
     };
     refreshCombatExperience(activeSession, state);
-    schedulePersist();
-    return activeSession;
+    if (!deferPersist) schedulePersist({ active: true, history: false });
+    return { session: activeSession, created: true };
   }
 
   function handleProgressMessage(roomProgressMessage, stateOverride = null) {
@@ -670,11 +686,11 @@ export function createRoomLogTracker({
     if (!roomContext) return;
     const snapshot = buildRoomLogSnapshot(roomProgressMessage);
     if (!snapshot) return;
-    const session = ensureSkillingSession(state, roomContext, snapshot);
+    const session = ensureSkillingSession(state, roomContext, snapshot, { deferPersist: true });
     if (!session) return;
     appendAction(session, snapshot);
     refreshSkillingExperience(session, state, roomContext);
-    schedulePersist();
+    schedulePersist({ active: true, history: false });
   }
 
   function syncState(stateOverride = null) {
@@ -690,8 +706,12 @@ export function createRoomLogTracker({
       combatContext && Array.isArray(state.labyrinthBattleMonsters) && state.labyrinthBattleMonsters.length > 0
     );
     if (isCombatRunning) {
-      const session = ensureCombatSession(state, combatContext);
-      if (session && refreshCombatExperience(session, state)) schedulePersist();
+      const { session, created } = ensureCombatSession(state, combatContext, { deferPersist: true });
+      if (created) {
+        schedulePersist({ active: true, history: false });
+      } else if (session && refreshCombatExperience(session, state)) {
+        schedulePersist({ active: true, history: false });
+      }
       return;
     }
 
@@ -722,7 +742,7 @@ export function createRoomLogTracker({
     activeSession.lastActionCounter = snapshot.actionCounter;
     applySnapshotToSession(activeSession, snapshot);
     refreshSkillingExperience(activeSession, state, roomContext);
-    if (changed) bumpRevision();
+    if (changed) bumpRevision({ active: true, history: false });
   }
 
   // 初始化时绝不无条件写 localStorage；仅当存在待恢复的 staleActive 时才落盘
@@ -731,6 +751,7 @@ export function createRoomLogTracker({
     clearExperienceCache();
     const loaded = loadStorage();
     sessions = trimRoomLogSessions(loaded.sessions);
+    sessionsJsonDirty = true;
     activeSession = null;
 
     if (loaded.active) {
@@ -743,15 +764,22 @@ export function createRoomLogTracker({
         sessions.unshift(stored);
         sessions = trimRoomLogSessions(sessions);
       }
-      persistNow();
+      persistNow({ active: true, history: true });
     } else {
-      bumpRevision();
+      bumpRevision({ active: true, history: true });
     }
   }
 
   function clearSessions() {
     sessions = [];
-    persistNow();
+    persistNow({ active: false, history: true });
+  }
+
+  // 进行中会话独立版本（秒跳与动作变化仅推动此版本）
+  function getActiveRevision(nowMs = Date.now()) {
+    if (!activeSession) return `${activeDataRevision}:none`;
+    const elapsedSec = Math.max(0, Math.floor((nowMs - activeSession.startedAt) / 1000));
+    return `${activeDataRevision}:active:${activeSession.id}:${elapsedSec}`;
   }
 
   // 无进行中房间时恒定返回 "${dataRevision}:0"，仅日志变化或 activeSession 运行期间逐秒递增
@@ -802,6 +830,8 @@ export function createRoomLogTracker({
     getActiveSession: () => activeSession,
     getSessions: () => sessions,
     getDataRevision: () => dataRevision,
+    getActiveRevision,
+    getHistoryRevision: () => historyRevision,
     getRenderRevision,
     destroy
   });

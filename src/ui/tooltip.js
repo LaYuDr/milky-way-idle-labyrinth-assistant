@@ -28,6 +28,7 @@ import { ensureThemeStyle } from "./theme.js";
 const TOOLTIP_ID = "mwi-labyrinth-tooltip";
 const OPEN_DELAY_MS = 65;
 const WARM_WINDOW_MS = 220;
+const HOVER_UPGRADE_DELAY_MS = 280;
 const GAP_PX = 8;
 const VIEWPORT_MARGIN_PX = 8;
 
@@ -140,9 +141,10 @@ function isAssistantOwnedNode(node) {
   return cls.includes("mwi-lab-") || cls.includes("mwi-labyrinth-");
 }
 
-// 轻量快速委托判定：先查 WeakMap / data-mwi-lab-tip，再单趟扫描前缀避免全树 closest() 选择器开销
+// 轻量快速委托判定：先查 WeakMap / data-mwi-lab-tip，对非助手元素尽早剪枝，零 closest() 扫描
 function findTooltipTarget(startNode, tooltipEl) {
   let cur = startNode && startNode.nodeType !== 1 ? startNode.parentElement : startNode;
+  if (!cur || cur === tooltipEl) return null;
   let titleCandidate = null;
   let insideAssistant = false;
   while (cur && cur.nodeType === 1) {
@@ -158,6 +160,14 @@ function findTooltipTarget(startNode, tooltipEl) {
       }
     } else if (insideAssistant) {
       return titleCandidate;
+    }
+    const tag = cur.tagName;
+    if (tag === "BODY" || tag === "HTML") break;
+    if (!insideAssistant && !titleCandidate) {
+      const cls = typeof cur.className === "string" ? cur.className : "";
+      if (tag === "MAIN" || cls.includes("GamePage_") || cls.includes("LabyrinthPanel_roomGrid")) {
+        return null;
+      }
     }
     cur = cur.parentElement;
   }
@@ -416,7 +426,7 @@ export function installTooltipDelegate(doc = globalThis.document) {
   doc.addEventListener?.("focusout", onFocusOut, true);
   doc.addEventListener?.("pointerdown", onDismiss, true);
   doc.addEventListener?.("keydown", onKeyDown, true);
-  doc.addEventListener?.("scroll", onDismiss, true);
+  doc.addEventListener?.("scroll", onDismiss, { capture: true, passive: true });
   win.addEventListener?.("resize", onDismiss);
   win.addEventListener?.("blur", onDismiss);
 
@@ -545,6 +555,7 @@ export function createRoomPreviewTooltip({
   stateReader = null,
   skillingSolver = null,
   combatRunner = null,
+  combatWorkerPool = null,
   experiencePolicy = null,
   resultsStore = null,
   externalBridge = null,
@@ -559,14 +570,39 @@ export function createRoomPreviewTooltip({
   let renderedSpecKey = null;
   let pointer = null;
   let moveFrame = null;
+  let cachedLayout = null;
+  let hoverUpgradeTimer = null;
+  let hoverUpgradeCell = null;
 
   const cellBindings = new WeakMap();
+  const unsavedSkillingCache = new WeakMap();
   const trackedCells = new Set();
 
   function cancelMoveFrame() {
     if (moveFrame !== null) {
       win?.cancelAnimationFrame?.(moveFrame);
       moveFrame = null;
+    }
+  }
+
+  function cancelPendingHoverUpgrade(cancelQueued = true) {
+    if (hoverUpgradeTimer !== null) {
+      win?.clearTimeout?.(hoverUpgradeTimer);
+      hoverUpgradeTimer = null;
+    }
+    hoverUpgradeCell = null;
+    if (cancelQueued) {
+      combatWorkerPool?.cancelByTag?.("hover-upgrade");
+      combatRunner?.cancelByTag?.("hover-upgrade");
+    }
+  }
+
+  function pruneDisconnectedCells(excludeCell = null) {
+    for (const cell of trackedCells) {
+      if (cell === excludeCell) continue;
+      if (!cell || cell.isConnected === false) {
+        unbindCellPreview(cell);
+      }
     }
   }
 
@@ -1174,16 +1210,25 @@ export function createRoomPreviewTooltip({
     return tooltip;
   }
 
-  function positionTooltip(tooltip, x, y) {
+  function positionTooltip(tooltip, x, y, { useCache = false } = {}) {
     const offset = 12;
     const margin = VIEWPORT_MARGIN_PX;
     const vw = Number(win?.innerWidth) || doc.documentElement?.clientWidth || 1280;
     const vh = Number(win?.innerHeight) || doc.documentElement?.clientHeight || 800;
 
-    tooltip.style.display = "block";
-    tooltip.style.maxHeight = `${Math.max(32, vh - margin * 2)}px`;
-    const width = tooltip.offsetWidth || 220;
-    let height = tooltip.offsetHeight || 120;
+    let width;
+    let height;
+    const canReuse = Boolean(useCache && cachedLayout && cachedLayout.vw === vw && cachedLayout.vh === vh);
+    if (canReuse) {
+      width = cachedLayout.width;
+      height = cachedLayout.height;
+    } else {
+      tooltip.style.display = "block";
+      tooltip.style.maxHeight = `${Math.max(32, vh - margin * 2)}px`;
+      width = tooltip.offsetWidth || 220;
+      height = tooltip.offsetHeight || 120;
+    }
+
     const fitsRight = x + offset + width + margin <= vw;
     const fitsLeft = x - offset - width >= margin;
     const left = fitsRight ? x + offset : fitsLeft ? x - width - offset : margin;
@@ -1192,17 +1237,31 @@ export function createRoomPreviewTooltip({
     if (!fitsRight && !fitsLeft) {
       const below = vh - y - offset - margin;
       const above = y - offset - margin;
-      tooltip.style.maxHeight = `${Math.max(32, Math.max(below, above))}px`;
-      height = tooltip.offsetHeight || height;
+      const clampedMaxH = Math.max(32, Math.max(below, above));
+      if (!canReuse || cachedLayout.maxHeight !== clampedMaxH) {
+        tooltip.style.maxHeight = `${clampedMaxH}px`;
+        height = tooltip.offsetHeight || height;
+      }
       top = below >= above ? y + offset : y - height - offset;
     } else if (top + height + margin > vh) {
       top = Math.max(margin, y - height - offset);
     }
 
-    const scrollable = tooltip.scrollHeight > tooltip.clientHeight + 1 || tooltip.scrollWidth > tooltip.clientWidth + 1;
-    tooltip.dataset.scrollable = String(scrollable);
-    if (scrollable) tooltip.setAttribute("tabindex", "0");
-    else tooltip.removeAttribute("tabindex");
+    if (!canReuse) {
+      const scrollable =
+        tooltip.scrollHeight > tooltip.clientHeight + 1 || tooltip.scrollWidth > tooltip.clientWidth + 1;
+      tooltip.dataset.scrollable = String(scrollable);
+      if (scrollable) tooltip.setAttribute("tabindex", "0");
+      else tooltip.removeAttribute("tabindex");
+      cachedLayout = {
+        width,
+        height,
+        scrollable,
+        maxHeight: Math.max(32, vh - margin * 2),
+        vw,
+        vh
+      };
+    }
 
     tooltip.style.left = `${Math.max(margin, Math.min(left, vw - width - margin))}px`;
     tooltip.style.top = `${Math.max(margin, Math.min(top, vh - height - margin))}px`;
@@ -1249,7 +1308,8 @@ export function createRoomPreviewTooltip({
     const x = Number(cell.dataset.roomX);
     const y = Number(cell.dataset.roomY);
     if (Number.isInteger(x) && Number.isInteger(y)) {
-      const saved = resultsStore?.getSavedRoomResult?.(state, `${x},${y}`);
+      const roomKey = `${x},${y}`;
+      const saved = resultsStore?.getSavedRoomResult?.(state, roomKey);
       if (saved?.combatPreview) return saved.combatPreview;
       if (saved?.skillingPreview) return saved.skillingPreview;
       if (
@@ -1258,7 +1318,18 @@ export function createRoomPreviewTooltip({
       ) {
         const initClientData = stateReader?.getInitClientData?.() || null;
         if (initClientData) {
-          return skillingSolver.evaluateSkillingRoom(state, initClientData, room)?.skillingPreview || null;
+          const skillEntry =
+            state.characterSkillMap instanceof Map
+              ? state.characterSkillMap.get(room.skillHrid)
+              : state.characterSkillMap?.[room.skillHrid];
+          const cacheKey = `${roomKey}|${room.skillHrid || ""}|${room.recommendedLevel ?? ""}|${
+            skillEntry?.level ?? ""
+          }|${state.characterLabyrinth?.currentFloor ?? ""}|${resultsStore?.getRoomResultsRevision?.() ?? ""}`;
+          const cached = unsavedSkillingCache.get(cell);
+          if (cached && cached.key === cacheKey) return cached.preview;
+          const preview = skillingSolver.evaluateSkillingRoom(state, initClientData, room)?.skillingPreview || null;
+          unsavedSkillingCache.set(cell, { key: cacheKey, preview });
+          return preview;
         }
       }
     }
@@ -1294,52 +1365,105 @@ export function createRoomPreviewTooltip({
       raw.upgradeImpact = {};
       return;
     }
-    raw.upgradeImpactLoading = true;
-    void combatRunner
-      .evaluateCombatUpgradesOnHover(state, initClientData, room, { roomKey: raw.roomKey })
-      .then((outcome) => {
-        raw.upgradeImpactLoading = false;
-        if (destroyed || !outcome?.upgradeImpact) return;
-        const afterHash = getLatestCombatProfileHash?.(room.monsterHrid) || "";
-        if (
-          (outcome.profileHash && raw.profileHash && outcome.profileHash !== raw.profileHash) ||
-          (afterHash && outcome.profileHash && outcome.profileHash !== afterHash)
-        ) {
-          onStaleCombatPreview?.(raw.roomKey, cell, raw);
-          return;
-        }
-        const base = outcome.baseResult;
-        if (base && Number.isFinite(base.clearChance)) {
-          raw.clearChance = base.clearChance;
-          raw.expectedSecondsPerClear = base.expectedSecondsPerClear;
-          raw.experiencePerHour = base.experiencePerHour;
-          raw.experiencePerRoom = base.experiencePerRoom;
-          raw.combatExperience = base.combatExperience;
-          raw.failureReason = String(base.combatMeta?.failureReason || "");
-        }
-        raw.upgradeImpact = outcome.upgradeImpact;
-        if (base && raw.roomKey && !outcome.failedUpgrades?.length) {
-          resultsStore?.saveRoomResult?.(stateReader?.getGameState?.() || state, raw.roomKey, base, {
-            combatPreview: raw
-          });
-        }
-        onCombatHoverUpgradeApplied?.(cell, raw, base, outcome);
-        renderedSpecKey = null;
-        if (hoveredCell === cell && pointer) showForCell(cell, pointer);
-      })
-      .catch(() => {
-        raw.upgradeImpactLoading = false;
-        if (destroyed) return;
-        renderedSpecKey = null;
-        if (hoveredCell === cell && pointer) showForCell(cell, pointer);
-      });
+
+    if (hoverUpgradeCell === cell && hoverUpgradeTimer !== null) return;
+    cancelPendingHoverUpgrade(true);
+
+    const dispatchHoverUpgrade = () => {
+      if (destroyed || hoveredCell !== cell || cell.isConnected === false) return;
+      if (raw.upgradeImpact !== undefined || raw.upgradeImpactLoading) return;
+      if (raw.upgradeRetryAfter && Date.now() < raw.upgradeRetryAfter) return;
+      const liveState = stateReader?.getGameState?.() || state;
+      const liveInit = stateReader?.getInitClientData?.() || initClientData;
+      const checkHash = getLatestCombatProfileHash?.(room.monsterHrid) || "";
+      if (checkHash && raw.profileHash && raw.profileHash !== checkHash) {
+        onStaleCombatPreview?.(raw.roomKey, cell, raw);
+        return;
+      }
+      raw.upgradeImpactLoading = true;
+      renderedSpecKey = null;
+      cachedLayout = null;
+      if (hoveredCell === cell && pointer) renderCellTooltip(cell, raw);
+
+      const priorTrials = Number(raw.liveCombatBaseline?.trials) || 0;
+      void combatRunner
+        .evaluateCombatUpgradesOnHover(liveState, liveInit, room, {
+          roomKey: raw.roomKey,
+          minTrials: priorTrials,
+          tag: "hover-upgrade"
+        })
+        .then((outcome) => {
+          raw.upgradeImpactLoading = false;
+          if (destroyed) return;
+          if (!outcome?.upgradeImpact) {
+            raw.upgradeRetryAfter = Date.now() + 3000;
+            return;
+          }
+          const afterHash = getLatestCombatProfileHash?.(room.monsterHrid) || "";
+          if (
+            (outcome.profileHash && raw.profileHash && outcome.profileHash !== raw.profileHash) ||
+            (afterHash && outcome.profileHash && outcome.profileHash !== afterHash)
+          ) {
+            onStaleCombatPreview?.(raw.roomKey, cell, raw);
+            return;
+          }
+          const base = outcome.baseResult;
+          if (base && Number.isFinite(base.clearChance)) {
+            raw.clearChance = base.clearChance;
+            raw.expectedSecondsPerClear = base.expectedSecondsPerClear;
+            raw.experiencePerHour = base.experiencePerHour;
+            raw.experiencePerRoom = base.experiencePerRoom;
+            raw.combatExperience = base.combatExperience;
+            raw.failureReason = String(base.combatMeta?.failureReason || "");
+            if (base.combatPreview?.liveCombatBaseline) {
+              raw.liveCombatBaseline = base.combatPreview.liveCombatBaseline;
+            }
+          }
+          if (Number.isFinite(outcome.trials) && outcome.trials > 0) {
+            raw.upgradeTrials = outcome.trials;
+          }
+          raw.upgradeImpact = outcome.upgradeImpact;
+          delete raw.upgradeRetryAfter;
+          if (base && raw.roomKey && !outcome.failedUpgrades?.length) {
+            resultsStore?.saveRoomResult?.(stateReader?.getGameState?.() || liveState, raw.roomKey, base, {
+              combatPreview: raw
+            });
+          }
+          onCombatHoverUpgradeApplied?.(cell, raw, base, outcome);
+          renderedSpecKey = null;
+          cachedLayout = null;
+          if (hoveredCell === cell && pointer) showForCell(cell, pointer);
+        })
+        .catch(() => {
+          raw.upgradeImpactLoading = false;
+          raw.upgradeRetryAfter = Date.now() + 3000;
+          if (destroyed) return;
+          renderedSpecKey = null;
+          cachedLayout = null;
+          if (hoveredCell === cell && pointer) renderCellTooltip(cell, raw);
+        });
+    };
+
+    if (typeof win?.setTimeout === "function") {
+      hoverUpgradeCell = cell;
+      hoverUpgradeTimer = win.setTimeout(() => {
+        hoverUpgradeTimer = null;
+        hoverUpgradeCell = null;
+        dispatchHoverUpgrade();
+      }, HOVER_UPGRADE_DELAY_MS);
+    } else {
+      dispatchHoverUpgrade();
+    }
   }
 
   function hide() {
+    cancelPendingHoverUpgrade(true);
     hoveredCell = null;
     renderedSpecKey = null;
+    cachedLayout = null;
     pointer = null;
     cancelMoveFrame();
+    if (trackedCells.size > 64) pruneDisconnectedCells();
     const tooltip = getTooltipEl();
     if (!tooltip) return;
     tooltip.style.display = "none";
@@ -1348,7 +1472,7 @@ export function createRoomPreviewTooltip({
     tooltip.textContent = "";
   }
 
-  function showForCell(cell, event = null, previewOverride = null) {
+  function renderCellTooltip(cell, previewOverride = null) {
     if (destroyed || !cell || cell.isConnected === false) {
       hide();
       return null;
@@ -1358,6 +1482,11 @@ export function createRoomPreviewTooltip({
       hide();
       return null;
     }
+    if (hoveredCell && hoveredCell !== cell) {
+      cancelPendingHoverUpgrade(true);
+    }
+    const prevHovered = hoveredCell;
+    hoveredCell = cell;
     maybeRequestCombatHoverUpgrades(cell, raw);
     const spec = toSpec(raw);
     if (!spec) {
@@ -1367,14 +1496,28 @@ export function createRoomPreviewTooltip({
 
     const enteredBadge = resolveCellEnteredBadge(cell);
     const existing = getTooltipEl();
-    const scrollTop = hoveredCell === cell ? existing?.scrollTop || 0 : 0;
+    const scrollTop = prevHovered === cell ? existing?.scrollTop || 0 : 0;
     const specKey = `${enteredBadge}|${JSON.stringify(spec)}`;
 
-    hoveredCell = cell;
-    const tooltip =
-      renderedSpecKey === specKey && existing?.childElementCount ? existing : renderSpecToDom(spec, enteredBadge);
-    renderedSpecKey = specKey;
+    let tooltip = existing;
+    if (renderedSpecKey !== specKey || !existing?.childElementCount) {
+      tooltip = renderSpecToDom(spec, enteredBadge);
+      renderedSpecKey = specKey;
+      cachedLayout = null;
+    }
 
+    if (pointer) {
+      positionTooltip(tooltip, pointer.clientX, pointer.clientY, { useCache: Boolean(cachedLayout) });
+    }
+    tooltip.scrollTop = scrollTop;
+    return tooltip;
+  }
+
+  function showForCell(cell, event = null, previewOverride = null) {
+    if (destroyed || !cell || cell.isConnected === false) {
+      hide();
+      return null;
+    }
     let clientX = Number(event?.clientX);
     let clientY = Number(event?.clientY);
     if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
@@ -1383,9 +1526,7 @@ export function createRoomPreviewTooltip({
       clientY = rect ? rect.top + rect.height / 2 : 120;
     }
     pointer = { clientX, clientY };
-    positionTooltip(tooltip, clientX, clientY);
-    tooltip.scrollTop = scrollTop;
-    return tooltip;
+    return renderCellTooltip(cell, previewOverride);
   }
 
   function handleCellContextMenu(cell, event) {
@@ -1395,17 +1536,18 @@ export function createRoomPreviewTooltip({
     const raw = resolveRawPreview(cell);
     const state = stateReader?.getGameState?.() || null;
     const initClientData = stateReader?.getInitClientData?.() || null;
+    const liveRoom = resolveRoomFromCell(state, cell);
     const room =
-      (typeof binding?.getRoom === "function" ? binding.getRoom(cell) : null) ||
-      raw?.room ||
-      resolveRoomFromCell(state, cell);
+      liveRoom || (typeof binding?.getRoom === "function" ? binding.getRoom(cell) : null) || raw?.room || null;
 
-    const isCombat =
-      raw?.type === "combat" || (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(room?.monsterHrid));
-    const isSkilling =
-      raw?.type === "skilling" ||
-      raw?.type === "enhancing" ||
-      (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(room?.skillHrid));
+    const isCombat = liveRoom
+      ? liveRoom.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(liveRoom.monsterHrid)
+      : raw?.type === "combat" || (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(room?.monsterHrid));
+    const isSkilling = liveRoom
+      ? liveRoom.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(liveRoom.skillHrid)
+      : raw?.type === "skilling" ||
+        raw?.type === "enhancing" ||
+        (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(room?.skillHrid));
 
     if (!isCombat && !isSkilling) return;
     event.preventDefault();
@@ -1444,13 +1586,19 @@ export function createRoomPreviewTooltip({
     if (!cell) return;
     const existing = cellBindings.get(cell);
     if (existing) {
+      const sourceChanged = existing.source !== source;
       existing.source = source;
       if (options.getRoom !== undefined) existing.getRoom = options.getRoom;
-      if (hoveredCell === cell && pointer) {
+      if (sourceChanged && hoveredCell === cell && pointer) {
         renderedSpecKey = null;
-        showForCell(cell, pointer);
+        cachedLayout = null;
+        renderCellTooltip(cell);
       }
       return;
+    }
+
+    if (trackedCells.size >= 32) {
+      pruneDisconnectedCells(cell);
     }
 
     const onMouseEnter = (event) => {
@@ -1461,13 +1609,22 @@ export function createRoomPreviewTooltip({
       if (hoveredCell !== cell) return;
       pointer = { clientX: event.clientX, clientY: event.clientY };
       if (moveFrame !== null) return;
+      const moveOnly = () => {
+        if (destroyed || hoveredCell !== cell || !pointer) return;
+        const tooltip = getTooltipEl();
+        if (tooltip && tooltip.style.display === "block" && cachedLayout) {
+          positionTooltip(tooltip, pointer.clientX, pointer.clientY, { useCache: true });
+        } else {
+          showForCell(cell, pointer);
+        }
+      };
       if (typeof win?.requestAnimationFrame === "function") {
         moveFrame = win.requestAnimationFrame(() => {
           moveFrame = null;
-          if (!destroyed && hoveredCell === cell && pointer) showForCell(cell, pointer);
+          moveOnly();
         });
       } else {
-        showForCell(cell, pointer);
+        moveOnly();
       }
     };
     const onMouseLeave = () => {
@@ -1491,13 +1648,17 @@ export function createRoomPreviewTooltip({
   function unbindCellPreview(cell) {
     if (!cell) return;
     const existing = cellBindings.get(cell);
-    if (!existing) return;
+    if (!existing) {
+      trackedCells.delete(cell);
+      return;
+    }
     const { onMouseEnter, onMouseMove, onMouseLeave, onContextMenu } = existing.handlers;
     cell.removeEventListener("mouseenter", onMouseEnter);
     cell.removeEventListener("mousemove", onMouseMove);
     cell.removeEventListener("mouseleave", onMouseLeave);
     cell.removeEventListener("contextmenu", onContextMenu);
     cellBindings.delete(cell);
+    unsavedSkillingCache.delete(cell);
     trackedCells.delete(cell);
     if (hoveredCell === cell) hide();
   }

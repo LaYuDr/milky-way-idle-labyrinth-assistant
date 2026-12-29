@@ -65,6 +65,41 @@ const GREASYFORK_PROBE_TIMEOUT_MS = 2500;
 const DEFAULT_GREASYFORK_CACHE_KEY = {};
 const greasyForkMemCache = new WeakMap();
 const greasyForkInFlight = new WeakMap();
+const companionPrefsCache = new WeakMap();
+const activePlannerHandoffs = new Set();
+let companionStorageListenerBound = false;
+
+function ensureCompanionStorageListener() {
+  if (companionStorageListenerBound) return;
+  const win = globalThis.window;
+  if (!win || typeof win.addEventListener !== "function") return;
+  companionStorageListenerBound = true;
+  win.addEventListener("storage", (event) => {
+    if (
+      !event ||
+      !event.key ||
+      event.key === STORAGE_KEYS.COMPANION_HOST_PREF ||
+      event.key === LEGACY_COMPANION_STORAGE_KEY
+    ) {
+      try {
+        if (globalThis.localStorage) companionPrefsCache.delete(globalThis.localStorage);
+      } catch {
+        /* 忽略 */
+      }
+    }
+  });
+}
+
+export function cancelActivePlannerHandoffs() {
+  for (const stop of [...activePlannerHandoffs]) {
+    try {
+      stop();
+    } catch {
+      /* 忽略 */
+    }
+  }
+  activePlannerHandoffs.clear();
+}
 
 export const LOADOUT_ASSISTANT_TOOL = Object.freeze({
   nameZh: "配装助手",
@@ -875,7 +910,7 @@ export function openPlannerTab(
   route,
   kind,
   readPayload,
-  { hostNetwork, roomType = "", win = globalThis.window || globalThis } = {}
+  { hostNetwork, roomType = "", win = globalThis.window || globalThis, cleanupSet = null } = {}
 ) {
   if (!win || typeof win.open !== "function") return false;
   const id =
@@ -890,28 +925,71 @@ export function openPlannerTab(
     /* 忽略 */
   }
 
+  const scheduleTimeout =
+    typeof win.setTimeout === "function"
+      ? (fn, ms) => win.setTimeout(fn, ms)
+      : (fn, ms) => globalThis.setTimeout(fn, ms);
+  const cancelTimeout =
+    typeof win.clearTimeout === "function" ? (tId) => win.clearTimeout(tId) : (tId) => globalThis.clearTimeout(tId);
+
   let target = null;
+  let timer = null;
+  let stopped = false;
+  let deadline = 0;
+  let offerAttempts = 0;
   const payloadPromise = Promise.resolve()
     .then(readPayload)
     .catch(() => null);
 
   function stop() {
-    win.clearInterval?.(timer);
+    if (stopped) return;
+    stopped = true;
+    if (timer !== null) {
+      cancelTimeout(timer);
+      timer = null;
+    }
     win.removeEventListener?.("message", onReady);
+    win.removeEventListener?.("pagehide", stop);
+    activePlannerHandoffs.delete(stop);
+    cleanupSet?.delete?.(stop);
+  }
+
+  function nextOfferDelayMs(attempts) {
+    if (attempts < 10) return 120;
+    if (attempts < 20) return 500;
+    return 1000;
+  }
+
+  function scheduleNextOffer() {
+    if (stopped || tab.closed || Date.now() >= deadline) {
+      stop();
+      return;
+    }
+    const remaining = Math.max(0, deadline - Date.now());
+    const delay = Math.min(nextOfferDelayMs(offerAttempts), remaining);
+    timer = scheduleTimeout(() => {
+      timer = null;
+      sendOffer();
+    }, delay);
+    if (typeof timer?.unref === "function") timer.unref();
   }
 
   function sendOffer() {
-    if (tab.closed || Date.now() > deadline) return stop();
+    if (stopped || tab.closed || Date.now() > deadline) return stop();
     if (!target) return;
+    offerAttempts += 1;
     try {
       tab.postMessage({ type: "mwi-planner-offer", id }, target.origin);
     } catch {
       stop();
+      return;
     }
+    scheduleNextOffer();
   }
 
   async function onReady(event) {
     if (
+      stopped ||
       !target ||
       event.origin !== target.origin ||
       event.source !== tab ||
@@ -931,21 +1009,22 @@ export function openPlannerTab(
     }
   }
 
-  const deadline = Date.now() + 60000;
-  const timer = win.setInterval(sendOffer, 120);
-
+  activePlannerHandoffs.add(stop);
+  cleanupSet?.add?.(stop);
   win.addEventListener?.("message", onReady);
+  win.addEventListener?.("pagehide", stop);
   const resolveOrigin = hostNetwork
     ? hostNetwork.resolve({ allowStale: true })
     : Promise.resolve(PLANNER_PRIMARY_ORIGIN);
   resolveOrigin
     .then((origin) => {
-      if (tab.closed) return stop();
+      if (stopped || tab.closed) return stop();
       target = new URL(origin);
       target.hash = route;
       if (kind === "bundle") target.searchParams.set("mwi_entry", route);
       if (roomType === "combat" || roomType === "skilling") target.searchParams.set("roomType", roomType);
       target.searchParams.set("handoff", id);
+      deadline = Date.now() + 25000;
       tab.location.replace(target.href);
       sendOffer();
     })
@@ -1034,16 +1113,27 @@ export function validateCompanionUrl(raw, { allowLocalhost = true } = {}) {
 export function loadCompanionPrefs(storage = globalThis.localStorage) {
   const fallback = { schema: 1, bannerDismissed: false, customUrl: "" };
   if (!storage || typeof storage.getItem !== "function") return fallback;
+  ensureCompanionStorageListener();
+  const cached = companionPrefsCache.get(storage);
+  if (cached) return { ...cached };
   try {
     const raw = storage.getItem(STORAGE_KEYS.COMPANION_HOST_PREF) ?? storage.getItem(LEGACY_COMPANION_STORAGE_KEY);
-    if (!raw) return fallback;
+    if (!raw) {
+      companionPrefsCache.set(storage, fallback);
+      return { ...fallback };
+    }
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return fallback;
-    return {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      companionPrefsCache.set(storage, fallback);
+      return { ...fallback };
+    }
+    const resolved = {
       schema: 1,
       bannerDismissed: parsed.bannerDismissed === true,
       customUrl: validateCompanionUrl(parsed.customUrl, { allowLocalhost: true })
     };
+    companionPrefsCache.set(storage, resolved);
+    return { ...resolved };
   } catch {
     return fallback;
   }
@@ -1063,7 +1153,9 @@ export function saveCompanionPrefs(patch, storage = globalThis.localStorage) {
   if (storage && typeof storage.setItem === "function") {
     try {
       storage.setItem(STORAGE_KEYS.COMPANION_HOST_PREF, JSON.stringify(next));
+      companionPrefsCache.set(storage, { ...next });
     } catch {
+      companionPrefsCache.delete(storage);
       ok = false;
     }
   }
@@ -1254,20 +1346,38 @@ export function createPlannerSidebarController({
   let observingRoot = false;
   let sidebarObserver = null;
   let localeObserver = null;
+  let mountThrottleTimer = 0;
+  let cachedLocale = "";
+  let cachedDocLang = "";
+  let lastLocaleReadAt = 0;
+  const controllerHandoffs = new Set();
   let unwatchNetwork = null;
   let entries = [];
   let ownsSidebar = false;
   let ownsClickHandler = false;
   let ownsNetListeners = false;
 
-  function readLocale() {
-    try {
-      return (
-        win?.localStorage?.getItem("i18nextLng") || win?.navigator?.language || doc?.documentElement?.lang || "zh-CN"
-      );
-    } catch {
-      return win?.navigator?.language || doc?.documentElement?.lang || "zh-CN";
+  const onLocaleStorage = (event) => {
+    if (!event || !event.key || event.key === "i18nextLng") {
+      cachedLocale = "";
+      lastLocaleReadAt = 0;
     }
+  };
+
+  function readLocale({ force = false } = {}) {
+    const docLang = doc?.documentElement?.lang || "";
+    const now = Date.now();
+    if (!force && cachedLocale && docLang === cachedDocLang && now - lastLocaleReadAt < 1000) {
+      return cachedLocale;
+    }
+    cachedDocLang = docLang;
+    lastLocaleReadAt = now;
+    try {
+      cachedLocale = win?.localStorage?.getItem("i18nextLng") || win?.navigator?.language || docLang || "zh-CN";
+    } catch {
+      cachedLocale = win?.navigator?.language || docLang || "zh-CN";
+    }
+    return cachedLocale;
   }
 
   function flashCopiedHint(link) {
@@ -1379,7 +1489,7 @@ export function createPlannerSidebarController({
             doc,
             hostname: win?.location?.hostname || ""
           }),
-        { hostNetwork: network, win }
+        { hostNetwork: network, win, cleanupSet: controllerHandoffs }
       )
     ) {
       event.preventDefault();
@@ -1408,6 +1518,7 @@ export function createPlannerSidebarController({
       ownsNetListeners = true;
       win.addEventListener?.("online", onOnline);
       win.addEventListener?.("focus", onFocus);
+      win.addEventListener?.("storage", onLocaleStorage);
     }
 
     if (!rootEl.hasAttribute(SIDEBAR_CLIP_FALLBACK_ATTR)) {
@@ -1458,18 +1569,44 @@ export function createPlannerSidebarController({
       return Boolean(el && entries.some((entry) => entry === el || entry.contains?.(el)));
     };
 
+    const scheduleRootMount = () => {
+      if (destroyed || mountThrottleTimer) return;
+      const setT = typeof win.setTimeout === "function" ? win.setTimeout.bind(win) : globalThis.setTimeout;
+      mountThrottleTimer = setT(() => {
+        mountThrottleTimer = 0;
+        if (!destroyed) mount();
+      }, 250);
+    };
+
+    const clearRootMountTimer = () => {
+      if (!mountThrottleTimer) return;
+      const clearT = typeof win.clearTimeout === "function" ? win.clearTimeout.bind(win) : globalThis.clearTimeout;
+      clearT(mountThrottleTimer);
+      mountThrottleTimer = 0;
+    };
+
     if (typeof MutationObserver === "function") {
       localeObserver = new MutationObserver((records) => {
         if (!records.every((r) => isOwnEntry(r.target))) localize();
       });
       sidebarObserver = new MutationObserver((records) => {
-        if (!sidebar?.isConnected || records.some((r) => r.target === sidebar)) mount();
+        if (destroyed) return;
+        if (!sidebar?.isConnected) {
+          if (observingRoot) {
+            scheduleRootMount();
+            return;
+          }
+          mount();
+          return;
+        }
+        if (records.some((r) => r.target === sidebar)) mount();
       });
     }
 
     const watchSidebar = () => {
       if (!sidebarObserver) return;
       if (sidebar?.isConnected) {
+        clearRootMountTimer();
         sidebarObserver.disconnect();
         observingRoot = false;
         sidebarObserver.observe(sidebar, { childList: true });
@@ -1515,6 +1652,19 @@ export function createPlannerSidebarController({
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    if (mountThrottleTimer) {
+      const clearT = typeof win?.clearTimeout === "function" ? win.clearTimeout.bind(win) : globalThis.clearTimeout;
+      clearT(mountThrottleTimer);
+      mountThrottleTimer = 0;
+    }
+    for (const stopHandoff of [...controllerHandoffs]) {
+      try {
+        stopHandoff();
+      } catch {
+        /* 忽略 */
+      }
+    }
+    controllerHandoffs.clear();
     unwatchNetwork?.();
     unwatchNetwork = null;
     sidebarObserver?.disconnect();
@@ -1527,6 +1677,7 @@ export function createPlannerSidebarController({
       ownsNetListeners = false;
       win?.removeEventListener?.("online", onOnline);
       win?.removeEventListener?.("focus", onFocus);
+      win?.removeEventListener?.("storage", onLocaleStorage);
     }
     if (ownsClickHandler) {
       doc?.removeEventListener?.("click", onLinkClick, true);
