@@ -15,7 +15,8 @@ export function positiveNumber(value, fallback = 0) {
 }
 
 export function normalizeChance(value) {
-  return clamp01(finiteNumber(value, 0));
+  const n = finiteNumber(value, 0);
+  return n > 1 && n <= 100 ? clamp01(n / 100) : clamp01(n);
 }
 
 export function quantize(value, scale = 1e9) {
@@ -241,13 +242,9 @@ export function createCharacterStorage(getIdentity, storageProvider = () => glob
     setItem(key, value, identity) {
       try {
         const scoped = scopeKey(key, identity);
-        if (!scoped) return false;
-        const store = storageProvider();
-        if (!store) return false;
-        store.setItem(scoped, value);
-        return true;
+        if (scoped) storageProvider()?.setItem(scoped, value);
       } catch {
-        return false;
+        /* 保持会话可用 */
       }
     },
     removeItem(key, identity) {

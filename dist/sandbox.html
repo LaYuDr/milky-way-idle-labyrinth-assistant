@@ -1168,6 +1168,7 @@ function analyze(map, item, path = null) {
 
   const maxNew = ranked[0]?.count || 0;
   return {
+    item,
     candidates,
     groups,
     maxNew,
@@ -2125,6 +2126,10 @@ function getBeaconPattern(beaconItemHrid, options = {}) {
   return options.strict ? null : BEACON_PATTERNS["/items/basic_beacon"];
 }
 
+function getBeaconPatternStrict(beaconItemHrid) {
+  return getBeaconPattern(beaconItemHrid, { strict: true });
+}
+
 function getBeaconRevealRooms(labyrinth, cx, cy, options = {}) {
   if (!labyrinth || !labyrinth.beaconItemHrid) return [];
   const n = resolveSize(labyrinth, options.size);
@@ -2495,6 +2500,7 @@ exports.enforceMonotone3D = enforceMonotone3D;
 exports.exportValueTable = exportValueTable;
 exports.floorLevelRange = floorLevelRange;
 exports.getBeaconPattern = getBeaconPattern;
+exports.getBeaconPatternStrict = getBeaconPatternStrict;
 exports.getBeaconRevealRooms = getBeaconRevealRooms;
 exports.getClearedRoomSet = getClearedRoomSet;
 exports.getConnectedClearedRoomSet = getConnectedClearedRoomSet;

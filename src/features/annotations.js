@@ -38,45 +38,13 @@ export const TOOLS = Object.freeze([
   Object.freeze({ id: "maybe", label: "备选", key: "6", tone: "purple", color: "#c084fc" })
 ]);
 
+import { BEACON_PATTERNS } from "../planner/beacons.js";
+
 export const STICKER_IDS = new Set(["star", "shroud", "beacon", "avoid", "maybe"]);
 export const ROUTE_SLOTS = new Set(["primary", "alt"]);
 
-// 与客户端 getBeaconPattern 一致的默认探照灯模式（支持调用方外部注入覆盖）
-export const DEFAULT_BEACON_PATTERNS = Object.freeze({
-  "/items/basic_beacon": Object.freeze([
-    [0, -1],
-    [-1, 0],
-    [0, 0],
-    [1, 0],
-    [0, 1]
-  ]),
-  "/items/advanced_beacon": Object.freeze([
-    [-1, -1],
-    [0, -1],
-    [1, -1],
-    [-1, 0],
-    [0, 0],
-    [1, 0],
-    [-1, 1],
-    [0, 1],
-    [1, 1]
-  ]),
-  "/items/expert_beacon": Object.freeze([
-    [-2, 0],
-    [-1, 0],
-    [0, 0],
-    [1, 0],
-    [2, 0],
-    [-1, 1],
-    [0, 1],
-    [1, 1],
-    [-1, -1],
-    [0, -1],
-    [1, -1],
-    [0, 2],
-    [0, -2]
-  ])
-});
+// 复用单一权威探照灯扫描模板（消除重复坐标定义）
+export const DEFAULT_BEACON_PATTERNS = BEACON_PATTERNS;
 
 const FALLBACK_BEACON_PATTERN = DEFAULT_BEACON_PATTERNS["/items/advanced_beacon"];
 

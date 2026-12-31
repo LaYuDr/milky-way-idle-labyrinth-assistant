@@ -1385,11 +1385,9 @@ export function createRoomPreviewTooltip({
       cachedLayout = null;
       if (hoveredCell === cell && pointer) renderCellTooltip(cell, raw);
 
-      const priorTrials = Number(raw.liveCombatBaseline?.trials) || 0;
       void combatRunner
         .evaluateCombatUpgradesOnHover(liveState, liveInit, room, {
           roomKey: raw.roomKey,
-          minTrials: priorTrials,
           tag: "hover-upgrade"
         })
         .then((outcome) => {
@@ -1415,12 +1413,6 @@ export function createRoomPreviewTooltip({
             raw.experiencePerRoom = base.experiencePerRoom;
             raw.combatExperience = base.combatExperience;
             raw.failureReason = String(base.combatMeta?.failureReason || "");
-            if (base.combatPreview?.liveCombatBaseline) {
-              raw.liveCombatBaseline = base.combatPreview.liveCombatBaseline;
-            }
-          }
-          if (Number.isFinite(outcome.trials) && outcome.trials > 0) {
-            raw.upgradeTrials = outcome.trials;
           }
           raw.upgradeImpact = outcome.upgradeImpact;
           delete raw.upgradeRetryAfter;
@@ -1536,18 +1528,17 @@ export function createRoomPreviewTooltip({
     const raw = resolveRawPreview(cell);
     const state = stateReader?.getGameState?.() || null;
     const initClientData = stateReader?.getInitClientData?.() || null;
-    const liveRoom = resolveRoomFromCell(state, cell);
     const room =
-      liveRoom || (typeof binding?.getRoom === "function" ? binding.getRoom(cell) : null) || raw?.room || null;
+      (typeof binding?.getRoom === "function" ? binding.getRoom(cell) : null) ||
+      raw?.room ||
+      resolveRoomFromCell(state, cell);
 
-    const isCombat = liveRoom
-      ? liveRoom.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(liveRoom.monsterHrid)
-      : raw?.type === "combat" || (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(room?.monsterHrid));
-    const isSkilling = liveRoom
-      ? liveRoom.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(liveRoom.skillHrid)
-      : raw?.type === "skilling" ||
-        raw?.type === "enhancing" ||
-        (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(room?.skillHrid));
+    const isCombat =
+      raw?.type === "combat" || (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE && Boolean(room?.monsterHrid));
+    const isSkilling =
+      raw?.type === "skilling" ||
+      raw?.type === "enhancing" ||
+      (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE && Boolean(room?.skillHrid));
 
     if (!isCombat && !isSkilling) return;
     event.preventDefault();

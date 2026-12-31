@@ -574,6 +574,16 @@ export function createDistributionView({
     }
   }
 
+  function resetForCharacterSwitch() {
+    if (destroyed) return;
+    runToken += 1;
+    running = false;
+    progress = null;
+    snapshot = null;
+    enabledIdentity = undefined;
+    if (isVisible()) render(true);
+  }
+
   function destroy() {
     if (destroyed) return;
     destroyed = true;
@@ -597,6 +607,7 @@ export function createDistributionView({
     restoreEnabled,
     updateFromRooms,
     setStep,
+    resetForCharacterSwitch,
     destroy
   });
 }

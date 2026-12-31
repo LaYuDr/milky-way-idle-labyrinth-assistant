@@ -18,7 +18,7 @@ import {
   normalizeShroudPreference,
   shouldReplaceGainPlan
 } from "../planner/route-plan.js";
-import { COMBAT_ROOMS, SKILL_ROOMS } from "../planner/rules.js";
+import { COMBAT_ROOMS, SKILL_ROOMS, getBeaconPatternStrict } from "../planner/rules.js";
 import { createDeepPlannerHost } from "../planner/worker-host.js";
 import { setElementTooltip } from "./tooltip.js";
 
@@ -245,13 +245,18 @@ function buildSnapshot(doc, map, state, options = {}) {
   );
 
   const queue = Array.isArray(map.queue) ? [...map.queue] : [];
+  const rawBeaconItem = map.beaconAdvice?.item ?? lab?.beaconItemHrid ?? null;
+  const knownBeaconItem = getBeaconPatternStrict(rawBeaconItem) ? rawBeaconItem : null;
   const remainingBeacons = Number.isInteger(map.beaconAdvice?.remaining)
     ? map.beaconAdvice.remaining
     : Number.isInteger(lab?.beaconCount)
       ? lab.beaconCount
       : 0;
-  const maxBeacons =
-    Number.isInteger(options.maxBeacons) && options.maxBeacons >= 0 ? options.maxBeacons : remainingBeacons;
+  const maxBeacons = !knownBeaconItem
+    ? 0
+    : Number.isInteger(options.maxBeacons) && options.maxBeacons >= 0
+      ? options.maxBeacons
+      : remainingBeacons;
 
   const obs = {
     isActive: true,
@@ -267,7 +272,7 @@ function buildSnapshot(doc, map, state, options = {}) {
       : Number.isInteger(lab?.shroudCount)
         ? lab.shroudCount
         : 0,
-    beaconItemHrid: map.beaconAdvice?.item || lab?.beaconItemHrid || "/items/expert_beacon",
+    beaconItemHrid: knownBeaconItem,
     beaconCount: remainingBeacons,
     queue,
     roomData
@@ -291,17 +296,28 @@ function buildSnapshot(doc, map, state, options = {}) {
     map.cells.map((c) => [c.type, c.revealed, c.visited, c.passable, c.label])
   ]);
 
-  const evalSig = Object.keys(roomEvalById)
+  const evalEntries = Object.keys(roomEvalById)
     .sort((a, b) => Number(a) - Number(b))
-    .map((id) => {
-      const e = roomEvalById[id];
-      return [id, Math.round(e.winRate * 10000), e.avgClearSeconds, e.avgFailSeconds, e.wouldSkip ? 1 : 0];
-    });
+    .map((id) => ({ id, e: roomEvalById[id] }));
+  const evalSig = evalEntries.map(({ id, e }) => [
+    id,
+    Math.round(e.winRate * 10000),
+    Math.round(e.avgClearSeconds),
+    e.wouldSkip ? 1 : 0
+  ]);
+  const evalFeasibilitySig = JSON.stringify(
+    evalEntries.map(({ id, e }) => [
+      id,
+      e.wouldSkip ? 1 : 0,
+      e.winRate <= 0 ? 0 : e.winRate < 0.1 ? 1 : Math.min(10, Math.floor(e.winRate * 10) + 2)
+    ])
+  );
 
   return {
     obs,
     obsHash: JSON.stringify([factsQueueSig, evalSig]),
     factsQueueSig,
+    evalFeasibilitySig,
     skipContext,
     roomEvalById,
     maxBeacons,
@@ -432,6 +448,7 @@ export function createDeepPlannerView({
   let currentOptions = {};
   let lastObsHash = null;
   let lastFactsQueueSig = null;
+  let lastEvalFeasibilitySig = null;
   let committedPlan = null;
   let selectedPlanId = null;
   let lastNotifiedPlanRef = null;
@@ -788,15 +805,17 @@ export function createDeepPlannerView({
     }
 
     const factsOrQueueChanged = snap.factsQueueSig !== lastFactsQueueSig;
-    if (!force && !factsOrQueueChanged && snap.obsHash === lastObsHash && committedPlan) {
+    const evalFeasibilityChanged = snap.evalFeasibilitySig !== lastEvalFeasibilitySig;
+    if (!force && !factsOrQueueChanged && !evalFeasibilityChanged && snap.obsHash === lastObsHash && committedPlan) {
       if (lastNotifiedPlanRef !== committedPlan || lastNotifiedPlanId !== selectedPlanId) {
         notifyPlan(resolveActiveViewPlan(committedPlan));
       }
       return;
     }
     lastObsHash = snap.obsHash;
-    if (factsOrQueueChanged) {
+    if (factsOrQueueChanged || evalFeasibilityChanged) {
       lastFactsQueueSig = snap.factsQueueSig;
+      lastEvalFeasibilitySig = snap.evalFeasibilitySig;
       committedPlan = null;
       selectedPlanId = null;
     }
@@ -804,7 +823,10 @@ export function createDeepPlannerView({
     panel.dataset.stage = "pending";
     if (!committedPlan) notifyPlan(null, { pending: true });
 
-    const queueCap = Number(currentState?.characterLabyrinth?.maxQueueLength) || 7;
+    const queueCap =
+      Number(currentState?.characterInfo?.labyrinthPathCap) ||
+      Number(currentState?.characterLabyrinth?.maxQueueLength) ||
+      7;
     host.plan(
       {
         obs: snap.obs,
@@ -829,7 +851,7 @@ export function createDeepPlannerView({
             size: currentMap?.size || result.size,
             queueCap
           });
-          if (shouldReplaceGainPlan(committedPlan, candidatePlan, { factsOrQueueChanged })) {
+          if (shouldReplaceGainPlan(committedPlan, candidatePlan, { factsOrQueueChanged, evalFeasibilityChanged })) {
             committedPlan = candidatePlan;
           }
           const viewPlan = resolveActiveViewPlan(committedPlan);

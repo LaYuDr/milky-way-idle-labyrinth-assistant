@@ -113,6 +113,7 @@ export function analyze(map, item, path = null) {
 
   const maxNew = ranked[0]?.count || 0;
   return {
+    item,
     candidates,
     groups,
     maxNew,

@@ -186,7 +186,9 @@ export function readMap(doc, state = null, gridOverride = null) {
     const buttons = supply.querySelectorAll?.("button") || [];
     let hasCancel = false;
     for (let j = 0; j < buttons.length; j += 1) {
-      if (buttons[j].textContent.trim() === "X") {
+      const btn = buttons[j];
+      const cls = getClassString(btn);
+      if (btn.textContent.trim() === "X" || cls.includes("Button_warning")) {
         hasCancel = true;
         break;
       }
@@ -201,6 +203,7 @@ export function readMap(doc, state = null, gridOverride = null) {
     }
     if (beaconMode && shroudMode) break;
   }
+  if (!beaconMode && previewCount > 0) beaconMode = true;
 
   const beaconPreviewCount = beaconMode && previewCount > 0 ? validPreviewCount : beaconMode && hovering ? 0 : null;
 
@@ -230,10 +233,10 @@ export function readMap(doc, state = null, gridOverride = null) {
   };
 }
 
-// 超轻量字符串拼接地图指纹（剥离悬停态，仅覆盖地形/队列/道具模式，取代高频 JSON.stringify(map.cells)）
+// 超轻量字符串拼接地图指纹（剥离悬停态与原生道具瞄准态，进入/退出瞄准走超轻悬停路径，零寻路重算）
 export function computeMapFingerprint(map) {
   if (!map || !Array.isArray(map.cells)) return "";
-  let sig = `${map.size}|${map.floor ?? ""}|${map.floorKey ?? ""}|${map.beaconMode ? 1 : 0}${map.shroudMode ? 1 : 0}|q:${Array.isArray(map.queue) ? map.queue.join(",") : ""}|c:`;
+  let sig = `${map.size}|${map.floor ?? ""}|${map.floorKey ?? ""}|q:${Array.isArray(map.queue) ? map.queue.join(",") : ""}|c:`;
   const cells = map.cells;
   for (let i = 0; i < cells.length; i += 1) {
     const c = cells[i];
@@ -254,7 +257,7 @@ export function computeMapFingerprint(map) {
 }
 
 export function computeMapHoverFingerprint(map) {
-  return `${map?.beaconHover ?? ""}|${map?.beaconPreviewCount ?? ""}`;
+  return `${map?.beaconMode ? 1 : 0}${map?.shroudMode ? 1 : 0}|${map?.beaconHover ?? ""}|${map?.beaconPreviewCount ?? ""}`;
 }
 
 export const read = readMap;

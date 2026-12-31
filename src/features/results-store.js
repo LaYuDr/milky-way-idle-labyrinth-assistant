@@ -437,7 +437,7 @@ export function createResultsStore({
       const expectedSkillKey = getLatestSkillProfileKey?.(skillHrid);
       if (expectedSkillKey && preview.profileKey !== expectedSkillKey) return false;
     }
-    return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 2;
+    return !preview || preview.type === "reward-only" || preview.upgradePreviewVersion === 1;
   }
 
   function getRoomEvaluations(floorKey = "", extraEstimatesMap = null) {
@@ -456,35 +456,13 @@ export function createResultsStore({
     const manualIgnoreSkip = Boolean(state?.characterSetting?.labyrinthManualPathIgnoreSkip);
     const out = {};
 
-    const toEval = (roomKey, clearChance, expectedSecondsPerClear, baseline = null) => {
+    const toEval = (roomKey, clearChance, expectedSecondsPerClear) => {
       if (!Number.isFinite(clearChance)) return null;
       const p = Math.min(1, Math.max(0, Number(clearChance)));
-      const bounded = (v) => Math.min(120, Math.max(1, v));
-      let tF = 120;
+      const tF = 120;
       let tS = 120;
-      const bTrials = Number(baseline?.trials);
-      const bSuccesses = Number(baseline?.successes);
-      const bTotal = Number(baseline?.totalSpentSeconds);
-      const bComoment = Number(baseline?.durationSuccessComomentSeconds);
-      const bDeaths = Number(baseline?.failedByDeath);
-      if (Number.isFinite(bTrials) && bTrials > 0 && Number.isFinite(bTotal) && bTotal > 0) {
-        const mean = bTotal / bTrials;
-        const failures = bTrials - bSuccesses;
-        if (Number.isFinite(bComoment) && bSuccesses > 0 && failures > 0) {
-          tS = bounded(mean + bComoment / bSuccesses);
-          tF = bounded(mean - bComoment / failures);
-        } else if (bSuccesses > 0 && failures <= 0) {
-          tS = bounded(mean);
-        } else if (bSuccesses <= 0) {
-          tF = bounded(mean);
-        } else if (Number.isFinite(bDeaths) && bDeaths > 0) {
-          tS = bounded(mean);
-          tF = bounded(mean);
-        } else if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
-          tS = bounded(expectedSecondsPerClear - ((1 - p) * tF + 1) / p);
-        }
-      } else if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
-        tS = bounded(expectedSecondsPerClear - ((1 - p) * tF + 1) / p);
+      if (p > 0 && Number.isFinite(expectedSecondsPerClear)) {
+        tS = Math.min(120, Math.max(1, expectedSecondsPerClear - ((1 - p) * tF + 1) / p));
       }
       const [x, y] = roomKey.split(",").map(Number);
       const room = rows?.[y]?.[x] || null;
@@ -511,18 +489,13 @@ export function createResultsStore({
     for (const [roomKey, entry] of roomRecords.entries()) {
       const r = entry?.result;
       if (!r || !Number.isFinite(r.clearChance)) continue;
-      const ev = toEval(roomKey, r.clearChance, r.expectedSecondsPerClear, entry?.combatPreview?.liveCombatBaseline);
+      const ev = toEval(roomKey, r.clearChance, r.expectedSecondsPerClear);
       if (ev) out[roomKey] = ev;
     }
     if (extraEstimatesMap instanceof Map) {
       for (const [roomKey, est] of extraEstimatesMap.entries()) {
         if (Object.prototype.hasOwnProperty.call(out, roomKey) || !est) continue;
-        const ev = toEval(
-          roomKey,
-          est.clearChance,
-          est.expectedSeconds ?? est.expectedSecondsPerClear,
-          est.liveCombatBaseline
-        );
+        const ev = toEval(roomKey, est.clearChance, est.expectedSeconds ?? est.expectedSecondsPerClear);
         if (ev) out[roomKey] = ev;
       }
     }
@@ -559,7 +532,6 @@ export function createResultsStore({
       }
       const raw = encodeFiniteSafeJson({
         schema: 1,
-        rules: "challenge-70",
         owner: targetOwner,
         basis: recBasis,
         visible: recVisible,
@@ -612,10 +584,8 @@ export function createResultsStore({
             Array.isArray(saved.entries) &&
             saved.entries.length <= 100
           ) {
-            const dropOldSkilling = saved.rules !== "challenge-70";
             for (const entry of saved.entries) {
               if (isValidRecommendationEntry(entry)) {
-                if (dropOldSkilling && String(entry[0] || "").startsWith("skilling:")) continue;
                 recommendationMap.set(entry[0], { ...entry[1], stale: false });
               }
             }

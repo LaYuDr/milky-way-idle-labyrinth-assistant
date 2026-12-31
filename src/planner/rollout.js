@@ -28,8 +28,10 @@ import {
   sampleParticleAt
 } from "./belief.js";
 import { defaultRewardValues } from "./route-plan.js";
+import { CHUNK_STAT_STRIDE } from "./plan-helpers.js";
+import { screenTacticalCandidates, pickFastTacticalBeacon } from "./beacon-tactics.js";
 
-export const CHUNK_STAT_STRIDE = 7;
+export { CHUNK_STAT_STRIDE };
 
 function roomEvalCacheKey(room) {
   if (!room) return "";
@@ -700,82 +702,13 @@ function resolveBeaconBudget(obs, params = {}) {
 
 export function screenBeaconCandidates(obs, belief, params = {}, precomputed = null) {
   if (resolveBeaconBudget(obs, params) <= 0 || belief.unknownIds.length === 0) return [];
-  const size = obs.size;
-  const n = size * size;
-  const evalCache = new Map();
-  const usePrecomputed = precomputed?.built && !precomputed.built.knownOnly && precomputed.steiner;
-  const baseBuilt = usePrecomputed
-    ? precomputed.built
-    : buildSteinerProblem(obs, belief, params, { evalCache, horizonValuation: true, skipMarginals: true });
-  const bestTree = usePrecomputed ? precomputed.steiner : solveSteinerTree(baseBuilt.problem);
-
-  const trees = [bestTree];
-  const unknownsOnBest = bestTree.treeCells.filter((id) => baseBuilt.problem.cells[id]?.unknown);
-
-  const maxAlt = Math.min(3, unknownsOnBest.length);
-  for (let k = 0; k < maxAlt; k += 1) {
-    const penalties = new Float64Array(n);
-    const targetId = unknownsOnBest[Math.floor((k * unknownsOnBest.length) / maxAlt)];
-    penalties[targetId] = Math.max(20, baseBuilt.vp.shroudUnitCost * 2);
-    const altBuilt = buildSteinerProblem(obs, belief, params, {
-      penalties,
-      evalCache,
-      horizonValuation: true,
-      skipMarginals: true
-    });
-    trees.push(solveSteinerTree(altBuilt.problem));
-  }
-
-  const appearanceCount = new Uint8Array(n);
-  for (const tr of trees) {
-    for (const id of tr.treeCells) {
-      if (baseBuilt.problem.cells[id]?.unknown) appearanceCount[id] += 1;
-    }
-  }
-
-  const sensitivity = new Float64Array(n);
-  let totalSens = 0;
-  const avgTreasureP = belief.unknownIds.length > 0 ? belief.hiddenTreasures / belief.unknownIds.length : 0;
-  for (const id of belief.unknownIds) {
-    const freq = appearanceCount[id];
-    const variance = belief.cellCostVariance[id];
-    const treasureBoost = belief.treasureProbByCell[id] >= avgTreasureP && belief.hiddenTreasures > 0 ? 0.25 : 0;
-    const branchFactor = freq === 0 ? treasureBoost : freq < trees.length ? 2.0 : 1.0;
-    const s = Math.sqrt(Math.max(0, variance)) * branchFactor + (freq > 0 ? 0.5 : 0) + treasureBoost;
-    sensitivity[id] = s;
-    totalSens += s;
-  }
-
-  if (totalSens <= 1e-12) return [];
-
-  const byTargetKey = new Map();
-  for (let cy = 0; cy < size; cy += 1) {
-    for (let cx = 0; cx < size; cx += 1) {
-      const revealed = getBeaconRevealRooms(obs, cx, cy, { size, strict: true });
-      if (revealed.length === 0) continue;
-      const ids = revealed.map((p) => p.y * size + p.x).sort((a, b) => a - b);
-      let score = 0;
-      for (const id of ids) score += sensitivity[id];
-      if (score <= 1e-12) continue;
-      const key = ids.join(",");
-      const centerId = cy * size + cx;
-      const existing = byTargetKey.get(key);
-      if (!existing || score > existing.screenScore) {
-        byTargetKey.set(key, {
-          id: centerId,
-          x: cx,
-          y: cy,
-          targets: ids,
-          revealCount: ids.length,
-          screenScore: score
-        });
-      }
-    }
-  }
-
-  return [...byTargetKey.values()]
-    .sort((a, b) => b.screenScore - a.screenScore || b.revealCount - a.revealCount || a.id - b.id)
-    .slice(0, Number(params.maxBeaconScreen) || 12);
+  const vp = precomputed?.built?.vp || resolveValueParams(obs, params);
+  return screenTacticalCandidates(obs, belief, vp, {
+    maxBeaconScreen: Number(params.maxBeaconScreen) || 12,
+    builtCells: precomputed?.built?.problem?.cells || null,
+    evaluateRoom: params.evaluateRoom,
+    floorIntent: params.floorIntent
+  });
 }
 
 // rollout 内循环基准策略 π0：使用 belief 快路径 + skipMarginals 跳过 UI 统计与边际计算
@@ -818,7 +751,10 @@ function planBasePolicyStep(obs, beliefOptions, params, evalCache = null) {
     belief.unknownIds.length > 0 &&
     (!next?.action || next.rule !== "immediate_positive_treasure")
   ) {
-    const topBeacon = screenBeaconCandidates(obs, belief, { ...params, maxBeaconScreen: 1 })[0];
+    const topBeacon = pickFastTacticalBeacon(obs, belief, built.vp, {
+      builtCells: built.problem.cells,
+      evaluateRoom: params.evaluateRoom
+    });
     if (topBeacon) {
       return {
         action: { type: "beacon", id: topBeacon.id, x: topBeacon.x, y: topBeacon.y },
@@ -1092,8 +1028,12 @@ export function evaluateBeaconVoiChunk(
     skipUiStats: true,
     skipCalibration: true
   };
+  const dynamicCoarseTerminals = Math.min(
+    MAX_TERMINALS,
+    Math.max(Number(params.coarseMaxTerminals) || 6, (belief.visibleUnclaimedTreasures || 0) + 2)
+  );
   const coarseExtra = {
-    maxTerminals: Number(params.coarseMaxTerminals) || 5,
+    maxTerminals: dynamicCoarseTerminals,
     maxShroudsCap: Number(params.coarseMaxShrouds) || 6,
     valueOnly: true,
     horizonValuation: true,
@@ -1180,6 +1120,7 @@ export function evaluateRolloutChunk(
     let sumTreasures = 0;
     let sumExits = 0;
     let sumSeconds = 0;
+    let sumBeacons = 0;
     const valBase = aIdx * particleCount;
     for (let i = 0; i < particleCount; i += 1) {
       const out = simulateRollout(
@@ -1200,6 +1141,7 @@ export function evaluateRolloutChunk(
         sumTreasures += out.treasuresClaimed;
         sumExits += out.exitReached ? 1 : 0;
         sumSeconds += out.elapsedSeconds;
+        sumBeacons += out.beaconsUsed;
       }
     }
     const off = aIdx * CHUNK_STAT_STRIDE;
@@ -1210,6 +1152,7 @@ export function evaluateRolloutChunk(
     stats[off + 4] = sumTreasures;
     stats[off + 5] = sumExits;
     stats[off + 6] = sumSeconds;
+    stats[off + 7] = sumBeacons;
   }
 
   return { stats, values, particleStart, particleCount };
@@ -1337,7 +1280,10 @@ export function prepareDecisionContext(obs, params = {}) {
       ? screenBeaconCandidates(effectiveObs, belief, params, { built, steiner: steinerRes })
       : [];
   const coarseExtra = {
-    maxTerminals: Number(params.coarseMaxTerminals) || 5,
+    maxTerminals: Math.min(
+      MAX_TERMINALS,
+      Math.max(Number(params.coarseMaxTerminals) || 6, (belief.visibleUnclaimedTreasures || 0) + 2)
+    ),
     maxShroudsCap: Number(params.coarseMaxShrouds) || 6,
     valueOnly: true,
     horizonValuation: true

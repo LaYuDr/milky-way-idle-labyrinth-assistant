@@ -132,9 +132,6 @@ const LIVE_ACTION_RATE_FONT_SIZE = "12px";
 const SIGNATURE_DICT_KEYS = Object.freeze([
   "characterLoadoutDict",
   "characterTalismanMap",
-  "characterSlottedTalismanIdMap",
-  "slottedTalismanIdMap",
-  "characterTalismanIdMapByType",
   "noncombatStats",
   "abilityCombatTriggersDict",
   "characterHouseRoomDict",
@@ -193,43 +190,12 @@ function stripQueueFromFingerprint(fp) {
 let cachedRoomGridParent = null;
 let cachedRoomGridDoc = null;
 
-function orderRoomGridCells(parent, totalCells, width = 0) {
-  const raw = [...parent.children].filter((el) => String(el.className || "").includes("LabyrinthPanel_roomCell"));
-  if (raw.length !== totalCells) return raw;
-  const cols = width > 0 ? width : Math.round(Math.sqrt(totalCells));
-  if (cols > 0 && cols * Math.floor(totalCells / cols) === totalCells) {
-    const ordered = Array(totalCells);
-    let mapped = 0;
-    for (const el of raw) {
-      const rx = el.getAttribute?.("data-room-x");
-      const ry = el.getAttribute?.("data-room-y");
-      if (rx === null || rx === "" || ry === null || ry === "") {
-        mapped = -1;
-        break;
-      }
-      const x = Number(rx);
-      const y = Number(ry);
-      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x >= cols || y < 0) {
-        mapped = -1;
-        break;
-      }
-      const idx = y * cols + x;
-      if (idx < 0 || idx >= totalCells || ordered[idx]) {
-        mapped = -1;
-        break;
-      }
-      ordered[idx] = el;
-      mapped += 1;
-    }
-    if (mapped === totalCells) return ordered;
-  }
-  return raw;
-}
-
-function findRoomGridCells(doc, totalCells, width = 0) {
+function findRoomGridCells(doc, totalCells) {
   if (!doc?.querySelectorAll || totalCells <= 0) return [];
   if (cachedRoomGridDoc === doc && cachedRoomGridParent?.isConnected) {
-    const quick = orderRoomGridCells(cachedRoomGridParent, totalCells, width);
+    const quick = [...cachedRoomGridParent.children].filter((el) =>
+      String(el.className || "").includes("LabyrinthPanel_roomCell")
+    );
     if (quick.length === totalCells) return quick;
   }
   const allCells = [...doc.querySelectorAll('div[class*="LabyrinthPanel_roomCell"]')];
@@ -256,7 +222,7 @@ function findRoomGridCells(doc, totalCells, width = 0) {
     ) || candidates[0];
   cachedRoomGridDoc = doc;
   cachedRoomGridParent = preferred;
-  return orderRoomGridCells(preferred, totalCells, width);
+  return [...preferred.children].filter((el) => String(el.className || "").includes("LabyrinthPanel_roomCell"));
 }
 
 function getLoadoutWeaponMetaForRoom(state, initClientData, room) {
@@ -481,10 +447,11 @@ export function createAssistant(options = {}) {
   let lastSigFloorNumber;
   let lastSigCratesKey = "";
   let lastSigInitReady = false;
-  let lastSigCheckedAt = 0;
   let lastSigResult = "";
   let cachedActionNameEl = null;
   let progressTracker = null;
+  let unsubSettingUpdated = null;
+  let unsubInitCharacterData = null;
 
   // ---------- Layer 1 & 2: 核心总线、状态读取、指纹、计时 ----------
   const getIdentity = (stateOverride = null) => {
@@ -716,10 +683,20 @@ export function createAssistant(options = {}) {
     }
   });
 
-  // 非迷宫战斗期间门控跳过 battle_updated 与技能冷却推送，消除普通副本 24/7 重复 JSON.parse
+  // 非迷宫战斗期间门控跳过高频消息，消除普通副本与日常挂机 24/7 重复 JSON.parse
   wsBus.setTypeGate?.(["battle_updated", "battle_consumable_ability_updated"], () =>
     Boolean(progressTracker?.isInLiveCombat?.())
   );
+  wsBus.setTypeGate?.(["actions_updated"], () => Boolean(quickRestart.hasActiveSession()));
+  wsBus.setTypeGate?.(["new_battle"], () => {
+    const peek = stateReader.peekGameState();
+    return (
+      !peek ||
+      Boolean(
+        peek.characterLabyrinth || progressTracker?.isInLiveCombat?.() || progressTracker?.isLiveContextActive?.()
+      )
+    );
+  });
 
   const archiveController = createArchiveController({
     wsBus,
@@ -801,13 +778,49 @@ export function createAssistant(options = {}) {
   });
   tokenView = createTokenView({ doc, win, tokenController });
 
+  function resolveUpdateCharacterSettingHandler() {
+    const gamePage = stateReader.getGamePageInstance();
+    if (typeof gamePage?.handleUpdateCharacterSetting === "function") {
+      return (patch) => gamePage.handleUpdateCharacterSetting(patch);
+    }
+    const panelEl = doc?.querySelector?.('div[class*="LabyrinthPanel_labyrinthPanel"]');
+    if (panelEl) {
+      const reactKey = Object.keys(panelEl).find((key) => key.startsWith("__reactFiber$"));
+      let fiber = reactKey ? panelEl[reactKey] : null;
+      for (let depth = 0; fiber && depth < 16; depth += 1) {
+        const inst = fiber.stateNode;
+        if (typeof inst?.props?.updateCharacterSettingHandler === "function") {
+          return (patch) => inst.props.updateCharacterSettingHandler(patch);
+        }
+        if (typeof inst?.handleManualPathIgnoreSkipChange === "function") {
+          return (patch) =>
+            inst.handleManualPathIgnoreSkipChange({
+              target: { value: patch?.labyrinthManualPathIgnoreSkip ? "yes" : "no" }
+            });
+        }
+        fiber = fiber.return;
+      }
+    }
+    return null;
+  }
+
   const plannerPanel = doc
     ? createPlannerPanel({
         doc,
         win,
         storage,
         plannerHost,
-        onStrategyChange: () => domScheduler.scheduleNow()
+        onStrategyChange: () => domScheduler.scheduleNow(),
+        onManualPathIgnoreSkipChange: (next) => {
+          const updateSetting = resolveUpdateCharacterSettingHandler();
+          if (!updateSetting) return false;
+          try {
+            updateSetting({ labyrinthManualPathIgnoreSkip: Boolean(next) });
+            return true;
+          } catch {
+            return false;
+          }
+        }
       })
     : Object.freeze({
         element: null,
@@ -815,10 +828,20 @@ export function createAssistant(options = {}) {
         liveRoomHost: () => null,
         update() {},
         updateReveal() {},
+        syncManualPathIgnoreSkip() {},
         error() {},
         hide() {},
         destroy() {}
       });
+
+  function syncManualPathIgnoreSkip(stateOverride = null, settingOverride = null) {
+    const state = stateOverride || stateReader.getGameState();
+    const setting = settingOverride || state?.characterSetting;
+    plannerPanel.syncManualPathIgnoreSkip?.({
+      available: Boolean(resolveUpdateCharacterSettingHandler()),
+      enabled: Boolean(setting?.labyrinthManualPathIgnoreSkip)
+    });
+  }
 
   // ---------- 顶部动作栏单行提示 & 侧栏实时房间卡 + 快速重开单按钮 ----------
 
@@ -1380,7 +1403,7 @@ export function createAssistant(options = {}) {
     const cells =
       Array.isArray(gridCellsOverride) && gridCellsOverride.length === totalRooms
         ? gridCellsOverride
-        : findRoomGridCells(doc, totalRooms, width);
+        : findRoomGridCells(doc, totalRooms);
     if (cells.length !== totalRooms) return;
 
     // 仅在出口格节点或当前楼层变化时绑定出口奖励预览，避免每帧重绑打断悬浮窗
@@ -1465,11 +1488,9 @@ export function createAssistant(options = {}) {
     const initClientData = stateReader.getInitClientData();
     const itemDetailMap = initClientData?.itemDetailMap || null;
     const initReady = Boolean(itemDetailMap);
-    const nowMs = Date.now();
     if (
       allowShortCircuit &&
       lastSigRefs &&
-      nowMs - lastSigCheckedAt < 5000 &&
       lastSigIdentity === identity &&
       lastSigFloorStartedAt === floorStartedAt &&
       lastSigFloorNumber === floorNumber &&
@@ -1511,7 +1532,8 @@ export function createAssistant(options = {}) {
     ]);
     data.settings = Object.fromEntries(
       Object.entries(state.characterSetting || {}).filter(
-        ([key]) => key.startsWith("labyrinth") && !key.startsWith("labyrinthSkip")
+        ([key]) =>
+          key.startsWith("labyrinth") && !key.startsWith("labyrinthSkip") && key !== "labyrinthManualPathIgnoreSkip"
       )
     );
     data.crates = crates;
@@ -1542,7 +1564,6 @@ export function createAssistant(options = {}) {
     lastSigFloorNumber = floorNumber;
     lastSigCratesKey = cratesKey;
     lastSigInitReady = initReady;
-    lastSigCheckedAt = nowMs;
     lastSigResult = sig;
     return sig;
   }
@@ -1553,13 +1574,19 @@ export function createAssistant(options = {}) {
     let lastPaintAt = 0;
     let pendingMsg = null;
     let paintTimer = null;
+    let cancelled = false;
 
-    const paint = (msg) => {
+    const clearPaintTimer = () => {
       if (paintTimer !== null) {
         win.clearTimeout?.(paintTimer);
         paintTimer = null;
       }
+    };
+
+    const paint = (msg) => {
+      clearPaintTimer();
       pendingMsg = null;
+      if (cancelled || destroyed) return;
       lastPaintAt = win?.performance?.now?.() ?? Date.now();
       const ratio = clamp01(completed / safeTotal);
       setControlStatus({
@@ -1572,6 +1599,7 @@ export function createAssistant(options = {}) {
     paint(t("preparing"));
     return {
       add(units = 1, msg) {
+        if (cancelled || destroyed) return;
         completed = Math.min(safeTotal, completed + Math.max(0, Math.floor(finiteNumber(units, 0))));
         pendingMsg = msg;
         const now = win?.performance?.now?.() ?? Date.now();
@@ -1588,8 +1616,15 @@ export function createAssistant(options = {}) {
         }
       },
       finish(msg) {
+        if (cancelled || destroyed) return;
         completed = safeTotal;
         paint(msg || t("calcDone"));
+        cancelled = true;
+      },
+      cancel() {
+        cancelled = true;
+        clearPaintTimer();
+        pendingMsg = null;
       }
     };
   }
@@ -1670,153 +1705,146 @@ export function createAssistant(options = {}) {
       else if (flatRooms[i]?.roomType === LABYRINTH_SKILLING_ROOM_TYPE) totalUnits += 1;
     }
     const meter = createProgressMeter(totalUnits);
-    const sharedSnapshot = createCharacterSnapshot(state, initClientData, {
-      maxEnhancementByItem: maxEnh,
-      labyrinthUpgradeLevels: upgradeLevels,
-      storage
-    });
-    const skProfileCache = new Map();
-    const cbProfileCache = new Map();
-    const failedLabels = [];
-    const isRunStale = () => Boolean(destroyed || runOptions.snapshot?.isStale?.());
+    try {
+      const sharedSnapshot = createCharacterSnapshot(state, initClientData, {
+        maxEnhancementByItem: maxEnh,
+        labyrinthUpgradeLevels: upgradeLevels,
+        storage
+      });
+      const skProfileCache = new Map();
+      const cbProfileCache = new Map();
+      const failedLabels = [];
+      const isRunStale = () => Boolean(destroyed || runOptions.snapshot?.isStale?.());
 
-    let cursor = 0;
-    const lanes = Math.max(1, Math.min(targetIndexes.length, combatWorkerPool.getParallelism()));
-    await Promise.all(
-      Array.from({ length: lanes }, async () => {
-        while (cursor < targetIndexes.length && !isRunStale()) {
-          const pos = cursor++;
-          const idx = targetIndexes[pos];
-          const room = flatRooms[idx];
-          const cell = roomCells[idx];
-          const roomKey = `${idx % colCount},${Math.floor(idx / colCount)}`;
-          if (!cell) continue;
+      let cursor = 0;
+      const lanes = Math.max(1, Math.min(targetIndexes.length, combatWorkerPool.getParallelism()));
+      await Promise.all(
+        Array.from({ length: lanes }, async () => {
+          while (cursor < targetIndexes.length && !isRunStale()) {
+            const pos = cursor++;
+            const idx = targetIndexes[pos];
+            const room = flatRooms[idx];
+            const cell = roomCells[idx];
+            const roomKey = `${idx % colCount},${Math.floor(idx / colCount)}`;
+            if (!cell) continue;
 
-          let result = null;
-          if (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE) {
-            try {
-              if (!skProfileCache.has(room.skillHrid)) {
-                skProfileCache.set(
-                  room.skillHrid,
-                  fingerprintTracker.extractSkillingProfile(state, initClientData, room.skillHrid, maxEnh, {
+            let result = null;
+            if (room?.roomType === LABYRINTH_SKILLING_ROOM_TYPE) {
+              try {
+                if (!skProfileCache.has(room.skillHrid)) {
+                  skProfileCache.set(
+                    room.skillHrid,
+                    fingerprintTracker.extractSkillingProfile(state, initClientData, room.skillHrid, maxEnh, {
+                      labyrinthUpgradeLevels: upgradeLevels,
+                      snapshot: sharedSnapshot
+                    })
+                  );
+                }
+                result = skillingSolver.evaluateSkillingRoom(state, initClientData, room, maxEnh, {
+                  labyrinthUpgradeLevels: upgradeLevels,
+                  profile: skProfileCache.get(room.skillHrid)
+                });
+              } catch (err) {
+                failedLabels.push(`${roomKey}（${err?.message || t("calcFailed")}）`);
+              }
+              meter.add(1, t("roomFmt", { current: pos + 1, total: targetIndexes.length }));
+            } else if (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE) {
+              if (!cbProfileCache.has(room.monsterHrid)) {
+                cbProfileCache.set(
+                  room.monsterHrid,
+                  fingerprintTracker.extractCombatProfile(state, initClientData, room.monsterHrid, maxEnh, {
                     labyrinthUpgradeLevels: upgradeLevels,
                     snapshot: sharedSnapshot
                   })
                 );
               }
-              result = skillingSolver.evaluateSkillingRoom(state, initClientData, room, maxEnh, {
-                labyrinthUpgradeLevels: upgradeLevels,
-                profile: skProfileCache.get(room.skillHrid)
-              });
-            } catch (err) {
-              failedLabels.push(`${roomKey}（${err?.message || t("calcFailed")}）`);
-            }
-            meter.add(1, t("roomFmt", { current: pos + 1, total: targetIndexes.length }));
-          } else if (room?.roomType === LABYRINTH_COMBAT_ROOM_TYPE) {
-            if (!cbProfileCache.has(room.monsterHrid)) {
-              cbProfileCache.set(
-                room.monsterHrid,
-                fingerprintTracker.extractCombatProfile(state, initClientData, room.monsterHrid, maxEnh, {
-                  labyrinthUpgradeLevels: upgradeLevels,
-                  snapshot: sharedSnapshot
-                })
-              );
-            }
-            let reported = 0;
-            const roomTracker = {
-              add(units = 1, msg) {
-                const n = Math.min(Math.max(0, combatUnits - reported), Math.max(0, Math.floor(Number(units) || 0)));
-                if (n > 0) {
-                  reported += n;
-                  meter.add(n, msg || t("combatFmt", { current: pos + 1, total: targetIndexes.length }));
+              let reported = 0;
+              const roomTracker = {
+                add(units = 1, msg) {
+                  const n = Math.min(Math.max(0, combatUnits - reported), Math.max(0, Math.floor(Number(units) || 0)));
+                  if (n > 0) {
+                    reported += n;
+                    meter.add(n, msg || t("combatFmt", { current: pos + 1, total: targetIndexes.length }));
+                  }
                 }
+              };
+              try {
+                result = await combatRunner.evaluateCombatRoom(
+                  state,
+                  initClientData,
+                  room,
+                  maxEnh,
+                  roomTracker,
+                  combatTrials,
+                  roomKey,
+                  {
+                    labyrinthUpgradeLevels: upgradeLevels,
+                    profile: cbProfileCache.get(room.monsterHrid),
+                    deferUpgradesToHover,
+                    allowExtremeBaseHit: true,
+                    priority: 0,
+                    parallel: true,
+                    tag: "floor-calc",
+                    ...(deferUpgradesToHover ? {} : { combatUpgrades }),
+                    isRunStale
+                  }
+                );
+              } catch (err) {
+                if (!isRunStale()) failedLabels.push(`${roomKey}（${err?.message || t("calcFailed")}）`);
               }
-            };
-            try {
-              result = await combatRunner.evaluateCombatRoom(
-                state,
-                initClientData,
-                room,
-                maxEnh,
-                roomTracker,
-                combatTrials,
-                roomKey,
-                {
-                  labyrinthUpgradeLevels: upgradeLevels,
-                  profile: cbProfileCache.get(room.monsterHrid),
-                  deferUpgradesToHover,
-                  allowExtremeBaseHit: true,
-                  priority: 0,
-                  parallel: true,
-                  tag: "floor-calc",
-                  ...(deferUpgradesToHover ? {} : { combatUpgrades }),
-                  isRunStale
-                }
-              );
-            } catch (err) {
-              if (!isRunStale()) failedLabels.push(`${roomKey}（${err?.message || t("calcFailed")}）`);
+              if (combatUnits - reported > 0) meter.add(combatUnits - reported);
             }
-            if (combatUnits - reported > 0) meter.add(combatUnits - reported);
-          }
 
-          if (isRunStale()) return;
+            if (isRunStale()) return;
 
-          const liveState = stateReader.getGameState();
-          const [rx, ry] = roomKey.split(",").map(Number);
-          const liveRoom = liveState?.characterLabyrinth?.roomData?.[ry]?.[rx] || null;
-          const roomStillMatches = Boolean(
-            !liveRoom ||
-            (liveRoom.roomType === room?.roomType &&
-              liveRoom.monsterHrid === room?.monsterHrid &&
-              liveRoom.skillHrid === room?.skillHrid &&
-              liveRoom.recommendedLevel === room?.recommendedLevel)
-          );
-          if (!roomStillMatches) continue;
-
-          if (!result) {
-            cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
-            if (!isCalculableRoom(room)) {
-              const rewardOnly = buildRewardOnlyPreview(state, room);
-              if (rewardOnly) {
-                previewTooltip?.bindCellPreview?.(cell, rewardOnly);
-                resultsStore.saveRoomResult(state, roomKey, null, { skillingPreview: rewardOnly });
-              }
-            } else {
-              latestRoomEstimates.delete(roomKey);
-              previewTooltip?.unbindCellPreview?.(cell);
-            }
-          } else {
-            if (resultsStore.isRoomResultDisplayable(liveState, roomKey, cell)) {
-              upsertBadge(cell, result.clearChance, result.expectedSecondsPerClear, result.debug);
-            } else {
+            if (!result) {
               cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
+              if (!isCalculableRoom(room)) {
+                const rewardOnly = buildRewardOnlyPreview(state, room);
+                if (rewardOnly) {
+                  previewTooltip?.bindCellPreview?.(cell, rewardOnly);
+                  resultsStore.saveRoomResult(state, roomKey, null, { skillingPreview: rewardOnly });
+                }
+              } else {
+                latestRoomEstimates.delete(roomKey);
+                previewTooltip?.unbindCellPreview?.(cell);
+              }
+            } else {
+              const liveState = stateReader.getGameState();
+              if (resultsStore.isRoomResultDisplayable(liveState, roomKey, cell)) {
+                upsertBadge(cell, result.clearChance, result.expectedSecondsPerClear, result.debug);
+              } else {
+                cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
+              }
+              if (isCalculableRoom(room)) updateRoomEstimate(roomKey, result);
+              const skillingPreview = result.skillingPreview ? { ...result.skillingPreview, room, roomKey } : null;
+              const combatPreview = buildCombatPreview(state, room, initClientData, result);
+              const preview = combatPreview || skillingPreview;
+              if (preview) previewTooltip?.bindCellPreview?.(cell, preview);
+              else previewTooltip?.unbindCellPreview?.(cell);
+              resultsStore.saveRoomResult(state, roomKey, result, { skillingPreview, combatPreview });
             }
-            if (isCalculableRoom(room)) updateRoomEstimate(roomKey, result);
-            const skillingPreview = result.skillingPreview ? { ...result.skillingPreview, room, roomKey } : null;
-            const combatPreview = buildCombatPreview(state, room, initClientData, result);
-            const preview = combatPreview || skillingPreview;
-            if (preview) previewTooltip?.bindCellPreview?.(cell, preview);
-            else previewTooltip?.unbindCellPreview?.(cell);
-            resultsStore.saveRoomResult(state, roomKey, result, { skillingPreview, combatPreview });
-          }
 
-          if ((pos + 1) % 2 === 0) {
-            await new Promise((resolve) => {
-              win.setTimeout(resolve, 0);
-            });
+            if ((pos + 1) % 2 === 0) {
+              await new Promise((resolve) => {
+                win.setTimeout(resolve, 0);
+              });
+            }
           }
-        }
-      })
-    );
+        })
+      );
 
-    if (isRunStale()) return { ok: false, failedCount: 0, message: "" };
-    if (failedLabels.length > 0) {
-      const msg = `部分计算失败（${failedLabels.length} 项）：${failedLabels.join("；")}`;
-      meter.finish(msg);
-      return { ok: true, failedCount: failedLabels.length, message: msg };
+      if (isRunStale()) return { ok: false, failedCount: 0, message: "" };
+      if (failedLabels.length > 0) {
+        const msg = `部分计算失败（${failedLabels.length} 项）：${failedLabels.join("；")}`;
+        meter.finish(msg);
+        return { ok: true, failedCount: failedLabels.length, message: msg };
+      }
+      meter.finish(t("calcDone"));
+      return { ok: true, failedCount: 0, message: t("calcDone") };
+    } finally {
+      meter.cancel();
     }
-    meter.finish(t("calcDone"));
-    return { ok: true, failedCount: 0, message: t("calcDone") };
   }
 
   async function runManualUpdate(runOptions = {}) {
@@ -1869,6 +1897,7 @@ export function createAssistant(options = {}) {
           progressTracker.updateAutoRecalcBaseline(snapshot.state);
           curveEngine.scheduleBackgroundPrecompute(snapshot.state, {
             scope: "floor",
+            inputRevision,
             labyrinthUpgradeLevels: snapshot.labyrinthUpgradeLevels
           });
         }
@@ -1899,30 +1928,46 @@ export function createAssistant(options = {}) {
 
   // ---------- 单一主刷新循环（由 domScheduler 统一驱动） ----------
 
-  function syncCharacterAndProfiles(state) {
+  function syncCharacterIdentity(state) {
     const identity = getIdentity(state);
     const identityChanged = identity !== previousIdentity;
     if (identityChanged) {
       previousIdentity = identity;
+      cachedRoomGridParent = null;
+      cachedRoomGridDoc = null;
+      cachedActionNameEl = null;
+      lastMapFingerprint = "";
+      lastMapHoverFingerprint = "";
+      lastBeaconItemSig = "";
+      lastGrid = null;
+      lastNodes = [];
+      previousRoute = null;
+      previousQueue = [];
+      routeTerrainSig = "";
+      lastSigRefs = null;
+      lastSigIdentity = "";
+      lastSigResult = "";
       fingerprintTracker.reset();
       lastProfileCheckRevision = -1;
       lastProfileCheckIdentity = "";
       lastProfileCheckDone = false;
       curveEngine.stopBackgroundPrecompute();
+      automationSolver.cancel();
+      automationView.resetForCharacterSwitch?.();
+      distributionView.resetForCharacterSwitch?.();
       roomLog.initialize();
       progressTracker.resetAutoRecalcState();
       progressTracker.resetLiveRoomHealth();
+      progressTracker.clearLiveDisplay?.();
+      quickRestart.cancel?.();
       clearDisplayedBadgesAndPreviews();
+      if (!manualUpdateRunning) {
+        setControlStatus({ running: false, ratio: 0, message: t("pending") });
+      }
       tokenController.refresh(true);
     }
 
-    const sig = computeCalculationSignature(state, true);
     const preserveAutoRun = automationSolver.getActiveSnapshot()?.identity === identity;
-    if (identityChanged || (previousCalcSignature !== null && sig !== previousCalcSignature && !preserveAutoRun)) {
-      inputRevision += 1;
-    }
-    if (!preserveAutoRun || identityChanged) previousCalcSignature = sig;
-
     const leftFloor = activeFloorRun && !activeFloorRun.cancelled && activeFloorRun.isStale();
     if (leftFloor) activeFloorRun.cancelled = true;
     if (identityChanged) {
@@ -1932,7 +1977,15 @@ export function createAssistant(options = {}) {
       combatWorkerPool.cancelByTag?.("floor-calc", new Error("迷宫楼层已切换"));
     }
 
-    return { identity, identityChanged };
+    return { identity, identityChanged, preserveAutoRun };
+  }
+
+  function syncCalculationSignature(state, identity, identityChanged, preserveAutoRun) {
+    const sig = computeCalculationSignature(state, true);
+    if (identityChanged || (previousCalcSignature !== null && sig !== previousCalcSignature && !preserveAutoRun)) {
+      inputRevision += 1;
+    }
+    if (!preserveAutoRun || identityChanged) previousCalcSignature = sig;
   }
 
   function runProfileDiffIfStale(state, identity) {
@@ -1943,7 +1996,7 @@ export function createAssistant(options = {}) {
     if (!stale) {
       const curveStatus = curveEngine.getPrecomputeStatus();
       if (curveStatus.stage === "idle" || (curveStatus.stage === "paused" && !curveStatus.userPaused)) {
-        curveEngine.scheduleBackgroundPrecompute(state);
+        curveEngine.scheduleBackgroundPrecompute(state, { inputRevision });
       }
       return;
     }
@@ -1988,8 +2041,6 @@ export function createAssistant(options = {}) {
             resultsStore.saveRoomResult(state, roomKey, updated, { skillingPreview });
           }
         } else if (room.roomType === LABYRINTH_COMBAT_ROOM_TYPE && changedMonsters.has(room.monsterHrid)) {
-          cell.querySelector(`.${DOM_CLASSES.BADGE}`)?.remove();
-          latestRoomEstimates.delete(roomKey);
           previewTooltip?.unbindCellPreview?.(cell);
           affectedCombatKeys.push(roomKey);
         }
@@ -2004,6 +2055,7 @@ export function createAssistant(options = {}) {
 
     curveEngine.scheduleBackgroundPrecompute(state, {
       scope: "floor",
+      inputRevision,
       maxEnhancementByItem: diff.maxEnhancementByItem,
       labyrinthUpgradeLevels: diff.labyrinthUpgradeLevels,
       combatProfiles: diff.combatProfiles,
@@ -2063,6 +2115,7 @@ export function createAssistant(options = {}) {
 
     plannerHost.setPanelActive(true);
     applyShrouds(map, state);
+    syncManualPathIgnoreSkip(state);
 
     // 地形指纹与探照灯悬停指纹分离：滑过格子走超轻悬停快路径，零寻路/零路线重建
     const mapFp = `${computeMapFingerprint(map)}|s:${map.shroudCount ?? ""}:${map.shroudInfoKnown ? 1 : 0}`;
@@ -2125,10 +2178,20 @@ export function createAssistant(options = {}) {
 
   function refreshAll(flags = null) {
     if (destroyed || !doc || doc.hidden) return;
+    // 顶部动作栏独立快路径：仅当实时监控节点脱落时补挂，避免日常计时触发全量地图与签名重算
+    if (flags?.header && !flags.childList && !flags.attributes && !flags.characterData) {
+      if (isLiveHeaderDetached()) {
+        const liveState = stateReader.peekGameState() || stateReader.getGameState();
+        progressTracker.refresh(liveState, null, { forcePresent: true });
+        syncQuickRestartHeaderBadge(liveState);
+      }
+      return;
+    }
+
     const state = stateReader.getGameState();
     archiveController.observeState(state);
 
-    const { identity } = syncCharacterAndProfiles(state);
+    const { identity, identityChanged, preserveAutoRun } = syncCharacterIdentity(state);
     if (state?.characterLabyrinth) {
       resultsStore.syncRoomResultScope(state);
     }
@@ -2142,6 +2205,19 @@ export function createAssistant(options = {}) {
     const hasAuto = automationView.refresh();
     const hasShop = Boolean(tokenView.refresh());
     if (hasShop) tokenController.refresh();
+
+    // 非迷宫态跳过昂贵的全背包/15 字典序列化签名，仅在切号或迷宫面/活动计算期间校验输入变化
+    if (
+      identityChanged ||
+      (state?.characterLabyrinth &&
+        (hasMap ||
+          hasAuto ||
+          manualUpdateRunning ||
+          automationSolver.isRunning() ||
+          progressTracker.isLiveContextActive()))
+    ) {
+      syncCalculationSignature(state, identity, identityChanged, preserveAutoRun);
+    }
 
     if (state?.characterLabyrinth) {
       const displaySig = getLabyrinthDisplaySignature(state, identity);
@@ -2187,6 +2263,20 @@ export function createAssistant(options = {}) {
     roomLog.initialize();
     archiveController.start();
     sidebarController.start();
+    unsubSettingUpdated = wsBus.onMessage("setting_updated", (packet) => {
+      if (destroyed) return;
+      const nextSetting = packet?.msg?.characterSetting;
+      if (nextSetting && typeof nextSetting === "object") {
+        syncManualPathIgnoreSkip(null, nextSetting);
+      }
+      domScheduler.scheduleNow();
+    });
+    // 切换角色/重连时立刻作废旧 React 实例缓存并刷新，防止 SPA 切号粘滞旧角色状态
+    unsubInitCharacterData = wsBus.onMessage("init_character_data", () => {
+      if (destroyed) return;
+      stateReader.invalidate();
+      domScheduler.scheduleNow();
+    });
 
     domScheduler.onDomChange((flags) => refreshAll(flags));
     domScheduler.onTick(() => refreshAll(null));
@@ -2256,7 +2346,11 @@ export function createAssistant(options = {}) {
     }
 
     // 4. 安全恢复自有 WS 钩子（不覆盖第三方钩子）
-    wsBus.setTypeGate?.(["battle_updated", "battle_consumable_ability_updated"], null);
+    unsubSettingUpdated?.();
+    unsubSettingUpdated = null;
+    unsubInitCharacterData?.();
+    unsubInitCharacterData = null;
+    wsBus.setTypeGate?.(["battle_updated", "battle_consumable_ability_updated", "actions_updated", "new_battle"], null);
     wsBus.destroy();
     latestRoomEstimates.clear();
     controlUi = null;

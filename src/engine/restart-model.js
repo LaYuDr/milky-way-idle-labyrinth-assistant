@@ -339,56 +339,6 @@ function estimateMeanWinSeconds(extracted, duration) {
   return clamp(meanSpentSeconds, Math.max(0.5, minElapsedSeconds || 0.5), duration);
 }
 
-function resolveCombatTerminalOutcome(
-  baseOut,
-  { remainingHpRatio, playerHpRatio, remainingSeconds, fresh, retry, restartSeconds }
-) {
-  if (remainingHpRatio <= 0) {
-    return {
-      ...baseOut,
-      decision: "done",
-      liveChance: 1,
-      deathRate: 0,
-      timeoutRate: 0,
-      meanRemainingSpentSeconds: 0,
-      expectedRemainingSeconds: 0,
-      continueSeconds: 0,
-      commitSeconds: 0,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: "",
-      isTimeoutCertain: false,
-      confidenceLevel: "exact"
-    };
-  }
-  if (playerHpRatio <= 0 || remainingSeconds <= 0) {
-    const endedByDeath = playerHpRatio <= 0;
-    return {
-      ...baseOut,
-      decision: "ended",
-      liveChance: 0,
-      deathRate: endedByDeath ? 1 : 0,
-      timeoutRate: endedByDeath ? 0 : 1,
-      meanRemainingSpentSeconds: 0,
-      expectedRemainingSeconds: 0,
-      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
-      restartSeconds,
-      saving: 0,
-      pessimisticSaving: 0,
-      qualifiesRestart: false,
-      staysRestart: false,
-      suppressedReason: "",
-      isTimeoutCertain: !endedByDeath,
-      confidenceLevel: "exact"
-    };
-  }
-  return null;
-}
-
 // WASM 局中续算精确更新理论决策（含 8s 宽限期、低先验样本抑制、Wilson <1%、保守置信界与迟滞）
 export function evaluateResumedCombatState(rawBaselineStats, resumeResult, options = {}) {
   if (!resumeResult || typeof resumeResult !== "object") return null;
@@ -466,15 +416,37 @@ export function evaluateResumedCombatState(rawBaselineStats, resumeResult, optio
     confidenceLevel
   };
 
-  const terminal = resolveCombatTerminalOutcome(baseOut, {
-    remainingHpRatio,
-    playerHpRatio,
-    remainingSeconds,
-    fresh,
-    retry,
-    restartSeconds
-  });
-  if (terminal) return terminal;
+  if (remainingHpRatio <= 0) {
+    return {
+      ...baseOut,
+      decision: "done",
+      liveChance: 1,
+      continueSeconds: 0,
+      commitSeconds: 0,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: ""
+    };
+  }
+
+  if (playerHpRatio <= 0) {
+    return {
+      ...baseOut,
+      decision: "ended",
+      liveChance: 0,
+      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: ""
+    };
+  }
 
   if (
     !extracted ||
@@ -626,15 +598,36 @@ export function evaluateCombatBaselineState(rawBaselineStats, state, options = {
     confidenceLevel: "low"
   };
 
-  const terminal = resolveCombatTerminalOutcome(baseOut, {
-    remainingHpRatio,
-    playerHpRatio,
-    remainingSeconds,
-    fresh,
-    retry,
-    restartSeconds
-  });
-  if (terminal) return terminal;
+  if (remainingHpRatio <= 0) {
+    return {
+      ...baseOut,
+      decision: "done",
+      liveChance: 1,
+      continueSeconds: 0,
+      commitSeconds: 0,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: ""
+    };
+  }
+  if (playerHpRatio <= 0) {
+    return {
+      ...baseOut,
+      decision: "ended",
+      liveChance: 0,
+      continueSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      commitSeconds: Number.isFinite(fresh) ? retry + fresh : Infinity,
+      restartSeconds,
+      saving: 0,
+      pessimisticSaving: 0,
+      qualifiesRestart: false,
+      staysRestart: false,
+      suppressedReason: ""
+    };
+  }
   if (
     !hasTiming ||
     !Number.isFinite(fresh) ||

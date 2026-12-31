@@ -947,11 +947,9 @@ export function createAutomationSolver({
       return { started: false, message };
     }
 
-    activeSnapshot = createCalculationRunSnapshot(liveState, { identity: getIdentity(), storage });
-    const snapshotState = activeSnapshot.state;
-    const snapshotIdentity = activeSnapshot.identity;
     const startInputRev = getInputRevision();
     const startExpRev = watchExperienceRevision ? getExperienceRevision() : null;
+    let snapshotIdentity = String(getIdentity() || "");
 
     stopRequested = false;
     running = true;
@@ -974,6 +972,10 @@ export function createAutomationSolver({
     let finalMessage = "";
 
     try {
+      activeSnapshot = createCalculationRunSnapshot(liveState, { identity: snapshotIdentity, storage });
+      const snapshotState = activeSnapshot.state;
+      snapshotIdentity = activeSnapshot.identity;
+
       const maxEnhancementByItem = buildMaxEnhancementByItem(snapshotState);
       const sharedCtx = {
         state: snapshotState,

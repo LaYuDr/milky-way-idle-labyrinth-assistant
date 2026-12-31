@@ -517,7 +517,8 @@ export function createDeepPlannerHost(options = {}) {
         size,
         vpSummary.shroudUnitCost,
         req.obs,
-        beaconGuide
+        beaconGuide,
+        { vp: vpSummary }
       );
       const topBeacon = coarseBeaconAdvice.recommended ? coarseBeaconAdvice.centers[0] : null;
       const treasureCells = treasureLedger.map((m) => ({
@@ -607,6 +608,7 @@ export function createDeepPlannerHost(options = {}) {
         sumTreasures: 0,
         sumExits: 0,
         sumSeconds: 0,
+        sumBeacons: 0,
         values: [],
         stats: null
       }));
@@ -688,6 +690,7 @@ export function createDeepPlannerHost(options = {}) {
               cand.sumTreasures += statsView[off + 4];
               cand.sumExits += statsView[off + 5];
               cand.sumSeconds += statsView[off + 6];
+              cand.sumBeacons += statsView[off + 7] || 0;
             }
             const vBase = aIdx * pCount;
             for (let k = 0; k < pCount; k += 1) {
@@ -704,6 +707,7 @@ export function createDeepPlannerHost(options = {}) {
           cand.avgTreasures = cand.sumTreasures / nS;
           cand.exitRate = cand.sumExits / nS;
           cand.avgSeconds = cand.sumSeconds / nS;
+          cand.avgBeacons = cand.sumBeacons / nS;
         }
 
         active.sort(compareRankedCandidates);
@@ -731,10 +735,12 @@ export function createDeepPlannerHost(options = {}) {
             acc = mergeChanMoments(acc, { n: 1, mean: vb - vn, m2: 0 });
           }
           const diffStats = finalizeChanMoments(acc);
+          // 仅对真实净多消耗的灯数折算总信息价值，避免 bestNonBeacon 后续步同样点灯时重复加收单灯成本
+          const extraBeacons = Math.max(0, (evalEntry.avgBeacons || 0) - (bestNonBeacon.avgBeacons || 0));
           return {
             ...b,
             refinedNetVoi: diffStats.mean,
-            refinedVoi: diffStats.mean + vpSummary.beaconUnitCost,
+            refinedVoi: diffStats.mean + extraBeacons * vpSummary.beaconUnitCost,
             ciLow: diffStats.ciLow,
             ciHigh: diffStats.ciHigh,
             shroudsSaved: bestNonBeacon.avgShrouds - evalEntry.avgShrouds
@@ -749,7 +755,8 @@ export function createDeepPlannerHost(options = {}) {
           size,
           vpSummary.shroudUnitCost,
           req.obs,
-          beaconGuide
+          beaconGuide,
+          { vp: vpSummary, expectedBeacons: best?.avgBeacons ?? null }
         );
         const refBeacon = refBeaconAdvice.recommended ? refBeaconAdvice.centers[0] : null;
         const rows = buildComparisonRows(plans);

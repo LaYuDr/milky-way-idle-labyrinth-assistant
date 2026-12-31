@@ -95,6 +95,20 @@ test("确定性构建、不归档，正式脚本不含本机权限或旧身份",
   assert.doesNotMatch(identities, /127\.0\.0\.1|586873|mwi-guild-|__mwiGuildAssistant/);
   assert.match(bundle, /@sandbox +raw/);
   assert.match(bundle, /@author +dakonglong, 柆雨/);
+  for (const domain of [
+    "https://www.milkywayidle.com/*",
+    "https://milkywayidle.com/*",
+    "https://www.milkywayidlecn.com/*",
+    "https://milkywayidlecn.com/*",
+    "https://test.milkywayidle.com/*",
+    "https://test.milkywayidlecn.com/*"
+  ]) {
+    assert.ok(bundle.includes(`// @match        ${domain}`), `正式脚本缺少 @match ${domain}`);
+    assert.ok(
+      a["milky-way-idle-labyrinth-dev-loader.user.js"].includes(`// @match        ${domain}`),
+      `开发加载器缺少 @match ${domain}`
+    );
+  }
   assert.match(bundle, /Copyright \(c\) 2026 wow121/);
   assert.match(bundle, /Embedded WASM runtime Rust dependencies/);
   assert.match(bundle, /serde 1\.0\.229/);

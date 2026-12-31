@@ -562,11 +562,16 @@ export function adaptGainResult(workerResult, options = {}) {
   const beacon = beaconInfo
     ? {
         centers: beaconInfo.centers || [],
+        standbyCenters: beaconInfo.standbyCenters || [],
+        standbyTargets: beaconInfo.standbyTargets || [],
         targets: beaconInfo.targets || [],
         total: (beaconInfo.targets || []).length,
+        primaryAdded: beaconInfo.primaryAdded ?? (beaconInfo.centers?.[0]?.added || 0),
         value: beaconInfo.value,
         netValue: beaconInfo.netValue,
         savedShrouds: beaconInfo.savedShrouds,
+        expectedBeacons: beaconInfo.expectedBeacons ?? null,
+        timing: beaconInfo.timing || (beaconInfo.recommended ? "now" : "none"),
         recommended: Boolean(beaconInfo.recommended),
         maxBeacons: beaconInfo.maxBeacons
       }
@@ -630,10 +635,14 @@ export function adaptGainResult(workerResult, options = {}) {
   };
 }
 
-// 置信上界防抖动：已稳定精化建议仅在新期望严格超过旧建议置信上界时才替换；地图事实或队列变化立即替换
-export function shouldReplaceGainPlan(currentPlan, candidatePlan, { factsOrQueueChanged = false } = {}) {
+// 置信上界防抖动：已稳定精化建议仅在新期望严格超过旧建议置信上界时才替换；地图事实、队列或假白房可行性变化立即替换
+export function shouldReplaceGainPlan(
+  currentPlan,
+  candidatePlan,
+  { factsOrQueueChanged = false, evalFeasibilityChanged = false } = {}
+) {
   if (!candidatePlan) return false;
-  if (!currentPlan || factsOrQueueChanged) return true;
+  if (!currentPlan || factsOrQueueChanged || evalFeasibilityChanged) return true;
   if (currentPlan.stage === "coarse" && candidatePlan.stage === "refined") return true;
   const curNext = currentPlan.next;
   const candNext = candidatePlan.next;

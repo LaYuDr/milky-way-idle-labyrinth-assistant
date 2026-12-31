@@ -2,11 +2,13 @@
 // @name         A迷宫助手 开发加载器
 // @description  从本机加载迷宫助手，仅用于开发。
 // @namespace    https://www.milkywayidle.com/
-// @version      0.13.4
+// @version      0.13.5
 // @author       dakonglong, 柆雨
 // @license      MIT
 // @match        https://www.milkywayidle.com/*
+// @match        https://milkywayidle.com/*
 // @match        https://www.milkywayidlecn.com/*
+// @match        https://milkywayidlecn.com/*
 // @match        https://test.milkywayidle.com/*
 // @match        https://test.milkywayidlecn.com/*
 // @noframes

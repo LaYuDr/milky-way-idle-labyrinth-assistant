@@ -1339,8 +1339,9 @@ export function createAnnotationView({
   }
 
   function renderAll() {
+    const nativeAiming = Boolean(currentMap && (currentMap.beaconMode || currentMap.shroudMode));
     const sharedBeacons =
-      currentMap && (marking || (visible && showBeaconRange)) && hasAnyBeaconSticker()
+      currentMap && !nativeAiming && (marking || (visible && showBeaconRange)) && hasAnyBeaconSticker()
         ? beaconPreviewCells(data, currentMap)
         : EMPTY_SET;
     renderPanel(sharedBeacons);

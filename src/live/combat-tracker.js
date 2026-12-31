@@ -74,15 +74,10 @@ export function readLiveCombatHpSnapshot(state) {
     if (!unit) continue;
     const hrid = String(unit.combatMonsterHrid || unit.monsterHrid || unit.hrid || "");
     if (hrid && !monsterHrids.includes(hrid)) monsterHrids.push(hrid);
-    const rawCur = unit.currentHitpoints ?? unit.combatDetails?.currentHitpoints;
-    const rawMax = unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints;
-    if (rawCur === null || rawCur === undefined || rawCur === "") return null;
-    if (rawMax === null || rawMax === undefined || rawMax === "") return null;
-    const cur = Number(rawCur);
-    const max = Number(rawMax);
-    if (!Number.isFinite(cur) || !Number.isFinite(max) || max <= 0) return null;
-    monsterCur += Math.max(0, cur);
-    monsterMax += max;
+    const cur = Number(unit.currentHitpoints ?? unit.combatDetails?.currentHitpoints);
+    const max = Number(unit.maxHitpoints ?? unit.combatDetails?.maxHitpoints);
+    if (Number.isFinite(cur)) monsterCur += Math.max(0, cur);
+    if (Number.isFinite(max)) monsterMax += Math.max(0, max);
   }
   if (!(monsterMax > 0)) return null;
 
@@ -386,7 +381,6 @@ export function createCombatTracker() {
 
     const pushBuffs = (dest, rawList) => {
       for (const rawBuff of rawList || []) {
-        if (rawBuff?.isPerDamageDealt && !(oppHpDrop > 0)) continue;
         const s = scaleBuffForAbility(
           rawBuff,
           level,
@@ -396,13 +390,12 @@ export function createCombatTracker() {
           monsterDetail,
           roomLevel
         );
-        const dmgScale = rawBuff?.isPerDamageDealt ? oppHpDrop : 1;
         if (s.uniqueHrid && s.typeHrid && s.durationMs > 0) {
           dest.buffs.set(s.uniqueHrid, {
             uniqueHrid: s.uniqueHrid,
             typeHrid: s.typeHrid,
-            ratioBoost: s.ratioBoost * dmgScale,
-            flatBoost: s.flatBoost * dmgScale,
+            ratioBoost: s.ratioBoost,
+            flatBoost: s.flatBoost,
             expireMs: nowMs + s.durationMs
           });
         }
@@ -592,8 +585,8 @@ export function createCombatTracker() {
 
     if (msg.type === "battle_consumable_ability_updated") {
       if (packetBattleId) {
-        if (tracker.battleId && packetBattleId !== tracker.battleId) return { newBattle: false };
         tracker.lastWsBattleId = packetBattleId;
+        if (tracker.battleId && packetBattleId !== tracker.battleId) return { newBattle: false };
         if (!tracker.battleId) tracker.battleId = packetBattleId;
       }
       tracker.lastPacketLocalMs = now;

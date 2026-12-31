@@ -753,8 +753,6 @@ export function createProgressTracker({
   let lastCalculableEntries = new Set();
   const pendingAutoRecalcKeys = new Set();
   let autoRecalcTimerId = 0;
-  let autoRecalcBaselineVersion = 0;
-  let autoRecalcCache = null;
   let displaySigCache = { identity: "", startedAt: "", floor: NaN, sig: "" };
 
   const unsubscribers = [];
@@ -1335,23 +1333,8 @@ export function createProgressTracker({
     return { stats: null, loading: false, profile };
   }
 
-  function isCurrentResumeRequest(req, nowMs = Date.now()) {
-    if (!req || destroyed || !liveLabyrinthContextActive || !inLiveCombat) return false;
-    if (nowMs - finiteNumber(req.capturedAtMs, nowMs) > LIVE_COMBAT_RESUME_MAX_AGE_MS) return false;
-    if (req.inputRevision !== undefined && req.inputRevision !== getInputRevision()) return false;
-    const liveState = getGameState();
-    if (!liveState?.characterLabyrinth) return false;
-    const liveBattleId =
-      liveState.battleId !== null && liveState.battleId !== undefined ? String(liveState.battleId) : "";
-    if (liveBattleId && req.battleId && liveBattleId !== req.battleId) return false;
-    const liveRoomKey = getCurrentPathRoomKey(liveState);
-    if (liveRoomKey && req.roomKey && liveRoomKey !== req.roomKey) return false;
-    return true;
-  }
-
   function executeCombatResumeRequest(req) {
     if (destroyed || !combatWorkerPool) return;
-    if (!isCurrentResumeRequest(req, Date.now())) return;
     const runSeq = ++combatResume.seq;
     combatResume.inFlight = true;
     combatResume.lastSolvedKey = req.key;
@@ -1364,7 +1347,7 @@ export function createProgressTracker({
         mazeCrateItemHrids: req.mazeCrateItemHrids,
         trials: LIVE_COMBAT_RESUME_TRIALS,
         seed: DEFAULT_COMBAT_SIM_SEED,
-        priority: 0,
+        priority: 1,
         resumeState: req.resumeState
       })
     )
@@ -1372,7 +1355,7 @@ export function createProgressTracker({
         if (destroyed || combatResume.seq !== runSeq) return;
         combatResume.inFlight = false;
         combatResume.lastSolvedAtMs = Date.now();
-        if (!stats || !isCurrentResumeRequest(req, combatResume.lastSolvedAtMs)) return;
+        if (!stats) return;
         combatResume.result = {
           seq: runSeq,
           battleId: req.battleId,
@@ -1380,7 +1363,6 @@ export function createProgressTracker({
           monsterHrid: req.monsterHrid,
           roomLevel: req.roomLevel,
           profileHash: req.profileHash,
-          capturedAtMs: finiteNumber(req.capturedAtMs, combatResume.lastSolvedAtMs),
           solvedAtMs: combatResume.lastSolvedAtMs,
           trackingCompleteness: req.resumeState?.trackingCompleteness || "partial",
           stats
@@ -1485,37 +1467,6 @@ export function createProgressTracker({
         roomLevel,
         playerDto: profile.playerDto,
         characterId: state?.character?.id ?? null
-      };
-    }
-
-    if (combatTracker.state.lastWsBattleId && stateBattleId && combatTracker.state.lastWsBattleId !== stateBattleId) {
-      resetCombatGate("");
-      return {
-        mode: "combat",
-        isCombat: true,
-        roomKey,
-        roomName,
-        roomLevel,
-        monsterHrid: roomMonsterHrid,
-        battleMonsterHrid,
-        battleId: stateBattleId,
-        isDryad,
-        remainingHpRatio: hp.remainingHpRatio,
-        playerHpRatio: hp.playerHpRatio,
-        playerMpRatio: hp.playerMpRatio,
-        monsterCurrentHp: hp.monsterCurrentHp,
-        monsterMaxHp: hp.monsterMaxHp,
-        elapsedSeconds: 0,
-        remainingSeconds: NaN,
-        staleSeconds: 0,
-        wsAnchored: false,
-        loading: false,
-        dataHealth: "mismatch",
-        confidenceLevel: "unavailable",
-        clearChance: null,
-        freshChance: null,
-        restart: null,
-        restartUnavailable: "战斗编号与实时数据包不一致，等待状态同步"
       };
     }
 
@@ -1638,8 +1589,6 @@ export function createProgressTracker({
           roomLevel: Math.max(1, roomLevel || 1),
           profileHash: profile.profileHash || "",
           curveKey: profile.curveKey || "",
-          inputRevision: getInputRevision(),
-          capturedAtMs: nowMs,
           lastPacketLocalMs: combatTracker.state.lastPacketLocalMs || 0,
           playerDto: profile.playerDto,
           mazeCrateItemHrids: profile.mazeCrateItemHrids || [],
@@ -1657,7 +1606,7 @@ export function createProgressTracker({
       cachedResume.monsterHrid === roomMonsterHrid &&
       cachedResume.roomLevel === Math.max(1, roomLevel || 1) &&
       (!profile?.profileHash || !cachedResume.profileHash || cachedResume.profileHash === profile.profileHash) &&
-      nowMs - finiteNumber(cachedResume.capturedAtMs, cachedResume.solvedAtMs) <= LIVE_COMBAT_RESUME_MAX_AGE_MS
+      nowMs - cachedResume.solvedAtMs <= LIVE_COMBAT_RESUME_MAX_AGE_MS
     );
 
     const isAdviceOn = restartEnabled();
@@ -1908,11 +1857,6 @@ export function createProgressTracker({
     }
 
     if (roomProgress) {
-      if (latestLiveEstimate?.isCombat || inLiveCombat) {
-        combatTracker.reset({ clearWsBattleId: true });
-        resetCombatGate("");
-        resetCombatResume();
-      }
       lastRoomProgressOverride = resolvedProgressOverride || roomProgress;
       liveLabyrinthContextActive = true;
       inLiveCombat = false;
@@ -2199,8 +2143,6 @@ export function createProgressTracker({
     autoRecalcSignature = "";
     lastCalculableEntries = new Set();
     pendingAutoRecalcKeys.clear();
-    autoRecalcBaselineVersion += 1;
-    autoRecalcCache = null;
     if (autoRecalcTimerId) {
       timers.clearTimeout(autoRecalcTimerId);
       autoRecalcTimerId = 0;
@@ -2212,33 +2154,10 @@ export function createProgressTracker({
     autoRecalcArmed = true;
     autoRecalcSignature = getDisplaySignatureCached(state);
     lastCalculableEntries = new Set(snapshot.entries);
-    autoRecalcBaselineVersion += 1;
-    autoRecalcCache = null;
   }
 
   function getNewCalculableRoomKeys(state) {
     if (!autoRecalcArmed || isManualUpdateRunning()) return [];
-    const labyrinth = state?.characterLabyrinth;
-    const roomData = labyrinth?.roomData;
-    if (!labyrinth || !Array.isArray(roomData)) return [];
-    const identity = String(getIdentity() || "");
-    const startedAt = String(labyrinth.startedAt || "");
-    const currentFloor = Math.max(0, Math.floor(finiteNumber(labyrinth.currentFloor, 0)));
-    const resultsRevision =
-      typeof resultsStore?.getRoomResultsRevision === "function" ? resultsStore.getRoomResultsRevision() : -1;
-
-    if (
-      autoRecalcCache &&
-      autoRecalcCache.roomDataRef === roomData &&
-      autoRecalcCache.identity === identity &&
-      autoRecalcCache.startedAt === startedAt &&
-      autoRecalcCache.currentFloor === currentFloor &&
-      autoRecalcCache.baselineVersion === autoRecalcBaselineVersion &&
-      autoRecalcCache.resultsRevision === resultsRevision
-    ) {
-      return autoRecalcCache.keys.slice();
-    }
-
     const signature = getDisplaySignatureCached(state);
     if (!signature) return [];
     if (autoRecalcSignature && signature !== autoRecalcSignature) {
@@ -2246,18 +2165,7 @@ export function createProgressTracker({
       return [];
     }
     const snapshot = getCalculableRoomSnapshot(state);
-    if (!snapshot.entries.length) {
-      autoRecalcCache = {
-        roomDataRef: roomData,
-        identity,
-        startedAt,
-        currentFloor,
-        baselineVersion: autoRecalcBaselineVersion,
-        resultsRevision,
-        keys: []
-      };
-      return [];
-    }
+    if (!snapshot.entries.length) return [];
     const added = [];
     const seen = new Set();
     for (const entry of snapshot.entries) {
@@ -2269,16 +2177,7 @@ export function createProgressTracker({
       seen.add(roomKey);
       added.push(roomKey);
     }
-    autoRecalcCache = {
-      roomDataRef: roomData,
-      identity,
-      startedAt,
-      currentFloor,
-      baselineVersion: autoRecalcBaselineVersion,
-      resultsRevision,
-      keys: added
-    };
-    return added.slice();
+    return added;
   }
 
   function scheduleAutoRecalcIfNeeded(state) {
@@ -2287,8 +2186,6 @@ export function createProgressTracker({
       autoRecalcArmed = true;
       autoRecalcSignature = getDisplaySignatureCached(state);
       lastCalculableEntries = new Set();
-      autoRecalcBaselineVersion += 1;
-      autoRecalcCache = null;
     }
     const roomKeys = getNewCalculableRoomKeys(state);
     for (const key of roomKeys) pendingAutoRecalcKeys.add(key);

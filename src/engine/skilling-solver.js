@@ -124,12 +124,9 @@ export function computeActionSpeedDeltaForOneMoreAttempt(baseActionSeconds, curr
   const speed = finiteNumber(currentActionSpeedBonus, 0);
   const currentAttempts = Math.max(0, Math.floor(finiteNumber(attempts, 0)));
   if (!(baseSeconds > 0)) return null;
-  const maxIntervalMs = Math.floor((ROOM_DURATION_SECONDS * 1000) / (currentAttempts + 1));
-  if (!(maxIntervalMs > 0)) return null;
-  const requiredSpeed = (baseSeconds * 1000) / (maxIntervalMs + 1) - 1;
+  const requiredSpeed = (baseSeconds * (currentAttempts + 1)) / ROOM_DURATION_SECONDS - 1;
   if (!Number.isFinite(requiredSpeed)) return null;
-  const delta = Math.max(0, requiredSpeed - speed);
-  return Math.ceil(delta * 10000 - 1e-9) / 10000;
+  return Math.max(0, requiredSpeed - speed);
 }
 
 function formatExpectedRewardCount(value) {
@@ -659,7 +656,20 @@ export function evaluateSkillingRoom(state, initClientData, room, maxEnhancement
           duration: ROOM_DURATION_SECONDS,
           entry: ROOM_ENTRY_SECONDS
         });
-  const summary = () => ({ clearChance: clearStats.clearChance, experiencePerHour: upgradeRate(clearStats) });
+  const computeExpectedSecondsPerClear = (stats) => {
+    const chance = stats?.clearChance;
+    const successSec = Number.isFinite(stats?.expectedAttemptsOnClear)
+      ? stats.expectedAttemptsOnClear * actionSeconds
+      : null;
+    return chance > 0 && Number.isFinite(successSec)
+      ? (chance * successSec + (1 - chance) * ROOM_DURATION_SECONDS) / chance
+      : Infinity;
+  };
+  const summary = () => ({
+    clearChance: clearStats.clearChance,
+    expectedSecondsPerClear: computeExpectedSecondsPerClear(clearStats),
+    experiencePerHour: upgradeRate(clearStats)
+  });
   const nextSpeedActionSeconds = Number.isFinite(speedDeltaForOneMoreAttempt)
     ? Math.max(
         1,
@@ -896,22 +906,11 @@ export function evaluateSkillingRoom(state, initClientData, room, maxEnhancement
   }
 
   const clearChance = clearStats.clearChance;
-  const expectedSecondsOnSuccessfulRun = Number.isFinite(clearStats.expectedAttemptsOnClear)
-    ? Math.min(clearStats.expectedAttemptsOnClear * actionSeconds, ROOM_DURATION_SECONDS)
-    : null;
-  const expectedSecondsPerClear =
-    clearChance > 0 && Number.isFinite(expectedSecondsOnSuccessfulRun)
-      ? (clearChance * expectedSecondsOnSuccessfulRun +
-          (1 - clearChance) * ROOM_DURATION_SECONDS +
-          ROOM_ENTRY_SECONDS) /
-        clearChance
-      : Infinity;
+  const expectedSecondsPerClear = computeExpectedSecondsPerClear(clearStats);
   const experiencePerHour = summary().experiencePerHour;
 
   if (preview && typeof preview === "object") {
-    preview.upgradePreviewVersion = 2;
-    preview.entrySeconds = ROOM_ENTRY_SECONDS;
-    preview.roomLevel = roomLevel;
+    preview.upgradePreviewVersion = 1;
     if (profile?.fullProfileKey) preview.profileKey = profile.fullProfileKey;
     preview.nextSkillingSuccessCost = getLabyrinthStatUpgradeTokenCost(
       getLabyrinthUpgradeLevel(labyrinthUpgradeLevels, LABYRINTH_UPGRADE_KEY_SKILLING_SUCCESS)

@@ -18,7 +18,38 @@ export function isLikelyGameState(state) {
   );
 }
 
-export function findGamePageInstanceFromFiber(rootFiber, maxSteps = 25000) {
+function isLiveGamePageInstance(instance) {
+  return Boolean(instance && instance._isMounted !== false && isLikelyGameState(instance.state));
+}
+
+function findGamePageInstanceFromAncestor(fiber, maxDepth = 16) {
+  let cursor = fiber;
+  for (let depth = 0; cursor && typeof cursor === "object" && depth < maxDepth; depth += 1) {
+    if (isLiveGamePageInstance(cursor.stateNode)) return cursor.stateNode;
+    cursor = cursor.return;
+  }
+  return null;
+}
+
+function findConnectedHostNode(componentFiber, maxSteps = 256) {
+  if (!componentFiber?.child || typeof componentFiber.child !== "object") return null;
+  const queue = [componentFiber.child];
+  const visited = new Set();
+  let steps = 0;
+  for (let head = 0; head < queue.length && steps < maxSteps; head += 1) {
+    const fiber = queue[head];
+    if (!fiber || typeof fiber !== "object" || visited.has(fiber)) continue;
+    visited.add(fiber);
+    steps += 1;
+    const node = fiber.stateNode;
+    if (node && node.nodeType === 1 && node.isConnected === true) return node;
+    if (fiber.child) queue.push(fiber.child);
+    if (fiber.sibling) queue.push(fiber.sibling);
+  }
+  return null;
+}
+
+function findGamePageEntryFromFiber(rootFiber, maxSteps = 25000) {
   if (!rootFiber || typeof rootFiber !== "object") return null;
   const queue = [rootFiber];
   const visited = new Set();
@@ -29,11 +60,17 @@ export function findGamePageInstanceFromFiber(rootFiber, maxSteps = 25000) {
     visited.add(fiber);
     steps += 1;
     const stateNode = fiber.stateNode;
-    if (isLikelyGameState(stateNode?.state)) return stateNode;
+    if (isLiveGamePageInstance(stateNode)) {
+      return { instance: stateNode, hostNode: findConnectedHostNode(fiber) };
+    }
     if (fiber.child) queue.push(fiber.child);
     if (fiber.sibling) queue.push(fiber.sibling);
   }
   return null;
+}
+
+export function findGamePageInstanceFromFiber(rootFiber, maxSteps = 25000) {
+  return findGamePageEntryFromFiber(rootFiber, maxSteps)?.instance || null;
 }
 
 export function parseInitClientDataRaw(raw) {
@@ -117,7 +154,7 @@ export function createStateReader({
   let cachedGamePage = null;
   let cachedGamePageFiberKey = "";
   let cachedFallbackInstance = null;
-  let cachedFallbackRoot = null;
+  let cachedFallbackHostNode = null;
   let lastNegativeAt = 0;
 
   let cachedInitRaw = "";
@@ -132,52 +169,51 @@ export function createStateReader({
   };
   win?.addEventListener?.("storage", onStorage);
 
+  function resolveDirectGamePage(el) {
+    if (!el || !el.isConnected) return null;
+    let reactKey = el === cachedGamePage ? cachedGamePageFiberKey : "";
+    if (!reactKey || !(reactKey in el)) {
+      reactKey = Object.keys(el).find((key) => key.startsWith("__reactFiber$")) || "";
+    }
+    if (!reactKey) return null;
+    const directInstance = findGamePageInstanceFromAncestor(el[reactKey]);
+    if (!directInstance) return null;
+    cachedGamePage = el;
+    cachedGamePageFiberKey = reactKey;
+    cachedFallbackInstance = null;
+    cachedFallbackHostNode = null;
+    return directInstance;
+  }
+
   function getGamePageInstance() {
     if (!doc) return null;
-    if (cachedGamePage && cachedGamePage.isConnected) {
-      let reactKey = cachedGamePageFiberKey;
-      if (!reactKey || !(reactKey in cachedGamePage)) {
-        reactKey = Object.keys(cachedGamePage).find((key) => key.startsWith("__reactFiber$")) || "";
-        cachedGamePageFiberKey = reactKey;
+    if (cachedGamePage) {
+      const direct = resolveDirectGamePage(cachedGamePage);
+      if (direct) {
+        lastNegativeAt = 0;
+        return direct;
       }
-      if (reactKey) {
-        const directInstance = cachedGamePage[reactKey]?.return?.stateNode || null;
-        if (isLikelyGameState(directInstance?.state)) {
-          lastNegativeAt = 0;
-          return directInstance;
-        }
-      }
-    } else {
       cachedGamePage = null;
       cachedGamePageFiberKey = "";
     }
 
-    if (
-      cachedFallbackInstance &&
-      isLikelyGameState(cachedFallbackInstance.state) &&
-      (!cachedFallbackRoot || cachedFallbackRoot.isConnected !== false)
-    ) {
+    const gamePage =
+      doc.querySelector?.('[class*="GamePage_gamePage"]') || doc.querySelector?.('[class^="GamePage"]') || null;
+    if (gamePage) {
+      const direct = resolveDirectGamePage(gamePage);
+      if (direct) {
+        lastNegativeAt = 0;
+        return direct;
+      }
+    }
+
+    // 仅当回退实例仍处于已挂载状态且其自身渲染出的宿主 DOM 节点仍在文档中时才允许复用（禁止凭永不断开的 #root 粘滞旧角色）
+    if (isLiveGamePageInstance(cachedFallbackInstance) && cachedFallbackHostNode?.isConnected === true) {
       lastNegativeAt = 0;
       return cachedFallbackInstance;
     }
     cachedFallbackInstance = null;
-    cachedFallbackRoot = null;
-
-    if (!cachedGamePage) {
-      const gamePage = doc.querySelector?.('[class^="GamePage"]') || null;
-      if (gamePage) {
-        cachedGamePage = gamePage;
-        const reactKey = Object.keys(gamePage).find((key) => key.startsWith("__reactFiber$")) || "";
-        cachedGamePageFiberKey = reactKey;
-        if (reactKey) {
-          const directInstance = gamePage[reactKey]?.return?.stateNode || null;
-          if (isLikelyGameState(directInstance?.state)) {
-            lastNegativeAt = 0;
-            return directInstance;
-          }
-        }
-      }
-    }
+    cachedFallbackHostNode = null;
 
     const now = Date.now();
     if (lastNegativeAt && now - lastNegativeAt < NEGATIVE_FIBER_TTL_MS) {
@@ -185,39 +221,37 @@ export function createStateReader({
     }
 
     const rootElement = doc.getElementById?.("root");
-    let rootNode = rootElement || null;
     let rootContainer = rootElement?._reactRootContainer || null;
     if (!rootContainer && typeof doc.querySelectorAll === "function") {
       const divs = doc.querySelectorAll("div");
       for (let i = 0; i < divs.length; i += 1) {
         if (Object.prototype.hasOwnProperty.call(divs[i], "_reactRootContainer")) {
-          rootNode = divs[i];
           rootContainer = divs[i]._reactRootContainer;
           break;
         }
       }
     }
-    const found = findGamePageInstanceFromFiber(rootContainer?.current || null);
+    const found = findGamePageEntryFromFiber(rootContainer?.current || null);
     if (!found) {
       lastNegativeAt = now;
-    } else {
-      lastNegativeAt = 0;
-      cachedFallbackInstance = found;
-      cachedFallbackRoot = rootNode;
+      return null;
     }
-    return found;
+    lastNegativeAt = 0;
+    if (found.hostNode?.isConnected === true) {
+      cachedFallbackInstance = found.instance;
+      cachedFallbackHostNode = found.hostNode;
+    }
+    return found.instance;
   }
 
   function peekGameState() {
-    if (cachedGamePage && cachedGamePage.isConnected && cachedGamePageFiberKey) {
-      const directInstance = cachedGamePage[cachedGamePageFiberKey]?.return?.stateNode || null;
-      if (isLikelyGameState(directInstance?.state)) return directInstance.state;
+    if (cachedGamePage && cachedGamePage.isConnected) {
+      const direct = resolveDirectGamePage(cachedGamePage);
+      if (direct) return direct.state;
+      cachedGamePage = null;
+      cachedGamePageFiberKey = "";
     }
-    if (
-      cachedFallbackInstance &&
-      isLikelyGameState(cachedFallbackInstance.state) &&
-      (!cachedFallbackRoot || cachedFallbackRoot.isConnected !== false)
-    ) {
+    if (isLiveGamePageInstance(cachedFallbackInstance) && cachedFallbackHostNode?.isConnected === true) {
       return cachedFallbackInstance.state;
     }
     return null;
@@ -285,7 +319,7 @@ export function createStateReader({
     cachedGamePage = null;
     cachedGamePageFiberKey = "";
     cachedFallbackInstance = null;
-    cachedFallbackRoot = null;
+    cachedFallbackHostNode = null;
     lastNegativeAt = 0;
     cachedInitCheckedAt = 0;
   }

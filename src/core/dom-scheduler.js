@@ -9,13 +9,17 @@ const OWNED_SELECTOR =
 const IGNORED_SUBTREE_SELECTOR = '[class*="LabyrinthPanel_roomTab"]';
 
 const RELEVANT_CONTAINER_SELECTOR =
-  '[class*="LabyrinthPanel_labyrinthPanel"], [class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"], [class*="LabyrinthPanel_supplyWithButton"], [class*="LabyrinthPanel_labyrinthShopTab"], [class*="LabyrinthPanel_shop"], [class*="Header_actionName"]';
+  '[class*="LabyrinthPanel_labyrinthPanel"], [class*="LabyrinthPanel_roomGrid"], [class*="LabyrinthPanel_automationTable"], [class*="LabyrinthPanel_supplyWithButton"], [class*="LabyrinthPanel_labyrinthShopTab"], [class*="LabyrinthPanel_shop"]';
+
+const HEADER_CONTAINER_SELECTOR = '[class*="Header_actionName"]';
+const PANEL_ROOT_SELECTOR = '[class*="LabyrinthPanel_labyrinthPanel"]';
 
 export function createDomScheduler({
   doc = globalThis.document,
   win = globalThis.window || globalThis,
   activeIntervalMs = 1000,
-  idleIntervalMs = 2500
+  idleIntervalMs = 2500,
+  minFlushIntervalMs = 80
 } = {}) {
   const domListeners = new Set();
   const tickListeners = new Set();
@@ -24,14 +28,18 @@ export function createDomScheduler({
 
   let observer = null;
   let observedTarget = null;
+  let observedParent = null;
+  let observedHeader = null;
   let observedMode = "";
   let frameHandle = null;
+  let throttleTimer = null;
   let tickTimer = null;
   let wakeTimer = null;
   let tickDelay = idleIntervalMs;
   let isActiveMode = false;
   let pauseDepth = 0;
   let destroyed = false;
+  let lastFlushAt = 0;
   let pendingFlags = { childList: false, attributes: false, characterData: false, header: false };
 
   const activeObservation = {
@@ -64,36 +72,49 @@ export function createDomScheduler({
       if (!target || isOwnedNode(target) || target.closest?.(IGNORED_SUBTREE_SELECTOR)) continue;
 
       if (rec.type === "childList") {
-        const targetInContainer = Boolean(target.closest?.(RELEVANT_CONTAINER_SELECTOR));
+        const targetInHeader = Boolean(target.closest?.(HEADER_CONTAINER_SELECTOR));
+        const targetInContainer = !targetInHeader && Boolean(target.closest?.(RELEVANT_CONTAINER_SELECTOR));
         let hasExternalNode = false;
         let hitsContainer = false;
         const added = rec.addedNodes;
         const removed = rec.removedNodes;
         for (let j = 0; j < added.length; j += 1) {
           const n = added[j];
-          if (n.nodeType !== 1 || !n.matches?.(OWNED_SELECTOR)) {
+          if (n.nodeType !== 1) {
             hasExternalNode = true;
-            if (targetInContainer) break;
+            if (targetInContainer || targetInHeader) break;
+            continue;
+          }
+          if (!n.matches?.(OWNED_SELECTOR)) {
+            hasExternalNode = true;
+            if (targetInContainer || targetInHeader) break;
+            const cls = typeof n.className === "string" ? n.className : "";
             if (
-              n.nodeType === 1 &&
-              (n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
-                (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR)))
+              cls.includes("LabyrinthPanel_") ||
+              n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
+              (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR))
             ) {
               hitsContainer = true;
               break;
             }
           }
         }
-        if ((!hasExternalNode || (!targetInContainer && !hitsContainer)) && removed.length > 0) {
+        if ((!hasExternalNode || (!targetInContainer && !targetInHeader && !hitsContainer)) && removed.length > 0) {
           for (let j = 0; j < removed.length; j += 1) {
             const n = removed[j];
-            if (n.nodeType !== 1 || !n.matches?.(OWNED_SELECTOR)) {
+            if (n.nodeType !== 1) {
               hasExternalNode = true;
-              if (targetInContainer) break;
+              if (targetInContainer || targetInHeader) break;
+              continue;
+            }
+            if (!n.matches?.(OWNED_SELECTOR)) {
+              hasExternalNode = true;
+              if (targetInContainer || targetInHeader) break;
+              const cls = typeof n.className === "string" ? n.className : "";
               if (
-                n.nodeType === 1 &&
-                (n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
-                  (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR)))
+                cls.includes("LabyrinthPanel_") ||
+                n.matches?.(RELEVANT_CONTAINER_SELECTOR) ||
+                (n.firstElementChild && n.querySelector?.(RELEVANT_CONTAINER_SELECTOR))
               ) {
                 hitsContainer = true;
                 break;
@@ -102,7 +123,7 @@ export function createDomScheduler({
           }
         }
         if (!hasExternalNode) continue;
-        if (target.closest?.('div[class*="Header_actionName"]')) {
+        if (targetInHeader) {
           sawHeader = true;
           relevant = true;
         }
@@ -126,8 +147,12 @@ export function createDomScheduler({
   function cancelPendingFrame() {
     if (frameHandle !== null) {
       if (typeof win?.cancelAnimationFrame === "function") win.cancelAnimationFrame(frameHandle);
-      else win.clearTimeout(frameHandle);
+      else win.clearTimeout?.(frameHandle);
       frameHandle = null;
+    }
+    if (throttleTimer !== null) {
+      win.clearTimeout?.(throttleTimer);
+      throttleTimer = null;
     }
   }
 
@@ -171,12 +196,16 @@ export function createDomScheduler({
   function disconnectObserver() {
     observer?.disconnect();
     observedTarget = null;
+    observedParent = null;
+    observedHeader = null;
     observedMode = "";
   }
 
   function flushDomCallbacks() {
     frameHandle = null;
+    throttleTimer = null;
     if (destroyed || doc?.hidden) return;
+    lastFlushAt = win?.performance?.now?.() ?? Date.now();
     const flags = { ...pendingFlags };
     pendingFlags = { childList: false, attributes: false, characterData: false, header: false };
     pauseWhile(() => {
@@ -190,7 +219,13 @@ export function createDomScheduler({
     });
   }
 
-  function scheduleDomFlush(flags) {
+  function scheduleFrameFlush() {
+    if (destroyed || doc?.hidden || frameHandle !== null) return;
+    const raf = typeof win?.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : null;
+    frameHandle = raf ? raf(flushDomCallbacks) : win.setTimeout(flushDomCallbacks, 16);
+  }
+
+  function scheduleDomFlush(flags, { immediate = false } = {}) {
     if (destroyed || doc?.hidden) return;
     if (flags) {
       pendingFlags.childList ||= Boolean(flags.sawChild);
@@ -198,20 +233,85 @@ export function createDomScheduler({
       pendingFlags.characterData ||= Boolean(flags.sawChar);
       pendingFlags.header ||= Boolean(flags.sawHeader);
     }
-    if (frameHandle !== null) return;
-    const raf = typeof win?.requestAnimationFrame === "function" ? win.requestAnimationFrame.bind(win) : null;
-    frameHandle = raf ? raf(flushDomCallbacks) : win.setTimeout(flushDomCallbacks, 16);
+    if (immediate) {
+      if (throttleTimer !== null) {
+        win.clearTimeout?.(throttleTimer);
+        throttleTimer = null;
+      }
+      scheduleFrameFlush();
+      return;
+    }
+    if (frameHandle !== null || throttleTimer !== null) return;
+    const now = win?.performance?.now?.() ?? Date.now();
+    const elapsed = lastFlushAt > 0 ? now - lastFlushAt : Infinity;
+    if (elapsed >= minFlushIntervalMs || typeof win?.setTimeout !== "function") {
+      scheduleFrameFlush();
+      return;
+    }
+    throttleTimer = win.setTimeout(
+      () => {
+        throttleTimer = null;
+        scheduleFrameFlush();
+      },
+      Math.max(16, minFlushIntervalMs - elapsed)
+    );
   }
 
   function attachObserver() {
     if (!observer || destroyed || pauseDepth > 0 || !doc || doc.hidden) return;
+    const panel =
+      isActiveMode && typeof doc.querySelector === "function" ? doc.querySelector(PANEL_ROOT_SELECTOR) : null;
+    if (isActiveMode && panel && panel.isConnected) {
+      const parent = panel.parentElement || null;
+      const header = doc.querySelector(HEADER_CONTAINER_SELECTOR) || null;
+      if (
+        observedMode === "active-scoped" &&
+        observedTarget === panel &&
+        observedParent === parent &&
+        observedHeader === header &&
+        panel.isConnected &&
+        (!header || header.isConnected)
+      ) {
+        return;
+      }
+      observer.disconnect();
+      observedTarget = panel;
+      observedParent = parent;
+      observedHeader = header;
+      observedMode = "active-scoped";
+      observer.observe(panel, activeObservation);
+      if (parent) observer.observe(parent, { childList: true });
+      if (header && header !== panel && !panel.contains?.(header)) {
+        observer.observe(header, { childList: true, subtree: true });
+      }
+      return;
+    }
+
     const target = doc.body || doc.documentElement;
-    const mode = isActiveMode ? "active" : "idle";
-    if (!target || (observedTarget === target && observedMode === mode && target.isConnected)) return;
+    const hasQuery = typeof doc.querySelector === "function";
+    // 真实浏览器中迷宫面板未挂载时，绝不对整个 document.body 开启 attributes/characterData 监听
+    const useActiveOnBody = isActiveMode && !hasQuery;
+    const mode = useActiveOnBody ? "active" : isActiveMode ? "active-idle-body" : "idle";
+    const header = isActiveMode && hasQuery ? doc.querySelector(HEADER_CONTAINER_SELECTOR) || null : null;
+    if (
+      !target ||
+      (observedTarget === target &&
+        observedMode === mode &&
+        observedHeader === header &&
+        target.isConnected &&
+        (!header || header.isConnected))
+    ) {
+      return;
+    }
     observer.disconnect();
     observedTarget = target;
+    observedParent = null;
+    observedHeader = header;
     observedMode = mode;
-    observer.observe(target, isActiveMode ? activeObservation : idleObservation);
+    observer.observe(target, useActiveOnBody ? activeObservation : idleObservation);
+    if (header && header !== target && !useActiveOnBody) {
+      observer.observe(header, { childList: true, subtree: true });
+    }
   }
 
   function pauseWhile(fn) {
@@ -285,7 +385,7 @@ export function createDomScheduler({
           if (visible) {
             attachObserver();
             rescheduleTick();
-            scheduleDomFlush({ sawChild: true });
+            scheduleDomFlush({ sawChild: true }, { immediate: true });
             wake(100);
           }
         },
@@ -349,7 +449,7 @@ export function createDomScheduler({
     setActive,
     pauseWhile,
     wake,
-    scheduleNow: () => scheduleDomFlush({ sawChild: true }),
+    scheduleNow: () => scheduleDomFlush({ sawChild: true }, { immediate: true }),
     onDomChange,
     onTick,
     onVisibilityChange,

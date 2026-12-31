@@ -69,48 +69,12 @@ function cloneOutcome(value) {
   return deepCloneJson(value);
 }
 
-function countCompletedLevels(view, maxLevel, minimum = DEFAULT_BASE_TRIALS) {
+function countCompletedLevels(view, maxLevel) {
   let count = 0;
   for (let lv = 1; lv <= maxLevel; lv += 1) {
-    if (readTrialsAt(view, lv) >= minimum) count += 1;
+    if (readTrialsAt(view, lv) > 0) count += 1;
   }
   return count;
-}
-
-function seededProfile(profile, seed) {
-  const defaultSeed = DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
-  if (!profile || seed === undefined || seed === null || seed === defaultSeed) return profile;
-  return { ...profile, curveKey: `${profile.curveKey}:seed=${seed}` };
-}
-
-function curveCovers(entry, hi, baseN, targetN, fullPrecision, lo = 1) {
-  if (!entry?.view) return false;
-  for (let lv = lo; lv <= hi; lv += 1) {
-    if (readTrialsAt(entry.view, lv) < baseN) return false;
-  }
-  if (targetN > baseN) {
-    const missing = selectRefinementLevels(entry.view, hi, targetN, {
-      minLevel: lo,
-      forceFull: Boolean(fullPrecision)
-    });
-    if (missing.length > 0) return false;
-  }
-  return true;
-}
-
-function rewriteHoverRoomKey(outcome, roomKey) {
-  if (!outcome?.baseResult || !roomKey) return outcome;
-  const base = outcome.baseResult;
-  if (base.combatMeta && typeof base.combatMeta === "object") {
-    base.combatMeta.roomKey = roomKey;
-  }
-  if (base.combatInputSnapshot && typeof base.combatInputSnapshot === "object") {
-    base.combatInputSnapshot.roomKey = roomKey;
-  }
-  if (base.combatPreview?.combatInputSnapshot && typeof base.combatPreview.combatInputSnapshot === "object") {
-    base.combatPreview.combatInputSnapshot.roomKey = roomKey;
-  }
-  return outcome;
 }
 
 function isExtremeBaseStats(stats) {
@@ -152,6 +116,7 @@ export function createCurveEngine({
   let lastScheduledState = null;
   let lastScheduledOptions = null;
   let activeBackgroundSignature = "";
+  let lastSkillOnlyWarmupSig = "";
   let lastNotifyAt = 0;
   let pendingNotifyTimer = null;
   let backgroundProgress = {
@@ -557,8 +522,7 @@ export function createCurveEngine({
     if (!profile || !workerPool) return null;
     const lv = Math.max(1, Math.floor(finiteNumber(roomLevel, 1)));
     const goal = Math.max(1, Math.min(3000, Math.floor(finiteNumber(targetTrials, DEFAULT_BASE_TRIALS))));
-    const effectiveProfile = seededProfile(profile, seed);
-    const entry = await hydrateCombatCurve(effectiveProfile, lv);
+    const entry = await hydrateCombatCurve(profile, lv);
     if (isRunStale?.() || destroyed) return null;
 
     const existing = readLevel(entry.view, lv);
@@ -602,10 +566,9 @@ export function createCurveEngine({
         progressTracker
       );
       if (!deltaStats || destroyed) return readLevel(entry.view, lv);
-      if (deltaStats.trials !== goal - startIndex) return readLevel(entry.view, lv);
       if (readTrialsAt(entry.view, lv) !== startIndex) return readLevel(entry.view, lv);
       const merged = mergeIntoLevel(entry.view, lv, deltaStats);
-      if (startIndex < DEFAULT_BASE_TRIALS && merged && merged.trials >= DEFAULT_BASE_TRIALS) {
+      if (startIndex === 0 && merged && merged.trials > 0) {
         entry.completedLevels += 1;
       }
       persistCurveEntry(entry);
@@ -797,46 +760,32 @@ export function createCurveEngine({
     if (!profile) return null;
 
     const roomLevel = Math.max(1, Math.floor(positiveNumber(room.recommendedLevel, 1)));
-    const seed = options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
-    const requestedTrials = normalizeCombatSimTrials(
-      Math.max(
-        finiteNumber(options.trials, HOVER_UPGRADE_COMBAT_SIM_TRIALS ?? 1000),
-        finiteNumber(options.minTrials, 0)
-      )
-    );
-    const baseStats = await ensureCombatLevelStats(profile, roomLevel, {
-      targetTrials: requestedTrials,
-      priority: 0,
-      seed
-    }).catch(() => null);
-    const trials = normalizeCombatSimTrials(Math.max(requestedTrials, finiteNumber(baseStats?.trials, 0)));
-    const cacheKey = `${seededProfile(profile, seed).curveKey}:${roomLevel}:${trials}`;
-    const roomKey = options.roomKey || "";
+    const trials = normalizeCombatSimTrials(options.trials ?? HOVER_UPGRADE_COMBAT_SIM_TRIALS ?? 1000);
+    const cacheKey = `${profile.curveKey}:${roomLevel}:${trials}`;
 
     const hit = upgradeImpactCache.get(cacheKey);
     if (hit) {
       upgradeImpactCache.delete(cacheKey);
       upgradeImpactCache.set(cacheKey, hit);
-      return rewriteHoverRoomKey(cloneOutcome(hit), roomKey);
+      return cloneOutcome(hit);
     }
     if (upgradeInFlight.has(cacheKey)) {
-      return rewriteHoverRoomKey(cloneOutcome(await upgradeInFlight.get(cacheKey)), roomKey);
+      return cloneOutcome(await upgradeInFlight.get(cacheKey));
     }
 
     const pending = (async () => {
       const upgradeImpact = {};
       const failedUpgrades = [];
-      const effectiveBaseStats =
-        baseStats && baseStats.trials >= trials
-          ? baseStats
-          : await ensureCombatLevelStats(profile, roomLevel, {
-              targetTrials: trials,
-              priority: 0,
-              seed
-            }).catch(() => baseStats);
+      const seed = options.seed ?? DEFAULT_COMBAT_SIM_SEED ?? DEFAULT_BASE_SEED;
+      const basePromise = ensureCombatLevelStats(profile, roomLevel, {
+        targetTrials: trials,
+        priority: 0,
+        seed
+      }).catch(() => null);
 
-      await Promise.all(
-        combatUpgrades.map(async ({ key, buff, level, cost }) => {
+      await Promise.all([
+        basePromise,
+        ...combatUpgrades.map(async ({ key, buff, level, cost }) => {
           if (cost === null) {
             upgradeImpact[key] = { level, cost: null, clearChance: null, experiencePerHour: null };
             return;
@@ -871,16 +820,16 @@ export function createCurveEngine({
             upgradeImpact[key] = { level, cost, clearChance: null, experiencePerHour: null };
           }
         })
-      );
+      ]);
 
-      const baseResult = effectiveBaseStats
-        ? buildCombatResultFromCurveStats(effectiveBaseStats, profile, room, roomKey, { source: "curve" })
+      const baseStats = await basePromise;
+      const baseResult = baseStats
+        ? buildCombatResultFromCurveStats(baseStats, profile, room, options.roomKey || "", { source: "curve" })
         : null;
       const outcome = {
         upgradeImpact,
         failedUpgrades,
         profileHash: profile.profileHash,
-        trials,
         baseResult
       };
       if (!failedUpgrades.length) {
@@ -896,7 +845,7 @@ export function createCurveEngine({
     });
 
     upgradeInFlight.set(cacheKey, pending);
-    return rewriteHoverRoomKey(cloneOutcome(await pending), roomKey);
+    return cloneOutcome(await pending);
   }
 
   // 在持锁状态下对一组等级执行 1 步前缀对齐分块，返回仍未达标需继续排队的等级列表。
@@ -1077,22 +1026,19 @@ export function createCurveEngine({
     if (cancelled() || destroyed) return entry;
 
     if (targetN > baseN) {
-      for (let pass = 0; pass < 6 && !cancelled() && !destroyed; pass += 1) {
-        const refineLevels = selectRefinementLevels(entry.view, hi, targetN, {
-          minLevel: lo,
-          forceFull: Boolean(fullPrecision)
-        });
-        if (!refineLevels.length) break;
-        const stage2Batches = chunkArray(refineLevels, Math.min(batchSize, 4));
-        await runLevelQueue(stage2Batches, targetN, DEFAULT_CHUNK_TRIALS, "stage2");
-      }
+      const refineLevels = selectRefinementLevels(entry.view, hi, targetN, {
+        minLevel: lo,
+        forceFull: Boolean(fullPrecision)
+      });
+      const stage2Batches = chunkArray(refineLevels, Math.min(batchSize, 4));
+      await runLevelQueue(stage2Batches, targetN, DEFAULT_CHUNK_TRIALS, "stage2");
     }
 
     if (!cancelled() && !destroyed) {
       entry.baseTrials = Math.max(entry.baseTrials, baseN);
       entry.targetTrials = Math.max(entry.targetTrials, targetN);
       entry.fullPrecision = Boolean(fullPrecision);
-      entry.refinedComplete = curveCovers(entry, hi, baseN, targetN, fullPrecision, lo);
+      entry.refinedComplete = true;
       persistCurveEntry(entry);
     }
     return entry;
@@ -1115,6 +1061,7 @@ export function createCurveEngine({
     backgroundRunning = false;
     backgroundPaused = false;
     activeBackgroundSignature = "";
+    lastSkillOnlyWarmupSig = "";
     lastScheduledState = null;
     lastScheduledOptions = null;
     workerPool?.cancelQueuedByPriority?.(2);
@@ -1260,6 +1207,17 @@ export function createCurveEngine({
       return;
     }
 
+    // 仅含技能房、尚无战斗房的楼层：按楼层+技能集合+输入版本去重，避免每次 refreshAll 重复构建全角色快照与扫描全背包
+    const skillOnlySig = !targetEntries.length
+      ? `${identity}|${state.characterLabyrinth?.startedAt || ""}|${floor}|${defaultMaxLevel}|${[...floorSkills].sort().join(",")}|${options.inputRevision ?? ""}`
+      : "";
+    if (!targetEntries.length && !options.force && skillOnlySig === lastSkillOnlyWarmupSig) {
+      return;
+    }
+    if (targetEntries.length > 0) {
+      lastSkillOnlyWarmupSig = "";
+    }
+
     const maxEnhancementByItem = options.maxEnhancementByItem || buildMaxEnhancementByItem(state);
     const labyrinthUpgradeLevels = resolveUpgradeLevelsWithStorage(
       state,
@@ -1319,7 +1277,10 @@ export function createCurveEngine({
       }
     }
 
-    if (!targetEntries.length) return;
+    if (!targetEntries.length) {
+      lastSkillOnlyWarmupSig = skillOnlySig;
+      return;
+    }
 
     const profiles = [];
     for (const item of targetEntries) {

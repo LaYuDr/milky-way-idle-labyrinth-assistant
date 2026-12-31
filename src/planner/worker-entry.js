@@ -1,6 +1,6 @@
 // 标准 ESM Web Worker 入口：直接 import 纯规划模块，支持软中断 cancel 与内存收缩 trimMemory
 
-import { isRoomCleared, getRoomTypeKey, getBeaconRevealRooms, wouldRoomBeSkipped, normalizeVariants } from "./rules.js";
+import { isRoomCleared, getRoomTypeKey, wouldRoomBeSkipped, normalizeVariants } from "./rules.js";
 import { pickNextActionFromSteiner, trimSteinerScratch } from "./steiner.js";
 import {
   calibrateSkipContextFromVisibleRooms,
@@ -10,7 +10,11 @@ import {
   evaluateRouteOpportunity
 } from "./belief.js";
 import { evaluateBeaconVoiChunk, evaluateRolloutChunk, prepareDecisionContext } from "./rollout.js";
+import { buildTacticalContextFromObs, computeTacticalField } from "./beacon-tactics.js";
 import { normalizeShroudPreference, buildPlannerValueParams, deriveGainExecutionOrder } from "./route-plan.js";
+import { serializeSkipContext, formatActionLabel, buildComparisonRows, buildBeaconAdvice } from "./plan-helpers.js";
+
+export { serializeSkipContext, formatActionLabel, buildComparisonRows, buildBeaconAdvice };
 
 const DEFAULT_CHUNK_SIZE = 4;
 const MIXTURE_CACHE_MAX = 16;
@@ -40,33 +44,6 @@ function buildMixtureCacheKey(obs, vp, variants, skipContext, roomTypePriors) {
     canonicalizeForKey(skipSig),
     canonicalizeForKey(roomTypePriors)
   ]);
-}
-
-export function serializeSkipContext(skipContext) {
-  if (!skipContext || typeof skipContext !== "object") return null;
-  const out = {};
-  if (skipContext.effectiveLevels && typeof skipContext.effectiveLevels === "object") {
-    out.effectiveLevels = { ...skipContext.effectiveLevels };
-  }
-  if (skipContext.skipThresholds && typeof skipContext.skipThresholds === "object") {
-    out.skipThresholds = { ...skipContext.skipThresholds };
-  }
-  if (skipContext.profile && typeof skipContext.profile === "object") {
-    out.profile = skipContext.profile;
-  }
-  return Object.keys(out).length > 0 ? out : null;
-}
-
-export function formatActionLabel(action, size) {
-  if (!action) return "等待";
-  if (action.type === "descend") return "前往下一层";
-  if (action.type === "stop") return "结束本层";
-  const x = Number.isInteger(action.id) ? action.id % size : action.x;
-  const y = Number.isInteger(action.id) ? (action.id / size) | 0 : action.y;
-  if (action.type === "beacon") return `探照灯 (${x},${y})`;
-  if (action.type === "shroud") return `斗篷 (${x},${y})`;
-  if (action.type === "enter") return `进入 (${x},${y})`;
-  return "等待";
 }
 
 function estimatePlanSeconds(cellsList, builtCells) {
@@ -253,136 +230,6 @@ export function buildPlanPresets(obs, belief, built, stRes, vp, queueCap) {
   return plans;
 }
 
-export function buildComparisonRows(plans) {
-  if (!Array.isArray(plans) || plans.length === 0) return [];
-  return plans.map((p) => ({
-    id: p.id,
-    label: p.label,
-    expectedValue: p.expectedValue,
-    baseNetValue: p.baseNetValue,
-    opportunityValue: p.opportunityValue,
-    knownTreasures: p.knownTreasures,
-    expectedTreasures: p.expectedTreasures,
-    expectedShrouds: p.expectedShrouds,
-    revealUnknownCount: p.revealUnknownCount,
-    exitProb: p.exitProb,
-    expectedSeconds: p.expectedSeconds,
-    torchSafety: p.torchSafety,
-    reachable: p.reachable,
-    isRecommended: p.isRecommended,
-    note: p.note || ""
-  }));
-}
-
-export function buildBeaconAdvice(
-  bestAction,
-  beaconVoiList,
-  maxBeacons,
-  size,
-  shroudUnitCost,
-  obs = null,
-  guide = null
-) {
-  if (maxBeacons <= 0) {
-    return { recommended: false, centers: [], targets: [], value: 0, netValue: 0, savedShrouds: 0, maxBeacons: 0 };
-  }
-  const chosen =
-    bestAction?.type === "beacon" ? (beaconVoiList || []).find((b) => b.id === bestAction.id) || null : null;
-  if (!chosen) {
-    return { recommended: false, centers: [], targets: [], value: 0, netValue: 0, savedShrouds: 0, maxBeacons };
-  }
-  const val = Number.isFinite(chosen.refinedVoi) ? chosen.refinedVoi : chosen.coarseVoi || 0;
-  const netVal = Number.isFinite(chosen.refinedNetVoi) ? chosen.refinedNetVoi : chosen.coarseNetVoi || 0;
-  const saved = Number.isFinite(chosen.shroudsSaved)
-    ? Math.max(0, chosen.shroudsSaved)
-    : shroudUnitCost > 0
-      ? Math.max(0, val / shroudUnitCost)
-      : 0;
-  if (netVal <= 0) {
-    return {
-      recommended: false,
-      centers: [],
-      targets: [],
-      value: val,
-      netValue: netVal,
-      savedShrouds: saved,
-      maxBeacons
-    };
-  }
-
-  const covered = new Set(chosen.targets || []);
-  const centers = [
-    {
-      id: chosen.id,
-      x: chosen.id % size,
-      y: (chosen.id / size) | 0,
-      added: covered.size,
-      targets: [...covered],
-      voi: val,
-      netVoi: netVal,
-      savedShrouds: saved,
-      role: "primary_voi"
-    }
-  ];
-
-  if (maxBeacons > 1 && obs && guide && (guide.unknownIds?.length || 0) > covered.size) {
-    const exitX = size - 1;
-    const exitY = size - 1;
-    const maxDist = Math.max(1, exitX + exitY);
-    const usedCenters = new Set([chosen.id]);
-    while (centers.length < maxBeacons && covered.size < guide.unknownIds.length) {
-      let bestNext = null;
-      for (let cy = 0; cy < size; cy += 1) {
-        for (let cx = 0; cx < size; cx += 1) {
-          const cid = cy * size + cx;
-          if (usedCenters.has(cid)) continue;
-          const rawTargets = getBeaconRevealRooms(obs, cx, cy, { size, strict: true });
-          const fresh = [];
-          let score = 0;
-          for (const p of rawTargets) {
-            const tid = p.y * size + p.x;
-            if (covered.has(tid)) continue;
-            fresh.push(tid);
-            const progress = 1 - (Math.abs(exitX - p.x) + Math.abs(exitY - p.y)) / maxDist;
-            const tau = guide.treasureProbByCell[tid] || 0;
-            const passP = guide.passableProbByCell[tid] || 0;
-            score += 1 + tau * 4 + passP * 0.5 + progress * 0.35;
-          }
-          if (fresh.length === 0) continue;
-          if (
-            !bestNext ||
-            score > bestNext.score + 1e-9 ||
-            (Math.abs(score - bestNext.score) <= 1e-9 && fresh.length > bestNext.targets.length)
-          ) {
-            bestNext = { id: cid, x: cx, y: cy, targets: fresh, score };
-          }
-        }
-      }
-      if (!bestNext) break;
-      usedCenters.add(bestNext.id);
-      for (const t of bestNext.targets) covered.add(t);
-      centers.push({
-        id: bestNext.id,
-        x: bestNext.x,
-        y: bestNext.y,
-        added: bestNext.targets.length,
-        targets: bestNext.targets,
-        role: "followup_guide"
-      });
-    }
-  }
-
-  return {
-    recommended: true,
-    centers: centers.slice(0, maxBeacons),
-    targets: [...covered],
-    value: val,
-    netValue: netVal,
-    savedShrouds: saved,
-    maxBeacons
-  };
-}
-
 function makeRoomEvaluator(payload, skipContext) {
   const roomEvalById = payload.roomEvalById || {};
   const roomTypePriors = payload.roomTypePriors || {};
@@ -500,7 +347,7 @@ export function createPlannerWorkerKernel() {
       seed: (Number(payload.seed) || 20261213) >>> 0,
       maxBeaconScreen: payload.maxBeaconScreen || 8,
       coarseParticles: payload.coarseParticles || 16,
-      coarseMaxTerminals: 5,
+      coarseMaxTerminals: Number(payload.coarseMaxTerminals) || 6,
       coarseMaxShrouds: Math.min(obs.shroudCount || 0, 6),
       baseCoarseVal: payload.baseCoarseVal
     };
@@ -649,7 +496,11 @@ export function createPlannerWorkerKernel() {
       beaconGuide: {
         unknownIds: ctx.belief.unknownIds,
         treasureProbByCell: Array.from(ctx.belief.treasureProbByCell),
-        passableProbByCell: Array.from(ctx.belief.passableProbByCell)
+        passableProbByCell: Array.from(ctx.belief.passableProbByCell),
+        cellWeights: (() => {
+          const tCtx = buildTacticalContextFromObs(obs, ctx.belief, vp, { builtCells: ctx.built.problem.cells });
+          return tCtx ? Array.from(computeTacticalField(tCtx).wTotal) : null;
+        })()
       },
       dominance: ctx.dominance,
       fallbackNext,

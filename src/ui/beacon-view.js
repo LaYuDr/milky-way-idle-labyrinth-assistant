@@ -106,6 +106,7 @@ export function createBeaconView({
 
   let quantity = 1;
   let preferredQuantity = 1;
+  let floorQuantity = 1;
   let savedUnlockScope = null;
   let unlocked = false;
   let unlockPending = false;
@@ -145,6 +146,7 @@ export function createBeaconView({
     /* 存储不可用时沿用默认值 */
   }
   quantity = preferredQuantity;
+  floorQuantity = preferredQuantity;
 
   function saveQuantity() {
     savedUnlockScope = unlocked && map?.floorKey ? scopeKey : null;
@@ -428,29 +430,33 @@ export function createBeaconView({
       occupied.push(n.getBoundingClientRect());
     }
 
-    const right = cellClientW - HOVER_WIDTH - 3;
-    const bottom = cellClientH - HOVER_HEIGHT - 3;
+    const pad = cellClientW < HOVER_WIDTH + 6 || cellClientH < HOVER_HEIGHT + 6 ? 1 : 3;
+    const effW = Math.min(HOVER_WIDTH, Math.max(20, cellClientW - pad * 2));
+    const effH = Math.min(HOVER_HEIGHT, Math.max(16, cellClientH - pad * 2));
+    const right = cellClientW - effW - pad;
+    const bottom = cellClientH - effH - pad;
     const slots = [
-      [right, 3],
-      [right, (cellClientH - HOVER_HEIGHT) / 2],
+      [right, pad],
+      [right, (cellClientH - effH) / 2],
       [right, bottom],
-      [3, bottom],
-      [3, 3]
+      [pad, bottom],
+      [pad, pad],
+      [(cellClientW - effW) / 2, (cellClientH - effH) / 2]
     ];
     const slot = slots.find(
       ([x, y]) =>
         x >= 0 &&
         y >= 0 &&
-        x + HOVER_WIDTH <= cellClientW &&
-        y + HOVER_HEIGHT <= cellClientH &&
+        x + effW <= cellClientW &&
+        y + effH <= cellClientH &&
         !occupied.some(
           (r) =>
             r.width &&
             r.height &&
             ox + x * sx < r.right + sx &&
-            ox + (x + HOVER_WIDTH) * sx > r.left - sx &&
+            ox + (x + effW) * sx > r.left - sx &&
             oy + y * sy < r.bottom + sy &&
-            oy + (y + HOVER_HEIGHT) * sy > r.top - sy
+            oy + (y + effH) * sy > r.top - sy
         )
     );
 
@@ -575,7 +581,17 @@ export function createBeaconView({
             })),
             targets: [...targetSet]
           };
-          nextTotalText = `+${revealTotal}格 · 价值 ≈ ${valText} · 预计省 ${savedText} 篷`;
+          nextTotalText =
+            clampedCenters.length > 1
+              ? `+${revealTotal}格 · 首灯价值 ≈ ${valText} · 省 ${savedText} 篷`
+              : `+${revealTotal}格 · 价值 ≈ ${valText} · 预计省 ${savedText} 篷`;
+        } else if (
+          gainBeacon.timing === "after_step" &&
+          Array.isArray(gainBeacon.standbyCenters) &&
+          gainBeacon.standbyCenters.length > 0
+        ) {
+          const valText = Number.isFinite(gainBeacon.value) ? gainBeacon.value.toFixed(1) : "0.0";
+          nextTotalText = `建议先走一步 · 备选首灯 ≈ ${valText}`;
         } else {
           nextTotalText = "本层不建议用灯";
         }
@@ -600,7 +616,7 @@ export function createBeaconView({
     const supply = map.beaconAdvice || {};
     const available = Number.isInteger(supply.remaining) ? supply.remaining : 0;
     const previousQuantity = quantity;
-    quantity = Math.min(preferredQuantity, quantityLimit());
+    quantity = Math.min(floorQuantity, quantityLimit());
     const { nextPlan, nextTotalText } = computePlanAndText(supply, available);
     const nextPoints = nextPlan ? nextPlan.points : [];
 
@@ -650,6 +666,7 @@ export function createBeaconView({
   function setQuantity(value) {
     quantity = value;
     preferredQuantity = value;
+    floorQuantity = value;
     if (knownInventory() && quantity <= map.beaconAdvice.remaining) unlocked = false;
     unlockPending = false;
     error.hidden = true;
@@ -701,7 +718,7 @@ export function createBeaconView({
   function getCount() {
     if (!map) return preferredQuantity;
     if (!knownInventory()) return 0;
-    return Math.min(preferredQuantity, quantityLimit());
+    return Math.min(floorQuantity, quantityLimit());
   }
 
   function updateHover(nextMap) {
@@ -722,12 +739,13 @@ export function createBeaconView({
       const mismatch =
         map.beaconMode && native && map.beaconPreviewCount != null && native.count !== map.beaconPreviewCount;
       if (mismatch) {
+        if (currentPlan) {
+          currentPlan = null;
+          clearMarkers();
+        }
         if (total.textContent !== "范围不一致") total.textContent = "范围不一致";
       } else if (total.textContent === "范围不一致") {
-        const supply = map.beaconAdvice || {};
-        const available = Number.isInteger(supply.remaining) ? supply.remaining : 0;
-        const { nextTotalText } = computePlanAndText(supply, available);
-        if (total.textContent !== nextTotalText) total.textContent = nextTotalText;
+        render({ forceLayout: false });
       }
     }
   }
@@ -753,14 +771,15 @@ export function createBeaconView({
         ? Math.max(0, lastRemaining - remaining)
         : 0;
     if (used > 0) {
-      preferredQuantity = Math.max(0, quantity - used);
-      if (preferredQuantity <= remaining) unlocked = false;
+      // 仅递减本层剩余规划盏数，绝不把跨层用户偏好 preferredQuantity 永久清零覆盖
+      floorQuantity = Math.max(0, quantity - used);
+      if (floorQuantity <= remaining) unlocked = false;
       unlockPending = false;
       error.hidden = true;
       input.removeAttribute("aria-invalid");
-      saveQuantity();
     }
     if (nextScope !== scopeKey || !knownInventory()) {
+      floorQuantity = preferredQuantity;
       unlocked = Boolean(map.floorKey && knownInventory() && savedUnlockScope === nextScope);
       unlockPending = false;
       error.hidden = true;

@@ -1,6 +1,6 @@
 {
   "commit": "12f1c72251e67a03e39d7fd5a201c7acc1700d64",
-  "wasmSha256": "689736000900971042b41542e75bbd6e0b809b5af8f7342eddf7c343bb47fc85",
+  "wasmSha256": "1677c8c5cb39df7ae519732bfa02036aec2b36336a7515c3a27ff409682a5993",
   "cases": [
     {
       "params": {

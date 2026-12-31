@@ -1,6 +1,6 @@
 // 迷宫助手主规划面板（纯 ESM，合并原 planner-view.js + panel-layout.js）：
 // - 彻底删除火把卡片死接线、sidebar.js 恒假分支、3.4 KB 不可达 fallback 函数与独立 <style>；
-// - 保留面板拖动移动/收起记忆/Home 复位、地图缩放、经典底部折线+步号+斗篷“篷”标记、“隐藏/速通/收益”三选一、
+// - 保留面板拖动移动/收起记忆/Home 复位、地图缩放、经典底部折线+步号+斗篷“篷”标记、“隐藏/速通”二选一、
 //   配套工具浮层入口、实时房间卡槽位 liveRoomHost() 与房间计算槽位 calculationHost(grid)；
 // - P1 性能修复：update() 仅在网格尺寸/缩放/对象变化时触发 beaconView/annotationView 重排，
 //   position() 严格分离 DOM 读与写，拖拽阶段复用缓存尺寸 + rAF 节流彻底消除强制同步回流。
@@ -20,7 +20,6 @@ import {
   ROUTE_DISPLAY_STORAGE_KEY,
   STRATEGIES,
   adaptSpeedResult,
-  isValidStrategy,
   parseRouteDisplayState,
   resolveFloorStrategy
 } from "../planner/route-plan.js";
@@ -401,7 +400,8 @@ export function createPlannerPanel({
   win = doc?.defaultView || globalThis.window || globalThis,
   storage = null,
   plannerHost = null,
-  onStrategyChange = null
+  onStrategyChange = null,
+  onManualPathIgnoreSkipChange = null
 } = {}) {
   const store = resolveGlobalStorage(win, storage);
   ensureThemeStyle(doc);
@@ -458,8 +458,7 @@ export function createPlannerPanel({
   const strategyButtons = new Map();
   for (const [id, label] of [
     [STRATEGIES.OFF, "隐藏"],
-    [STRATEGIES.SPEED, "速通"],
-    [STRATEGIES.GAIN, "收益"]
+    [STRATEGIES.SPEED, "速通"]
   ]) {
     const btn = doc.createElement("button");
     btn.type = "button";
@@ -637,13 +636,130 @@ export function createPlannerPanel({
     onLayoutChange: schedulePosition
   });
 
+  const manualSkipCard = doc.createElement("div");
+  manualSkipCard.className = "mwi-lab-card mwi-lab-manual-skip-card";
+  manualSkipCard.dataset.enabled = "false";
+  manualSkipCard.dataset.pending = "false";
+  manualSkipCard.hidden = true;
+
+  const manualSkipLabel = doc.createElement("span");
+  manualSkipLabel.className = "mwi-lab-manual-skip-label";
+  manualSkipLabel.textContent = "手动路径忽略跳过阈值";
+
+  const manualSkipGroup = doc.createElement("div");
+  manualSkipGroup.className = "mwi-lab-manual-skip-group";
+  manualSkipGroup.setAttribute("role", "radiogroup");
+  manualSkipGroup.setAttribute("aria-label", "手动路径忽略跳过阈值");
+  manualSkipGroup.setAttribute("aria-busy", "false");
+
+  const manualSkipNoBtn = doc.createElement("button");
+  manualSkipNoBtn.type = "button";
+  manualSkipNoBtn.className = "mwi-lab-manual-skip-btn";
+  manualSkipNoBtn.dataset.value = "no";
+  manualSkipNoBtn.setAttribute("role", "radio");
+  manualSkipNoBtn.setAttribute("aria-checked", "true");
+  manualSkipNoBtn.textContent = "否";
+
+  const manualSkipYesBtn = doc.createElement("button");
+  manualSkipYesBtn.type = "button";
+  manualSkipYesBtn.className = "mwi-lab-manual-skip-btn";
+  manualSkipYesBtn.dataset.value = "yes";
+  manualSkipYesBtn.setAttribute("role", "radio");
+  manualSkipYesBtn.setAttribute("aria-checked", "false");
+  manualSkipYesBtn.textContent = "是";
+
+  manualSkipGroup.append(manualSkipNoBtn, manualSkipYesBtn);
+  manualSkipCard.append(manualSkipLabel, manualSkipGroup);
+
+  let manualSkipAvailable = false;
+  let manualSkipEnabled = false;
+  let manualSkipPending = null;
+  let manualSkipPendingTimer = null;
+  let lastManualSkipSig = "";
+
+  function clearManualSkipPendingTimer() {
+    if (manualSkipPendingTimer !== null) {
+      win?.clearTimeout?.(manualSkipPendingTimer);
+      manualSkipPendingTimer = null;
+    }
+  }
+
+  function renderManualSkipCard() {
+    const isPending = manualSkipPending !== null;
+    const displayed = isPending ? manualSkipPending : manualSkipEnabled;
+    const sig = `${manualSkipAvailable ? 1 : 0}|${displayed ? 1 : 0}|${isPending ? 1 : 0}|${manualSkipEnabled ? 1 : 0}`;
+    if (sig === lastManualSkipSig) return;
+    lastManualSkipSig = sig;
+
+    const wasHidden = manualSkipCard.hidden;
+    manualSkipCard.hidden = !manualSkipAvailable;
+    manualSkipCard.dataset.enabled = String(displayed);
+    manualSkipCard.dataset.pending = String(isPending);
+    manualSkipGroup.setAttribute("aria-busy", String(isPending));
+    manualSkipNoBtn.setAttribute("aria-checked", String(!displayed));
+    manualSkipYesBtn.setAttribute("aria-checked", String(displayed));
+    manualSkipNoBtn.disabled = !manualSkipAvailable || isPending;
+    manualSkipYesBtn.disabled = !manualSkipAvailable || isPending;
+    setElementTooltip(manualSkipCard, {
+      title: "手动路径忽略跳过阈值",
+      badge: isPending ? "保存中" : displayed ? "已开启" : "已关闭",
+      tone: displayed ? "good" : undefined,
+      note: "开启后，手动点击地图可排队超过跳过阈值的红字房间；与游戏「自动化」页设置实时同步。"
+    });
+    if (wasHidden !== manualSkipCard.hidden && anchor?.isConnected) {
+      schedulePosition();
+    }
+  }
+
+  function syncManualPathIgnoreSkip({ available = false, enabled = false } = {}) {
+    manualSkipAvailable = Boolean(available);
+    manualSkipEnabled = Boolean(enabled);
+    if (!manualSkipAvailable || (manualSkipPending !== null && manualSkipEnabled === manualSkipPending)) {
+      clearManualSkipPendingTimer();
+      manualSkipPending = null;
+    }
+    renderManualSkipCard();
+  }
+
+  function handleManualSkipSelect(nextValue) {
+    const target = Boolean(nextValue);
+    if (!manualSkipAvailable || manualSkipPending !== null || target === manualSkipEnabled) return;
+    if (typeof onManualPathIgnoreSkipChange !== "function") return;
+    clearManualSkipPendingTimer();
+    manualSkipPending = target;
+    renderManualSkipCard();
+    let ok = false;
+    try {
+      ok = onManualPathIgnoreSkipChange(target) !== false;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      manualSkipPending = null;
+      renderManualSkipCard();
+      return;
+    }
+    if (manualSkipPending !== null && typeof win?.setTimeout === "function") {
+      manualSkipPendingTimer = win.setTimeout(() => {
+        manualSkipPendingTimer = null;
+        if (manualSkipPending !== null) {
+          manualSkipPending = null;
+          renderManualSkipCard();
+        }
+      }, 2500);
+    }
+  }
+
+  manualSkipNoBtn.addEventListener("click", () => handleManualSkipSelect(false));
+  manualSkipYesBtn.addEventListener("click", () => handleManualSkipSelect(true));
+
   const liveRoomSlot = doc.createElement("div");
   liveRoomSlot.id = "mwi-labyrinth-live-room-slot";
 
   const calculationSlot = doc.createElement("div");
   calculationSlot.id = "mwi-labyrinth-calculation-slot";
 
-  routeSection.append(deepView.element, annotationView.element, beaconView.element);
+  routeSection.append(deepView.element, manualSkipCard, annotationView.element, beaconView.element);
   content.append(routeSection, liveRoomSlot, calculationSlot);
   panel.append(launcher, content);
 
@@ -1026,12 +1142,13 @@ export function createPlannerPanel({
   // ---------- 路线策略与经典地图覆层 ----------
 
   function effectiveStrategy() {
-    return resolveFloorStrategy({
+    const resolved = resolveFloorStrategy({
       automatic: toggle.checked,
       stopBeforeFloor,
       floor: lastMap?.floor ?? null,
       override: floorOverride
     });
+    return strategyButtons.has(resolved) ? resolved : STRATEGIES.OFF;
   }
 
   function notifyStrategyIfChanged(strategy) {
@@ -1044,7 +1161,7 @@ export function createPlannerPanel({
     savedRoute = {
       automatic: toggle.checked,
       override:
-        typeof currentFloorKey === "string" && isValidStrategy(floorOverride)
+        typeof currentFloorKey === "string" && strategyButtons.has(floorOverride)
           ? { key: currentFloorKey, value: floorOverride }
           : null
     };
@@ -1092,6 +1209,13 @@ export function createPlannerPanel({
   function syncStrategyLifecycle({ updateBeacons = true } = {}) {
     const strategy = effectiveStrategy();
     notifyStrategyIfChanged(strategy);
+    // 先同步探照灯视图更新当前楼层余量与数量，再驱动收益规划读取最新 maxBeacons，杜绝时序倒置读旧值
+    if (updateBeacons && lastMap) {
+      beaconView.update(lastMap, {
+        strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
+        gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
+      });
+    }
     const prevBatch = inBatchUpdate;
     inBatchUpdate = true;
     try {
@@ -1103,12 +1227,6 @@ export function createPlannerPanel({
       }
     } finally {
       inBatchUpdate = prevBatch;
-    }
-    if (updateBeacons && lastMap) {
-      beaconView.update(lastMap, {
-        strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
-        gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
-      });
     }
   }
 
@@ -1315,16 +1433,28 @@ export function createPlannerPanel({
   function updateHover(map, state) {
     if (state !== undefined) lastState = state;
     if (!map) return;
+    if (lastMap) {
+      lastMap.beaconMode = map.beaconMode;
+      lastMap.shroudMode = map.shroudMode;
+      lastMap.beaconHover = map.beaconHover;
+      lastMap.beaconPreviewCount = map.beaconPreviewCount;
+    }
+    annotationView.update(map);
     beaconView.updateHover(map);
   }
 
   function updateReveal(map, extras = {}) {
     const opts = normalizeExtras(extras);
+    lastMap = map;
     if (opts.state !== undefined) lastState = opts.state;
     if (Object.keys(opts).length) lastExtras = { ...lastExtras, ...opts };
     attachZoom(map.grid);
     annotationView.update(map);
     const strategy = effectiveStrategy();
+    beaconView.update(map, {
+      strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
+      gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
+    });
     if (opts.reposition !== false) {
       const prevBatch = inBatchUpdate;
       inBatchUpdate = true;
@@ -1334,10 +1464,6 @@ export function createPlannerPanel({
         inBatchUpdate = prevBatch;
       }
     }
-    beaconView.update(map, {
-      strategy: strategy === STRATEGIES.GAIN ? STRATEGIES.GAIN : STRATEGIES.SPEED,
-      gainBeacon: strategy === STRATEGIES.GAIN ? activeGainPlan?.beacon || null : null
-    });
     if (opts.reposition !== false) {
       position();
     }
@@ -1349,10 +1475,14 @@ export function createPlannerPanel({
       deepView.hide();
       activeGainPlan = null;
       floorOverride =
-        typeof key === "string" && savedRoute.override?.key === key && isValidStrategy(savedRoute.override.value)
+        typeof key === "string" && savedRoute.override?.key === key && strategyButtons.has(savedRoute.override.value)
           ? savedRoute.override.value
           : null;
-      if (typeof key === "string" && savedRoute.override && savedRoute.override.key !== key) {
+      if (
+        typeof key === "string" &&
+        savedRoute.override &&
+        (savedRoute.override.key !== key || !strategyButtons.has(savedRoute.override.value))
+      ) {
         savedRoute.override = null;
       }
     }
@@ -1362,12 +1492,12 @@ export function createPlannerPanel({
     if (state !== undefined) lastState = state;
     lastExtras = normalizeExtras(extras);
 
-    // 合并为单趟执行：确保单次 update() 内 beaconView.update()、drawRoute()、position() 各最多执行 1 次
+    // 合并为单趟执行：先绘路线标记，再绘探照灯标点以首帧即完成路线避让，零首帧撞车
     mount(map.grid, { reposition: false });
     attachZoom(map.grid);
     annotationView.update(map);
-    syncStrategyLifecycle({ updateBeacons: true });
     drawRoute();
+    syncStrategyLifecycle({ updateBeacons: true });
     companion.sync();
     position();
   }
@@ -1390,6 +1520,9 @@ export function createPlannerPanel({
   }
 
   function hide() {
+    clearManualSkipPendingTimer();
+    manualSkipPending = null;
+    renderManualSkipCard();
     deepView.hide();
     activeGainPlan = null;
     attachZoom(null);
@@ -1414,6 +1547,8 @@ export function createPlannerPanel({
   }
 
   function destroy() {
+    clearManualSkipPendingTimer();
+    manualSkipPending = null;
     deepView.destroy();
     annotationView.destroy();
     beaconView.destroy();
@@ -1447,6 +1582,7 @@ export function createPlannerPanel({
     update,
     updateReveal,
     updateHover,
+    syncManualPathIgnoreSkip,
     error,
     hide,
     destroy

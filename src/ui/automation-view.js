@@ -5,7 +5,6 @@
 // - 整合 recommendation-prefill.js：不再自建全文档 MutationObserver，随统一调度器 refresh() 同步；
 //   仅在用户点击当前行原生“编辑”按钮时写入本地推荐值，绝不自动保存或提交。
 
-import { PHONE_MEDIA } from "./theme.js";
 import {
   DEFAULT_AUTOMATION_COMBAT_SIM_TRIALS,
   DEFAULT_AUTOMATION_TARGET_SECONDS,
@@ -136,7 +135,6 @@ export function readRowRecommendationForPrefill(row) {
   const cells = row.querySelectorAll(`td.${DOM_CLASSES.AUTO_RECOMMEND_CELL}`);
   if (cells.length !== 1) return null;
   const cell = cells[0];
-  if (typeof cell.getClientRects === "function" && !cell.getClientRects().length) return null;
   const text = (cell.querySelector("strong") || cell).textContent.trim();
   const setting = cell.getAttribute(RECOMMEND_SETTING_ATTR);
   const token = cell.getAttribute(RECOMMEND_TOKEN_ATTR);
@@ -212,13 +210,15 @@ export function createAutomationView({
 
   function getLabyrinthPanelInstance() {
     let panelEl = cachedPanelEl && cachedPanelEl.isConnected ? cachedPanelEl : null;
-    if (panelEl && isLabyrinthPanelInstance(cachedPanelInstance)) {
+    if (panelEl && isLabyrinthPanelInstance(cachedPanelInstance) && cachedPanelInstance._isMounted !== false) {
       return cachedPanelInstance;
     }
     if (!panelEl) {
       panelEl = doc?.querySelector?.('div[class*="LabyrinthPanel_labyrinthPanel"]') || null;
       cachedPanelEl = panelEl;
       cachedPanelFiberKey = "";
+      cachedPanelInstance = null;
+    } else if (cachedPanelInstance?._isMounted === false) {
       cachedPanelInstance = null;
     }
     if (!panelEl) return null;
@@ -404,7 +404,7 @@ export function createAutomationView({
     if (!prefillToggleLabel) {
       const label = doc.createElement("label");
       label.className = PREFILL_TOGGLE_CLASS;
-      label.title = "仅在推荐等级列可见时预填。同屏编辑沿用已保存的跳过等级。修改后需手动保存。";
+      label.title = "点击当前行“编辑”时自动填入本地推荐值（仍需手动保存）";
       const checkbox = doc.createElement("input");
       checkbox.type = "checkbox";
       checkbox.checked = prefillEnabled;
@@ -418,7 +418,7 @@ export function createAutomationView({
         label.title =
           saved === false
             ? "预填开关保存失败，本次会话仍有效。"
-            : "仅在推荐等级列可见时预填。同屏编辑沿用已保存的跳过等级。修改后需手动保存。";
+            : "点击当前行“编辑”时自动填入本地推荐值（仍需手动保存）";
       });
       prefillToggleLabel = label;
     }
@@ -1420,64 +1420,6 @@ export function createAutomationView({
 
   // ---------- 统一刷新入口（由单一 domScheduler 驱动） ----------
 
-  const phoneQuery = typeof win?.matchMedia === "function" ? win.matchMedia(PHONE_MEDIA) : null;
-  const mountedMobileFolds = new Set();
-
-  function ensureMobileFold(key, label, target, insertBefore = false) {
-    if (!target || !doc) return null;
-    const selector = `button.mwi-lab-mobile-fold[data-mwi-lab-fold="${key}"]`;
-    const host = insertBefore ? target.parentElement : target;
-    if (!host) return null;
-    let button = host.querySelector?.(selector) || null;
-    if (!button) {
-      button = doc.createElement("button");
-      button.type = "button";
-      button.className = "mwi-lab-mobile-fold";
-      button.dataset.mwiLabFold = key;
-      button.textContent = label;
-      const storageKey = `mwi-labyrinth:mobile-fold:${key}`;
-      let expanded = false;
-      try {
-        expanded = win?.localStorage?.getItem?.(storageKey) === "true";
-      } catch {
-        /* 忽略存储受限 */
-      }
-      button.setAttribute("aria-expanded", String(expanded));
-      listen(button, "click", () => {
-        const next = button.getAttribute("aria-expanded") !== "true";
-        button.setAttribute("aria-expanded", String(next));
-        try {
-          win?.localStorage?.setItem?.(storageKey, String(next));
-        } catch {
-          /* 忽略 */
-        }
-      });
-      if (insertBefore) target.before(button);
-      else target.append(button);
-      mountedMobileFolds.add(button);
-    }
-    return button;
-  }
-
-  function syncMobileFolds(table) {
-    if (!phoneQuery?.matches) return;
-    const autoTab = table?.closest?.('div[class*="LabyrinthPanel_automationTab"]');
-    if (autoTab) ensureMobileFold("rooms", "跳过等级", autoTab, true);
-    const goalsHeading = doc?.querySelector?.(
-      "#mwi-labyrinth-calc-experience-goals .mwi-labyrinth-calc-experience-heading"
-    );
-    if (goalsHeading) ensureMobileFold("goals", "经验目标", goalsHeading, false);
-  }
-
-  if (phoneQuery && typeof phoneQuery.addEventListener === "function") {
-    listen(phoneQuery, "change", () => {
-      if (!destroyed && phoneQuery.matches) {
-        const table = getAutomationTable();
-        if (table) syncMobileFolds(table);
-      }
-    });
-  }
-
   function refresh() {
     if (destroyed || !doc) return false;
     const state = stateReader?.getGameState?.() || null;
@@ -1519,10 +1461,35 @@ export function createAutomationView({
 
     ensurePrefillToggle(table);
     ensureControl(section, table);
-    syncMobileFolds(table);
     setStatus({ running, mode: runningMode, basis: recommendBasis, message: statusMessage });
     renderTable(table, entries);
     return true;
+  }
+
+  function resetForCharacterSwitch() {
+    if (destroyed) return;
+    cancelPendingPrefill();
+    estimateByKey.clear();
+    estimateColumnEnabled = false;
+    recommendColumnEnabled = false;
+    running = false;
+    runningMode = "";
+    statusMessage = t("pending");
+    lastEntries = [];
+    cachedTableEl = null;
+    cachedPanelEl = null;
+    cachedPanelFiberKey = "";
+    cachedPanelInstance = null;
+    cachedPanelFailEl = null;
+    cachedPanelFailUntil = 0;
+    lastCurveBtnSig = "";
+    lastStatusSig = "";
+    if (ui) {
+      ui.rateInput.value = String(loadTargetWinRate());
+      ui.secInput.value = String(loadTargetSeconds());
+      ui.experienceForm.dataset.character = "";
+    }
+    setStatus({ running: false, mode: "", message: t("pending"), force: true });
   }
 
   function destroy() {
@@ -1550,8 +1517,6 @@ export function createAutomationView({
     controlRoot = null;
     prefillToggleLabel?.remove();
     prefillToggleLabel = null;
-    for (const btn of mountedMobileFolds) btn.remove();
-    mountedMobileFolds.clear();
     ui = null;
     estimateByKey.clear();
     cachedPanelEl = null;
@@ -1565,6 +1530,7 @@ export function createAutomationView({
   return Object.freeze({
     refresh,
     setStatus,
+    resetForCharacterSwitch,
     destroy
   });
 }

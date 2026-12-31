@@ -319,7 +319,7 @@ function trimRoomLogSessions(sessions) {
   return sessions.filter((entry) => entry && typeof entry === "object").slice(0, ROOM_LOG_MAX_SESSIONS);
 }
 
-export function getRoomLogRunKey(state) {
+function getRoomLogRunKey(state) {
   const labyrinth = state?.characterLabyrinth;
   if (!labyrinth) return "";
   const startedAt = String(labyrinth.startedAt || "");

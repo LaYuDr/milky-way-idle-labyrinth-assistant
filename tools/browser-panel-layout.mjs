@@ -59,6 +59,78 @@ try {
     await page.locator("#mwi-labyrinth-calc-dock").waitFor();
     assert.equal(await content.isVisible(), true);
     assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+
+    // 无游戏设置回调时隐藏，接入 GamePage.handleUpdateCharacterSetting 后展示并与游戏状态双向同步
+    const manualSkipCard = panel.locator(".mwi-lab-manual-skip-card");
+    const manualSkipNo = manualSkipCard.locator('.mwi-lab-manual-skip-btn[data-value="no"]');
+    const manualSkipYes = manualSkipCard.locator('.mwi-lab-manual-skip-btn[data-value="yes"]');
+    assert.equal(await manualSkipCard.isVisible(), false);
+    await page.evaluate(() => {
+      const gameEl = document.querySelector(".GamePage_fixture");
+      const stateNode = gameEl.__reactFiber$fixture.return.stateNode;
+      window.__settingUpdates = [];
+      stateNode.handleUpdateCharacterSetting = (patch) => {
+        window.__settingUpdates.push(patch);
+        setTimeout(() => {
+          Object.assign(window.fixtureState.characterSetting, patch);
+          window.__mwiLabyrinthAssistant.refresh();
+        }, 20);
+      };
+      window.__mwiLabyrinthAssistant.refresh();
+    });
+    await manualSkipCard.waitFor({ state: "visible" });
+    assert.equal(await manualSkipCard.getAttribute("title"), null);
+    assert.equal(await manualSkipCard.getAttribute("data-mwi-lab-tip"), "1");
+    assert.equal(await manualSkipNo.getAttribute("aria-checked"), "true");
+    assert.equal(await manualSkipYes.getAttribute("aria-checked"), "false");
+    const cardBoxOff = await manualSkipCard.boundingBox();
+    const panelBoxOff = await panel.boundingBox();
+    assert.ok(cardBoxOff.height <= 42, `外层忽略跳过卡片高度异常：${cardBoxOff.height}`);
+    const labelSingleLine = await manualSkipCard.evaluate((el) => {
+      const label = el.querySelector(".mwi-lab-manual-skip-label");
+      const group = el.querySelector(".mwi-lab-manual-skip-group");
+      return (
+        label.scrollWidth <= label.clientWidth + 1 &&
+        Math.abs(label.getBoundingClientRect().top - group.getBoundingClientRect().top) < 10
+      );
+    });
+    assert.equal(labelSingleLine, true, "外层忽略跳过卡片文案不应折行或截断");
+    await panel.screenshot({ path: path.join(directory, `panel-manual-skip-off-${width}.png`) });
+
+    await manualSkipYes.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".mwi-lab-manual-skip-card");
+      return el?.dataset.enabled === "true" && el?.dataset.pending === "false";
+    });
+    assert.deepEqual(await page.evaluate(() => window.__settingUpdates), [{ labyrinthManualPathIgnoreSkip: true }]);
+    assert.equal(await manualSkipYes.getAttribute("aria-checked"), "true");
+    const panelBoxOn = await panel.boundingBox();
+    assert.ok(Math.abs(panelBoxOn.height - panelBoxOff.height) < 1, "切换开关不应引起面板跳动");
+    await panel.screenshot({ path: path.join(directory, `panel-manual-skip-on-${width}.png`) });
+
+    await manualSkipNo.click();
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".mwi-lab-manual-skip-card");
+      return el?.dataset.enabled === "false" && el?.dataset.pending === "false";
+    });
+    assert.deepEqual(await page.evaluate(() => window.__settingUpdates), [
+      { labyrinthManualPathIgnoreSkip: true },
+      { labyrinthManualPathIgnoreSkip: false }
+    ]);
+    // 模拟在游戏「自动化」页改动后同步回外层卡片
+    await page.evaluate(() => {
+      window.fixtureState.characterSetting.labyrinthManualPathIgnoreSkip = true;
+      window.__mwiLabyrinthAssistant.refresh();
+    });
+    assert.equal(await manualSkipYes.getAttribute("aria-checked"), "true");
+    await page.evaluate(() => {
+      window.fixtureState.characterSetting.labyrinthManualPathIgnoreSkip = false;
+      delete document.querySelector(".GamePage_fixture").__reactFiber$fixture.return.stateNode
+        .handleUpdateCharacterSetting;
+      window.__mwiLabyrinthAssistant.refresh();
+    });
+    assert.equal(await manualSkipCard.isVisible(), false);
+
     await header.scrollIntoViewIfNeeded();
     const before = await header.boundingBox();
     await page.mouse.move(before.x + 25, before.y + 20);

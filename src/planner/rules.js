@@ -272,6 +272,10 @@ export function getBeaconPattern(beaconItemHrid, options = {}) {
   return options.strict ? null : BEACON_PATTERNS["/items/basic_beacon"];
 }
 
+export function getBeaconPatternStrict(beaconItemHrid) {
+  return getBeaconPattern(beaconItemHrid, { strict: true });
+}
+
 export function getBeaconRevealRooms(labyrinth, cx, cy, options = {}) {
   if (!labyrinth || !labyrinth.beaconItemHrid) return [];
   const n = resolveSize(labyrinth, options.size);

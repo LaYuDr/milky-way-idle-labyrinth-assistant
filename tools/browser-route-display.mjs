@@ -1,6 +1,6 @@
 /* global document, window */
-// Unified route planning browser matrix (speed + gain + off strategies, v1->v2 migration,
-// unified single-style markers, beacon menu quantity cap, floor/run/char reset, destroy cleanup,
+// Unified route planning browser matrix (speed + off strategies, v1->v2 migration,
+// stale gain override fallback, unified single-style markers, floor reset, destroy cleanup,
 // zero WebSocket sends, desktop 1440px & narrow 390px).
 import fs from "node:fs";
 import path from "node:path";
@@ -150,7 +150,6 @@ try {
 
     await page.addScriptTag({ content: runtime });
 
-    const markers = page.locator(".mwi-lab-route");
     const input = page.locator("#mwi-labyrinth-route-stop-floor");
     const btnOff = page.locator('.mwi-lab-strategy-btn[data-strategy="off"]');
     const btnSpeed = page.locator('.mwi-lab-strategy-btn[data-strategy="speed"]');
@@ -169,8 +168,10 @@ try {
       }, n);
     };
 
-    // 1. Default speed strategy on floor 1 + v1->v2 migration verified
+    // 1. Default speed strategy on floor 1 + v1->v2 migration verified + no gain button
     await waitMarkers(true);
+    assert.equal(await page.locator(".mwi-lab-strategy-btn").count(), 2);
+    assert.equal(await btnGain.count(), 0, "gain strategy button must be removed");
     assert.equal(await btnSpeed.getAttribute("aria-checked"), "true");
     assert.equal(await deepPanel.isHidden(), true);
     assert.equal(await page.locator(".mwi-lab-deep-marker").count(), 0);
@@ -191,100 +192,66 @@ try {
     assert.equal(await btnOff.getAttribute("aria-checked"), "true");
     assert.equal(await page.locator(".mwi-lab-beacons").isHidden(), false);
 
-    // 3. Switch to GAIN strategy on floor 11 -> unified .mwi-lab-route markers, beacon menu visible, zero .mwi-lab-deep-marker!
+    // 3. Manual speed override on floor 11, then floor change resets override; layout has zero horizontal overflow
     await page.evaluate(() => {
       window.__longTasks = [];
     });
-    const t0 = Date.now();
-    await btnGain.click();
-    await page.waitForFunction(() => {
-      const stage = document.querySelector("#mwi-labyrinth-deep-panel")?.dataset.stage;
-      return stage === "coarse" || stage === "refined";
-    });
-    const firstResultMs = Date.now() - t0;
-    await page.waitForFunction(() => document.querySelector("#mwi-labyrinth-deep-panel")?.dataset.stage === "refined", {
-      timeout: 6000
-    });
-
-    assert.equal(await btnGain.getAttribute("aria-checked"), "true");
-    assert.equal(await deepPanel.isHidden(), false);
-    assert.equal(
-      await page.locator(".mwi-lab-beacons").isHidden(),
-      false,
-      "beacon menu must stay visible in gain strategy"
-    );
-    assert.equal(await page.locator(".mwi-lab-deep-marker").count(), 0, "legacy deep markers must not exist");
-    assert.ok((await markers.count()) > 0, "gain strategy renders via unified .mwi-lab-route markers");
-    assert.equal(await page.locator("#mwi-labyrinth-deep-panel details, #mwi-labyrinth-deep-panel summary").count(), 0);
-    assert.equal(await page.locator(".mwi-lab-deep-caliber").count(), 0);
-
-    const rowTexts = await page.locator("#mwi-labyrinth-deep-panel tbody tr td:first-child").allTextContents();
-    assert.ok(rowTexts.some((t) => t.includes("收益推荐") || t.includes("止损推荐")));
-    assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-pref-btn").count(), 3);
-    assert.equal(await page.locator("#mwi-labyrinth-deep-panel .mwi-lab-deep-unknown").isHidden(), false);
-
-    // Verify zero fog cells are marked as route steps in gain mode!
-    const fogSteps = await page.evaluate(() => {
-      const nodes = [...document.querySelectorAll("[data-room-x][data-room-y]")];
-      return nodes.filter((el) => {
-        if (!el.querySelector(".mwi-lab-route")) return false;
-        const x = Number(el.dataset.roomX);
-        const y = Number(el.dataset.roomY);
-        const isExit = x === 7 && y === 7;
-        const hasLevel = Boolean(el.querySelector('[class*="LabyrinthPanel_roomLevel"]')?.textContent?.trim());
-        const hasIcon = Boolean(el.querySelector('[class*="LabyrinthPanel_roomIcon"]'));
-        const cleared = el.className.includes("LabyrinthPanel_clearedRoom");
-        return !isExit && !hasLevel && !hasIcon && !cleared;
-      }).length;
-    });
-    assert.equal(fogSteps, 0, "gain strategy must never route through unrevealed fog cells");
-
-    // Check beacon quantity cap = 0 disables gain beacon recommendation
-    await page.locator("#mwi-lab-beacon-quantity").fill("0");
-    await page.locator("#mwi-lab-beacon-quantity").dispatchEvent("change");
-    await page.waitForFunction(() => document.querySelector(".mwi-lab-beacon-preview")?.textContent === "未启用");
-    assert.equal(await page.locator(".mwi-lab-beacon-pin").count(), 0);
-    await page.locator("#mwi-lab-beacon-quantity").fill("1");
-    await page.locator("#mwi-lab-beacon-quantity").dispatchEvent("change");
-
-    // Verify layout integrity (zero horizontal overflow)
-    const layoutCheck = await page.evaluate(() => {
-      const panel = document.querySelector("#mwi-labyrinth-planner");
-      const deep = document.querySelector("#mwi-labyrinth-deep-panel");
-      const routeCard = document.querySelector(".mwi-lab-route-card");
-      const table = document.querySelector("#mwi-labyrinth-deep-panel table");
-      const pRect = panel.getBoundingClientRect();
-      return {
-        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
-        panelOverflow: panel.scrollWidth - panel.clientWidth,
-        deepOverflow: deep.scrollWidth - deep.clientWidth,
-        routeFits: routeCard.getBoundingClientRect().right <= pRect.right + 1,
-        tableFits: table.getBoundingClientRect().right <= pRect.right + 1
-      };
-    });
-    assert.equal(layoutCheck.docOverflow, false, JSON.stringify(layoutCheck));
-    assert.equal(layoutCheck.panelOverflow, 0, JSON.stringify(layoutCheck));
-    assert.equal(layoutCheck.deepOverflow, 0, JSON.stringify(layoutCheck));
-    assert.equal(layoutCheck.routeFits, true, JSON.stringify(layoutCheck));
-    assert.equal(layoutCheck.tableFits, true, JSON.stringify(layoutCheck));
-    await page.screenshot({ path: path.join(output, `unified-gain-${width}.png`) });
-
-    // 4. Switch gain -> speed -> off: zero stale markers & clean transitions
     await btnSpeed.click();
     await waitMarkers(true);
+    assert.equal(await btnSpeed.getAttribute("aria-checked"), "true");
     assert.equal(await deepPanel.isHidden(), true);
     assert.equal(await page.locator(".mwi-lab-deep-marker").count(), 0);
     assert.match(await page.locator(".mwi-lab-beacon-preview").textContent(), /格揭示/);
 
+    const layoutCheck = await page.evaluate(() => {
+      const panel = document.querySelector("#mwi-labyrinth-planner");
+      const routeCard = document.querySelector(".mwi-lab-route-card");
+      const buttons = [...document.querySelectorAll(".mwi-lab-strategy-btn")];
+      const pRect = panel.getBoundingClientRect();
+      const bRects = buttons.map((b) => b.getBoundingClientRect());
+      return {
+        docOverflow: document.documentElement.scrollWidth > window.innerWidth,
+        panelOverflow: panel.scrollWidth - panel.clientWidth,
+        routeFits: routeCard.getBoundingClientRect().right <= pRect.right + 1,
+        buttonCount: buttons.length,
+        sameRow: bRects.length === 2 && Math.abs(bRects[0].top - bRects[1].top) < 1,
+        evenWidth: bRects.length === 2 && Math.abs(bRects[0].width - bRects[1].width) < 2
+      };
+    });
+    assert.equal(layoutCheck.docOverflow, false, JSON.stringify(layoutCheck));
+    assert.equal(layoutCheck.panelOverflow, 0, JSON.stringify(layoutCheck));
+    assert.equal(layoutCheck.routeFits, true, JSON.stringify(layoutCheck));
+    assert.equal(layoutCheck.buttonCount, 2, JSON.stringify(layoutCheck));
+    assert.equal(layoutCheck.sameRow, true, JSON.stringify(layoutCheck));
+    assert.equal(layoutCheck.evenWidth, true, JSON.stringify(layoutCheck));
+    await page.screenshot({ path: path.join(output, `route-two-buttons-${width}.png`) });
+
+    // 4. Switch speed -> off, then change floor -> resets per-floor override cleanly
     await btnOff.click();
     await waitMarkers(false);
+    assert.equal(await btnOff.getAttribute("aria-checked"), "true");
     assert.equal(await deepPanel.isHidden(), true);
 
-    // 5. Switch to gain, then change floor -> resets per-floor override to off (floor 12 >= 6), zero leftover markers!
-    await btnGain.click();
-    await page.waitForFunction(() => document.querySelectorAll(".mwi-lab-route").length > 0);
+    await btnSpeed.click();
+    await waitMarkers(true);
     await setFloor(12);
     await waitMarkers(false);
+    assert.equal(await btnOff.getAttribute("aria-checked"), "true");
+    assert.equal(await deepPanel.isHidden(), true);
+    assert.equal(await page.locator(".mwi-lab-route").count(), 0);
+
+    // 5. Legacy "gain" override in route-display:v2 falls back cleanly on reload without activating deep panel
+    await page.evaluate(() => {
+      window.localStorage.setItem(
+        "mwi-labyrinth:route-display:v2",
+        JSON.stringify({ automatic: true, override: { key: '["char-alpha","run-11",12]', value: "gain" } })
+      );
+      window.__mwiLabyrinthAssistant.destroy();
+    });
+    await page.addScriptTag({ content: runtime });
+    await page.waitForSelector("#mwi-labyrinth-planner");
+    assert.equal(await page.locator(".mwi-lab-strategy-btn").count(), 2);
+    assert.equal(await btnGain.count(), 0);
     assert.equal(await btnOff.getAttribute("aria-checked"), "true");
     assert.equal(await deepPanel.isHidden(), true);
     assert.equal(await page.locator(".mwi-lab-route").count(), 0);
@@ -298,14 +265,13 @@ try {
     await setStopFloor("8");
     assert.match(await page.locator(".mwi-lab-display-error").textContent(), /未能保存/);
 
-    // 7. Zero WebSocket sends & zero >50ms main-thread long tasks during planning
+    // 7. Zero WebSocket sends & zero >50ms main-thread long tasks
     const metrics = await page.evaluate(() => ({
       wsSendCount: window.__wsSendCount,
       longTasks: window.__longTasks
     }));
     assert.equal(metrics.wsSendCount, 0, "Zero WebSocket messages allowed");
     assert.equal(metrics.longTasks.length, 0, `Long tasks >50ms: ${JSON.stringify(metrics.longTasks)}`);
-    assert.ok(firstResultMs <= 200, `First browser Worker result took ${firstResultMs}ms`);
 
     // 8. Destroy assistant -> zero leftover DOM/markers/styles
     await page.evaluate(() => window.__mwiLabyrinthAssistant.destroy());
@@ -318,10 +284,9 @@ try {
     assert.deepEqual(errors, [], `Page errors on width=${width}: ${errors.join("; ")}`);
 
     summary[`w${width}`] = {
-      firstResultMs,
       wsSendCount: metrics.wsSendCount,
       longTasks: metrics.longTasks.length,
-      rowCount: rowTexts.length
+      buttonCount: layoutCheck.buttonCount
     };
     await context.close();
   }
